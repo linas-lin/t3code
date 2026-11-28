@@ -224,19 +224,38 @@ function buildPluginHostWorkspaceSnapshot(
   };
 }
 
-function buildPluginHostThreads(
+function isThreadSettled(thread: EnvironmentThreadShell): boolean {
+  return (
+    thread.settledOverride === "settled" ||
+    (thread.settledOverride !== "active" && thread.settledAt !== null)
+  );
+}
+
+export function buildPluginHostThreads(
   threads: ReadonlyArray<EnvironmentThreadShell>,
 ): ReadonlyArray<PluginHostThread> {
+  const activeRootIds = new Set<string>();
+  for (const thread of threads) {
+    if (thread.archivedAt !== null || isThreadSettled(thread)) continue;
+    if (!thread.lineage?.parentThreadId) {
+      activeRootIds.add(thread.id);
+    }
+  }
+
   const result: PluginHostThread[] = [];
   for (const thread of threads) {
     if (thread.archivedAt !== null) continue;
-    const isSettled =
-      thread.settledOverride === "settled" ||
-      (thread.settledOverride !== "active" && thread.settledAt !== null);
-    if (isSettled) continue;
 
-    const rootId = thread.lineage?.rootThreadId ?? thread.id;
     const parentThreadId = thread.lineage?.parentThreadId ?? undefined;
+    const rootId = thread.lineage?.rootThreadId ?? parentThreadId ?? thread.id;
+    const belongsToActiveRoot =
+      Boolean(parentThreadId) &&
+      (activeRootIds.has(rootId) ||
+        (parentThreadId !== undefined && activeRootIds.has(parentThreadId)));
+
+    // Delegated subagents auto-settle upon completion; keep them visible while their root thread is still active.
+    if (isThreadSettled(thread) && !belongsToActiveRoot) continue;
+
     const relationshipToParent = thread.lineage?.relationshipToParent ?? undefined;
     const model = thread.modelSelection?.model?.trim() || undefined;
 
