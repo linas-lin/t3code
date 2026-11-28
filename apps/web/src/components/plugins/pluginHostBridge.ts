@@ -19,7 +19,7 @@ import {
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { msg, useGT } from "gt-react";
-import { useEffect, useEffectEvent, type RefObject } from "react";
+import { useEffect, useEffectEvent, useRef, type RefObject } from "react";
 
 import { useDiffPanelStore } from "~/diffPanelStore";
 import { editorLabelForPlatform } from "~/editorLabels";
@@ -28,11 +28,12 @@ import { getRenderedAppearance, useTheme } from "~/hooks/useTheme";
 import { m } from "~/i18n/messages";
 import { newMessageId, newProjectId, newThreadId } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useProjects, useThreadShells, waitForProject } from "~/state/entities";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { projectEnvironment } from "~/state/projects";
 import { primaryServerConfigAtom, primaryServerProvidersAtom } from "~/state/server";
-import { threadEnvironment } from "~/state/threads";
+import { threadEnvironment, threadFamilies } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { vcsEnvironment } from "~/state/vcs";
@@ -229,6 +230,20 @@ function isThreadSettled(thread: EnvironmentThreadShell): boolean {
     thread.settledOverride === "settled" ||
     (thread.settledOverride !== "active" && thread.settledAt !== null)
   );
+}
+
+export function collectActivePluginRootThreadIds(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  environmentId: EnvironmentId,
+): ReadonlyArray<ThreadId> {
+  const result: ThreadId[] = [];
+  for (const thread of threads) {
+    if (thread.environmentId !== environmentId) continue;
+    if (thread.archivedAt !== null || isThreadSettled(thread)) continue;
+    if (thread.lineage?.parentThreadId) continue;
+    result.push(thread.id);
+  }
+  return result;
 }
 
 export function buildPluginHostThreads(
@@ -1235,6 +1250,43 @@ export function useSyncPluginHostBridge(options: {
       }),
     );
   }, [enabled, providers, allProjects, primaryEnvironmentId, editorAvailable, editorLabel]);
+
+  const mountedFamiliesRef = useRef<Map<string, () => void>>(new Map());
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mounts thread families for active root threads so omitIdleSubagents shells still expose completed subagents to plugins
+  useEffect(() => {
+    const mounted = mountedFamiliesRef.current;
+    if (!enabled || !primaryEnvironmentId) {
+      for (const release of mounted.values()) release();
+      mounted.clear();
+      return;
+    }
+
+    const activeRootIds = collectActivePluginRootThreadIds(allThreadShells, primaryEnvironmentId);
+    const activeKeys = new Set<string>();
+    for (const threadId of activeRootIds) {
+      const key = `${primaryEnvironmentId}:${threadId}`;
+      activeKeys.add(key);
+      if (!mounted.has(key)) {
+        mounted.set(key, threadFamilies.mount(appAtomRegistry, primaryEnvironmentId, threadId));
+      }
+    }
+    for (const [key, release] of mounted) {
+      if (!activeKeys.has(key)) {
+        release();
+        mounted.delete(key);
+      }
+    }
+  }, [enabled, allThreadShells, primaryEnvironmentId]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases mounted thread families when the plugin bridge unmounts
+  useEffect(() => {
+    const mounted = mountedFamiliesRef.current;
+    return () => {
+      for (const release of mounted.values()) release();
+      mounted.clear();
+    };
+  }, []);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes active thread summaries to subscribed plugins
   useEffect(() => {

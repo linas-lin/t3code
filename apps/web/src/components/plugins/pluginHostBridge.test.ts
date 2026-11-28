@@ -2,7 +2,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildPluginHostThreads } from "./pluginHostBridge";
+import { buildPluginHostThreads, collectActivePluginRootThreadIds } from "./pluginHostBridge";
 
 function makeShell(
   overrides: Omit<Partial<EnvironmentThreadShell>, "id"> & { id: string },
@@ -135,5 +135,30 @@ describe("buildPluginHostThreads", () => {
     ]);
 
     expect(threads.map((t) => t.threadId)).toEqual(["thr-coord"]);
+  });
+});
+
+describe("collectActivePluginRootThreadIds", () => {
+  it("selects only non-archived, non-settled top-level threads in the target environment", () => {
+    const rootId = ThreadId.make("thr-active-root");
+    const ids = collectActivePluginRootThreadIds(
+      [
+        makeShell({ id: "thr-active-root" }),
+        makeShell({
+          id: "thr-child",
+          lineage: {
+            rootThreadId: rootId,
+            parentThreadId: rootId,
+            relationshipToParent: "subagent",
+          },
+        }),
+        makeShell({ id: "thr-settled", settledAt: "2026-11-27T10:00:00.000Z" }),
+        makeShell({ id: "thr-archived", archivedAt: "2026-11-27T10:00:00.000Z" }),
+        makeShell({ id: "thr-other-env", environmentId: EnvironmentId.make("env-2") }),
+      ],
+      EnvironmentId.make("env-1"),
+    );
+
+    expect(ids).toEqual(["thr-active-root"]);
   });
 });
