@@ -3,13 +3,16 @@ import { memo, type ReactNode } from "react";
 
 import { useThreadShell } from "~/state/entities";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
-import { usePluginStore } from "./pluginStore";
+import { resolvePluginSlotVisibility, usePluginStore } from "./pluginStore";
 import { PLUGIN_UI_KIT } from "./pluginUiKit";
 
 function useHasPluginThreadPanelCards(): boolean {
   return usePluginStore((state) =>
     state.plugins.some((plugin) => {
       if (!plugin.enabled) return false;
+      if (!resolvePluginSlotVisibility(state.layoutPreferencesById[plugin.id], "threadPanel")) {
+        return false;
+      }
       const runtime = state.runtimeById[plugin.id];
       return (
         runtime?.status === "loaded" &&
@@ -24,6 +27,9 @@ function useHasPluginThreadPopoverRows(): boolean {
   return usePluginStore((state) =>
     state.plugins.some((plugin) => {
       if (!plugin.enabled) return false;
+      if (!resolvePluginSlotVisibility(state.layoutPreferencesById[plugin.id], "threadPanel")) {
+        return false;
+      }
       const runtime = state.runtimeById[plugin.id];
       return (
         runtime?.status === "loaded" &&
@@ -75,10 +81,14 @@ const PluginThreadPanelSlots = memo(function PluginThreadPanelSlots({
 }) {
   const plugins = usePluginStore((state) => state.plugins);
   const runtimeById = usePluginStore((state) => state.runtimeById);
+  const layoutPreferencesById = usePluginStore((state) => state.layoutPreferencesById);
   const thread = useThreadShell(threadRef);
 
   const cards = plugins.flatMap((plugin) => {
     if (!plugin.enabled) return [];
+    if (!resolvePluginSlotVisibility(layoutPreferencesById[plugin.id], "threadPanel")) {
+      return [];
+    }
     const runtime = runtimeById[plugin.id];
     const Card = runtime?.registration?.threadPanel?.Card;
     if (runtime?.status !== "loaded" || !Card || !runtime.host) return [];
@@ -123,10 +133,14 @@ const PluginThreadPopoverSlots = memo(function PluginThreadPopoverSlots({
 }) {
   const plugins = usePluginStore((state) => state.plugins);
   const runtimeById = usePluginStore((state) => state.runtimeById);
+  const layoutPreferencesById = usePluginStore((state) => state.layoutPreferencesById);
   const thread = useThreadShell(threadRef);
 
   const rows = plugins.flatMap((plugin) => {
     if (!plugin.enabled) return [];
+    if (!resolvePluginSlotVisibility(layoutPreferencesById[plugin.id], "threadPanel")) {
+      return [];
+    }
     const runtime = runtimeById[plugin.id];
     const PopoverRow = runtime?.registration?.threadPanel?.PopoverRow;
     if (runtime?.status !== "loaded" || !PopoverRow || !runtime.host) return [];
@@ -171,11 +185,15 @@ export const PluginThreadBannerSlots = memo(function PluginThreadBannerSlots({
 }) {
   const plugins = usePluginStore((state) => state.plugins);
   const runtimeById = usePluginStore((state) => state.runtimeById);
+  const layoutPreferencesById = usePluginStore((state) => state.layoutPreferencesById);
 
   if (!threadRef) return null;
 
   const banners = plugins.flatMap((plugin) => {
     if (!plugin.enabled) return [];
+    if (!resolvePluginSlotVisibility(layoutPreferencesById[plugin.id], "threadBanner")) {
+      return [];
+    }
     const runtime = runtimeById[plugin.id];
     const Banner = runtime?.registration?.threadBanner;
     if (runtime?.status !== "loaded" || !Banner || !runtime.host) return [];

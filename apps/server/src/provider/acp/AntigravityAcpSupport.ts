@@ -31,7 +31,7 @@ import {
 } from "@t3tools/provider-acp/server/clientPolicy";
 import type { AcpSessionModeState } from "@t3tools/provider-acp/server/runtimeModel";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
-import { isCtStudioSafeReadOnlyAcpRequest } from "../../ctStudio/readOnlyPermissionPolicy.ts";
+import { isCtStudioSafeReadOnlyAcpRequest } from "../../policy/readOnlyPermissionPolicy.ts";
 import packageJson from "../../../package.json" with { type: "json" };
 import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
 

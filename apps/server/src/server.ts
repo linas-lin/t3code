@@ -99,8 +99,7 @@ import * as TerminalManager from "./terminal/Manager.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
-import * as SlackRelayHttp from "./ctStudio/slackRelayHttp.ts";
-import * as SlackRelayService from "./ctStudio/SlackRelayService.ts";
+import * as PluginHostCallbackHttp from "./plugins/pluginHostCallbackHttp.ts";
 import * as PluginHttp from "./plugins/pluginHttp.ts";
 import * as PluginService from "./plugins/PluginService.ts";
 import * as PersonalMemoryService from "./personal/PersonalMemoryService.ts";
@@ -930,8 +929,8 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAttachmentUploadRoute,
     GuestHttp.layer,
     LinkThreadHttp.layer,
-    SlackRelayHttp.layer,
     PluginHttp.layer,
+    PluginHostCallbackHttp.layer,
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
@@ -981,11 +980,6 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
-  Layer.provide(
-    SlackRelayService.SlackRelayService.layer.pipe(
-      Layer.provide(Layer.merge(ProjectionStoreV2.layer, layerServerSettings)),
-    ),
-  ),
   Layer.provide(PluginService.PluginService.layer.pipe(Layer.provide(NetService.layer))),
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),

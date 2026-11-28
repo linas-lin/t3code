@@ -24,9 +24,44 @@ export type CtPluginSlotName =
   | "threadPanel"
   | "threadBanner"
   | "settingsSection"
-  | "commands";
+  | "commands"
+  | "rightDrawer"
+  | "headerAction"
+  | "sidebarFooter"
+  | "composerAction";
+
+export type PluginViewContainer = "mainView" | "rightDrawer" | "modal";
+
+export type PluginPreferredContainer = "auto" | PluginViewContainer;
+
+export type PluginVisibilitySlot =
+  | "sidebar"
+  | "headerAction"
+  | "sidebarFooter"
+  | "composerAction"
+  | "rightDrawer"
+  | "threadPanel"
+  | "threadBanner";
+
+export interface PluginUserLayoutPreferences {
+  readonly preferredContainer?: PluginPreferredContainer | undefined;
+  readonly visibility?: Partial<Record<PluginVisibilitySlot, boolean>> | undefined;
+}
 
 export type CtPluginBackendActivation = "startup" | "lazy";
+
+export interface CtPluginMcpToolDeclaration {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Record<string, unknown>;
+  readonly readOnly?: boolean | undefined;
+  readonly destructive?: boolean | undefined;
+}
+
+export interface CtPluginMcpConfig {
+  readonly callPath: string;
+  readonly tools: ReadonlyArray<CtPluginMcpToolDeclaration>;
+}
 
 export interface CtPluginManifest {
   readonly id: string;
@@ -63,9 +98,19 @@ export interface CtPluginManifest {
               readonly shortcut?: string | undefined;
             }
           | undefined;
+        readonly rightDrawer?:
+          | {
+              readonly label?: string | undefined;
+              readonly icon?: string | undefined;
+              readonly defaultWidth?: number | undefined;
+              readonly shortcut?: string | undefined;
+            }
+          | undefined;
         readonly slots?: ReadonlyArray<CtPluginSlotName> | undefined;
+        readonly supportedContainers?: ReadonlyArray<PluginViewContainer> | undefined;
       }
     | undefined;
+  readonly mcp?: CtPluginMcpConfig | undefined;
 }
 
 export type PluginRecordSource =
@@ -74,10 +119,13 @@ export type PluginRecordSource =
       readonly url: string;
       readonly ref?: string | undefined;
       readonly commit?: string | undefined;
+      readonly subpath?: string | undefined;
+      readonly repoKey?: string | undefined;
     }
   | {
       readonly kind: "local";
       readonly path: string;
+      readonly subpath?: string | undefined;
     };
 
 export type PluginBackendStatus = "none" | "stopped" | "starting" | "running" | "error";
@@ -112,16 +160,61 @@ export type PluginInstallRequest =
       readonly source: "git";
       readonly url: string;
       readonly ref?: string | undefined;
+      readonly subpath?: string | undefined;
+      readonly subpaths?: ReadonlyArray<string> | undefined;
       readonly runBuild?: boolean | undefined;
     }
   | {
       readonly source: "local";
       readonly path: string;
+      readonly subpath?: string | undefined;
+      readonly subpaths?: ReadonlyArray<string> | undefined;
       readonly runBuild?: boolean | undefined;
+    };
+
+export type PluginInspectRequest =
+  | {
+      readonly source: "git";
+      readonly url: string;
+      readonly ref?: string | undefined;
+    }
+  | {
+      readonly source: "local";
+      readonly path: string;
+    };
+
+export interface PluginInspectItem {
+  readonly id: string;
+  readonly path: string;
+  readonly manifest: CtPluginManifest | null;
+  readonly manifestError: string | null;
+  readonly installed: boolean;
+}
+
+export type PluginInspectResult =
+  | {
+      readonly kind: "single";
+      readonly source: "git" | "local";
+      readonly name: string;
+      readonly description?: string | undefined;
+      readonly plugin: PluginInspectItem;
+    }
+  | {
+      readonly kind: "collection";
+      readonly source: "git" | "local";
+      readonly name: string;
+      readonly description?: string | undefined;
+      readonly hasSetupCommand: boolean;
+      readonly plugins: ReadonlyArray<PluginInspectItem>;
     };
 
 export interface PluginSingleResponse {
   readonly plugin: PluginRecordView;
+}
+
+export interface PluginInstallResponse {
+  readonly plugin: PluginRecordView;
+  readonly plugins?: ReadonlyArray<PluginRecordView> | undefined;
 }
 
 export interface PluginUpdateResponse {
@@ -358,6 +451,12 @@ export interface CtPluginHostSdk {
     subscribeHeaderInset(listener: () => void): () => void;
     setBadge(count: number): void;
     navigateToPlugin(subpath?: string, search?: Record<string, string>): void;
+    openPluginModal(subpath?: string, search?: Record<string, string>): void;
+    closePluginModal(): void;
+    openRightDrawer(subpath?: string, search?: Record<string, string>): void;
+    closeRightDrawer(): void;
+    toggleRightDrawer(subpath?: string, search?: Record<string, string>): void;
+    isRightDrawerOpen(): boolean;
     navigateToMainApp(): void;
     toast(input: PluginToastInput): void;
   };
@@ -373,6 +472,40 @@ export interface PluginMainViewProps {
   readonly pluginId: string;
   readonly active: boolean;
   readonly search: Record<string, string>;
+  readonly host: CtPluginHostSdk;
+  readonly uiKit: CtPluginUiKit;
+}
+
+export interface PluginRightDrawerProps {
+  readonly pluginId: string;
+  readonly active: boolean;
+  readonly search: Record<string, string>;
+  readonly host: CtPluginHostSdk;
+  readonly uiKit: CtPluginUiKit;
+}
+
+export interface PluginHeaderActionProps {
+  readonly pluginId: string;
+  readonly threadId?: string | undefined;
+  readonly environmentId?: string | undefined;
+  readonly projectId?: string | undefined;
+  readonly host: CtPluginHostSdk;
+  readonly uiKit: CtPluginUiKit;
+}
+
+export interface PluginSidebarFooterProps {
+  readonly pluginId: string;
+  readonly host: CtPluginHostSdk;
+  readonly uiKit: CtPluginUiKit;
+}
+
+export interface PluginComposerActionProps {
+  readonly pluginId: string;
+  readonly threadId?: string | undefined;
+  readonly environmentId?: string | undefined;
+  readonly projectId?: string | undefined;
+  readonly worktreePath?: string | null | undefined;
+  readonly insertText?: ((text: string) => void) | undefined;
   readonly host: CtPluginHostSdk;
   readonly uiKit: CtPluginUiKit;
 }
@@ -422,6 +555,18 @@ export interface CtPluginRegistration {
         readonly keepAlive?: boolean | undefined;
       }
     | undefined;
+  readonly rightDrawer?:
+    | {
+        readonly Component: ComponentType<PluginRightDrawerProps>;
+        readonly title?: string | undefined;
+        readonly icon?: string | undefined;
+        readonly keepAlive?: boolean | undefined;
+        readonly defaultWidth?: number | undefined;
+      }
+    | undefined;
+  readonly headerAction?: ComponentType<PluginHeaderActionProps> | undefined;
+  readonly sidebarFooter?: ComponentType<PluginSidebarFooterProps> | undefined;
+  readonly composerAction?: ComponentType<PluginComposerActionProps> | undefined;
   readonly threadPanel?:
     | {
         readonly Card?: ComponentType<PluginThreadSlotProps> | undefined;
@@ -431,6 +576,7 @@ export interface CtPluginRegistration {
   readonly threadBanner?: ComponentType<PluginThreadBannerProps> | undefined;
   readonly settingsSection?: ComponentType<PluginSettingsSectionProps> | undefined;
   readonly commands?: ReadonlyArray<PluginCommandDefinition> | undefined;
+  readonly supportedContainers?: ReadonlyArray<PluginViewContainer> | undefined;
 }
 
 export interface CtPluginContext {

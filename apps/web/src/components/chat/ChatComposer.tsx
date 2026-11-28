@@ -313,6 +313,7 @@ import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
+import { PluginComposerActionSlots } from "../plugins/PluginLightSlots";
 
 function consumePasteAsTextShortcut(deadline: { current: number }): boolean {
   const armed = Date.now() <= deadline.current;
@@ -4073,8 +4074,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     "hidden sm:flex",
                 )}
               >
-                {composerAttachButton && !dictationTakesFooter ? (
-                  <div className="me-2">{composerAttachButton}</div>
+                {!dictationTakesFooter ? (
+                  <div className="me-2 flex shrink-0 items-center gap-1">
+                    {composerAttachButton}
+                    <PluginComposerActionSlots
+                      threadId={activeThreadId ?? undefined}
+                      environmentId={environmentId}
+                      projectId={activeProjectId ?? undefined}
+                      worktreePath={activeThread?.worktreePath ?? gitCwd}
+                      insertText={insertComposerTextAtEndStable}
+                    />
+                  </div>
                 ) : null}
                 <div
                   data-chat-composer-actions="right"

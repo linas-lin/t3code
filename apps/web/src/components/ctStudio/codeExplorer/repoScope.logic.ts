@@ -1,7 +1,14 @@
 import type { EnvironmentId, ProjectEntry } from "@t3tools/contracts";
 
-import { isCtStudioWorkspace } from "../ctStudioConfig";
 import type { ExplorerRepoScope } from "./types";
+
+export function isCtStudioWorkspace(project: {
+  readonly title: string;
+  readonly workspaceRoot: string;
+}): boolean {
+  const normalized = project.workspaceRoot.replaceAll("\\", "/").replace(/\/+$/, "");
+  return normalized.endsWith("/ct-studio") || project.title.toLowerCase() === "ct-studio";
+}
 
 export function normalizeRepoCwd(rawPath: string): string {
   const trimmed = rawPath.trim();

@@ -1,0 +1,775 @@
+import { isValidElement, type ReactElement, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { StateCreator } from "zustand";
+
+const hookRuntime = vi.hoisted(() => {
+  const statesByInstance = new Map<string, unknown[]>();
+  let currentInstance = "root";
+  let hookCursor = 0;
+
+  return {
+    resetAll() {
+      statesByInstance.clear();
+      currentInstance = "root";
+      hookCursor = 0;
+    },
+    withInstance<T>(instanceKey: string, renderFn: () => T): T {
+      const prevInstance = currentInstance;
+      const prevCursor = hookCursor;
+      currentInstance = instanceKey;
+      hookCursor = 0;
+      try {
+        return renderFn();
+      } finally {
+        currentInstance = prevInstance;
+        hookCursor = prevCursor;
+      }
+    },
+    useState<T>(initial: T | (() => T)): [T, (next: T | ((prev: T) => T)) => void] {
+      const key = currentInstance;
+      const index = hookCursor++;
+      let slots = statesByInstance.get(key);
+      if (!slots) {
+        slots = [];
+        statesByInstance.set(key, slots);
+      }
+      if (!(index in slots)) {
+        slots[index] = typeof initial === "function" ? (initial as () => T)() : initial;
+      }
+      const setState = (next: T | ((prev: T) => T)) => {
+        const target = statesByInstance.get(key);
+        if (!target) return;
+        const prev = target[index] as T;
+        target[index] = typeof next === "function" ? (next as (p: T) => T)(prev) : next;
+      };
+      return [slots[index] as T, setState];
+    },
+  };
+});
+
+vi.mock("react/compiler-runtime", () => ({
+  c: (size: number) => new Array(size),
+}));
+
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: () => [],
+}));
+
+vi.mock("react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react")>();
+  return {
+    ...actual,
+    useState: <T,>(initial: T | (() => T)) => hookRuntime.useState(initial),
+    useEffect: () => {},
+    useCallback: <T,>(fn: T) => fn,
+    useMemo: <T,>(factory: () => T) => factory(),
+    useRef: <T,>(current: T) => ({ current }),
+    useId: () => "test-id",
+    useSyncExternalStore: <T,>(_subscribe: unknown, getSnapshot: () => T) => getSnapshot(),
+  };
+});
+
+vi.mock("zustand", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("zustand")>();
+  const createImpl = <T,>(initializer: StateCreator<T>) => {
+    const api = actual.createStore<T>()(initializer);
+    const useBoundStore = <U = T,>(selector?: (state: T) => U): U =>
+      selector ? selector(api.getState()) : (api.getState() as unknown as U);
+    return Object.assign(useBoundStore, api);
+  };
+  return {
+    ...actual,
+    create: <T,>(initializer?: StateCreator<T>) =>
+      initializer ? createImpl(initializer) : createImpl,
+  };
+});
+
+vi.mock("@tanstack/react-router", () => ({
+  useNavigate: () => vi.fn(),
+}));
+
+vi.mock("gt-react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("gt-react")>()),
+  T: ({ children }: { children?: ReactNode }) => children ?? null,
+  Var: ({ children }: { children?: ReactNode }) => children ?? null,
+  useGT: () => (template: string, vars?: Record<string, unknown>) =>
+    vars
+      ? template.replace(/\{(\w+)\}/g, (_match, key: string) => String(vars[key] ?? ""))
+      : template,
+}));
+
+import { Dialog } from "../ui/dialog";
+import { Input } from "../ui/input";
+import { Select, SelectItem } from "../ui/select";
+import { Separator } from "../ui/separator";
+import { Switch } from "../ui/switch";
+import { PluginErrorBoundary } from "./PluginErrorBoundary";
+import {
+  hasCustomPluginLayoutPreferences,
+  PluginLayoutPreferencesSection,
+  PluginsSettingsPage,
+  resolvePluginLayoutCapabilities,
+  resolvePluginSlots,
+} from "./PluginsSettingsPage";
+import {
+  __setPluginStoreDepsForTests,
+  resolvePluginSlotVisibility,
+  usePluginStore,
+  type PluginRuntimeEntry,
+} from "./pluginStore";
+import type {
+  CtPluginHostSdk,
+  CtPluginManifest,
+  CtPluginRegistration,
+  PluginPreferredContainer,
+  PluginRecordView,
+  PluginVisibilitySlot,
+} from "./pluginTypes";
+
+const DummyComponent = () => null;
+const CustomSettingsSection = () => <div data-custom-settings="true">Custom settings</div>;
+
+function makePlugin(
+  id: string,
+  manifestOverrides: Partial<CtPluginManifest> = {},
+  recordOverrides: Partial<PluginRecordView> = {},
+): PluginRecordView {
+  const manifest: CtPluginManifest = {
+    id,
+    name: `Plugin ${id}`,
+    version: "1.0.0",
+    apiVersion: 1,
+    ui: { entry: "ui.mjs" },
+    ...manifestOverrides,
+  };
+  return {
+    id,
+    source: {
+      kind: "local",
+      path: `/plugins/${id}`,
+    },
+    rootDir: `/plugins/${id}`,
+    enabled: true,
+    installedAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    reloadNonce: 1,
+    manifest,
+    manifestError: null,
+    uiReady: true,
+    backend: {
+      configured: false,
+      activation: null,
+      status: "none",
+      error: null,
+      startedAt: null,
+    },
+    ...recordOverrides,
+  };
+}
+
+function makeRuntime(registration: CtPluginRegistration | null): PluginRuntimeEntry {
+  return {
+    status: "loaded",
+    error: null,
+    loadedNonce: 1,
+    registration,
+    host: {} as CtPluginHostSdk,
+    badgeCount: 0,
+    lastLoadedAt: "2026-01-01T00:00:00.000Z",
+  };
+}
+
+const EXPANDABLE_COMPONENTS = new Set<string>([
+  "PluginsSettingsPage",
+  "PluginRowCard",
+  "PluginLayoutPreferencesSection",
+]);
+
+function expandNode(node: ReactNode, path = "root"): ReactNode {
+  if (Array.isArray(node)) {
+    return node.map((child, idx) => expandNode(child, `${path}[${idx}]`));
+  }
+  if (!isValidElement<Record<string, unknown>>(node)) {
+    return node;
+  }
+
+  if (typeof node.type === "function") {
+    const fn = node.type as ((props: Record<string, unknown>) => ReactNode) & {
+      displayName?: string;
+      name?: string;
+    };
+    const name = fn.displayName ?? fn.name ?? "";
+    if (EXPANDABLE_COMPONENTS.has(name)) {
+      const instanceKey = `${path}/${name}:${node.key ?? ""}`;
+      const rendered = hookRuntime.withInstance(instanceKey, () => fn(node.props));
+      return expandNode(rendered, instanceKey);
+    }
+  }
+
+  if ("children" in node.props) {
+    return {
+      ...node,
+      props: {
+        ...node.props,
+        children: expandNode(node.props.children as ReactNode, `${path}.children`),
+      },
+    };
+  }
+  return node;
+}
+
+function renderPage(): ReactNode {
+  return expandNode(
+    hookRuntime.withInstance("root/PluginsSettingsPage", () => PluginsSettingsPage()),
+    "root/PluginsSettingsPage",
+  );
+}
+
+function extractText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return extractText(node.props.children);
+  }
+  return "";
+}
+
+function findElements(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+): Array<ReactElement<Record<string, unknown>>> {
+  const matches: Array<ReactElement<Record<string, unknown>>> = [];
+  const visit = (value: ReactNode) => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (!isValidElement<Record<string, unknown>>(value)) return;
+    if (predicate(value)) {
+      matches.push(value);
+    }
+    visit(value.props.children as ReactNode);
+  };
+  visit(node);
+  return matches;
+}
+
+function findFirstElement(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+): ReactElement<Record<string, unknown>> | undefined {
+  return findElements(node, predicate)[0];
+}
+
+describe("PluginsSettingsPage layout preferences and slot labels", () => {
+  beforeEach(async () => {
+    hookRuntime.resetAll();
+    await usePluginStore.getState().resetForTests();
+  });
+
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    __setPluginStoreDepsForTests(null);
+    hookRuntime.resetAll();
+    await usePluginStore.getState().resetForTests();
+  });
+
+  it("uses the native Dev Link folder picker on desktop and offers path input on web", async () => {
+    const path = "/Users/dev/demo-local";
+    const plugin = makePlugin(
+      "demo-local",
+      { name: "Demo Local Plugin", ui: undefined },
+      {
+        source: { kind: "local", path },
+        rootDir: path,
+        uiReady: false,
+      },
+    );
+    const inspectPluginSource = vi.fn(async () => ({
+      kind: "single" as const,
+      source: "local" as const,
+      name: "Demo Local Plugin",
+      plugin: {
+        id: plugin.id,
+        path: ".",
+        manifest: plugin.manifest,
+        manifestError: null,
+        installed: false,
+      },
+    }));
+    const installPlugin = vi.fn(async () => ({ apiVersion: 1, plugin, plugins: [plugin] }));
+    __setPluginStoreDepsForTests({ inspectPluginSource, installPlugin });
+    usePluginStore.setState({ initialized: true });
+
+    const findPathInput = (tree: ReactNode) =>
+      findFirstElement(
+        tree,
+        (el) => el.type === Input && el.props["aria-label"] === "Local plugin directory path",
+      );
+    const findLinkButton = (tree: ReactNode) =>
+      findFirstElement(tree, (el) => el.props["data-plugin-install-local-submit"] === "true");
+
+    vi.stubGlobal("window", {});
+    let tree = renderPage();
+    expect(findPathInput(tree)).toBeDefined();
+    expect(extractText(findLinkButton(tree))).toContain("Link folder");
+
+    const pickFolder = vi
+      .fn<() => Promise<string | null>>()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(path);
+    vi.stubGlobal("window", { desktopBridge: { pickFolder } });
+    tree = renderPage();
+    expect(findPathInput(tree)).toBeUndefined();
+    expect(extractText(findLinkButton(tree))).toContain("Choose folder...");
+
+    await (findLinkButton(tree)?.props.onClick as (() => Promise<void>) | undefined)?.();
+    expect(pickFolder).toHaveBeenCalledTimes(1);
+    expect(inspectPluginSource).not.toHaveBeenCalled();
+    expect(installPlugin).not.toHaveBeenCalled();
+
+    await (findLinkButton(renderPage())?.props.onClick as (() => Promise<void>) | undefined)?.();
+    expect(pickFolder).toHaveBeenCalledTimes(2);
+    expect(inspectPluginSource).toHaveBeenCalledWith({ source: "local", path });
+    expect(installPlugin).toHaveBeenCalledWith({ source: "local", path, runBuild: false });
+  });
+
+  it("renders human-readable labels for the 4 new slots on plugin cards", () => {
+    const plugin = makePlugin("multi-slot", {
+      contributes: {
+        slots: ["rightDrawer", "headerAction", "sidebarFooter", "composerAction"],
+      },
+    });
+    usePluginStore.setState({
+      initialized: true,
+      plugins: [plugin],
+      runtimeById: {
+        "multi-slot": makeRuntime({
+          rightDrawer: { Component: DummyComponent },
+          headerAction: DummyComponent,
+          sidebarFooter: DummyComponent,
+          composerAction: DummyComponent,
+        }),
+      },
+    });
+
+    expect(resolvePluginSlots(plugin, usePluginStore.getState().runtimeById["multi-slot"])).toEqual(
+      ["rightDrawer", "headerAction", "sidebarFooter", "composerAction"],
+    );
+
+    const tree = renderPage();
+    const badges = findElements(
+      tree,
+      (el) => typeof el.props["data-plugin-slot-badge"] === "string",
+    );
+    const labelsBySlot = Object.fromEntries(
+      badges.map((el) => [String(el.props["data-plugin-slot-badge"]), extractText(el)]),
+    );
+
+    expect(labelsBySlot).toEqual({
+      rightDrawer: "Right drawer",
+      headerAction: "Header action",
+      sidebarFooter: "Sidebar footer",
+      composerAction: "Composer action",
+    });
+  });
+
+  it("opens the layout dialog for UI-only plugins without settingsSection and hides button for commands-only plugins", () => {
+    const uiOnly = makePlugin("ui-only", {
+      contributes: {
+        sidebar: { label: "UI Only" },
+        slots: ["mainView", "rightDrawer", "headerAction"],
+      },
+    });
+    const withSettings = makePlugin("with-settings", {
+      contributes: {
+        sidebar: { label: "With Settings" },
+        slots: ["mainView", "settingsSection"],
+      },
+    });
+    const cmdOnly = makePlugin("cmd-only", {
+      contributes: {
+        slots: ["commands"],
+      },
+    });
+
+    usePluginStore.setState({
+      initialized: true,
+      plugins: [uiOnly, withSettings, cmdOnly],
+      runtimeById: {
+        "ui-only": makeRuntime({
+          mainView: { Component: DummyComponent },
+          rightDrawer: { Component: DummyComponent },
+          headerAction: DummyComponent,
+        }),
+        "with-settings": makeRuntime({
+          mainView: { Component: DummyComponent },
+          settingsSection: CustomSettingsSection,
+        }),
+        "cmd-only": makeRuntime({
+          commands: [{ id: "run", title: "Run", run: () => {} }],
+        }),
+      },
+    });
+
+    let tree = renderPage();
+
+    const uiOnlyBtn = findFirstElement(
+      tree,
+      (el) => el.props["data-plugin-configure-button"] === "ui-only",
+    );
+    const withSettingsBtn = findFirstElement(
+      tree,
+      (el) => el.props["data-plugin-configure-button"] === "with-settings",
+    );
+    const cmdOnlyBtn = findFirstElement(
+      tree,
+      (el) => el.props["data-plugin-configure-button"] === "cmd-only",
+    );
+
+    expect(uiOnlyBtn).toBeDefined();
+    expect(extractText(uiOnlyBtn)).toBe("Configure");
+    expect(withSettingsBtn).toBeDefined();
+    expect(extractText(withSettingsBtn)).toBe("Configure");
+    expect(cmdOnlyBtn).toBeUndefined();
+
+    // Open layout dialog for UI-only plugin (no settingsSection)
+    const onOpenUiOnly = uiOnlyBtn?.props.onClick as (() => void) | undefined;
+    expect(onOpenUiOnly).toBeTypeOf("function");
+    onOpenUiOnly?.();
+    tree = renderPage();
+
+    const dialog = findFirstElement(tree, (el) => el.type === Dialog);
+    expect(dialog?.props.open).toBe(true);
+    expect(
+      findFirstElement(tree, (el) => el.props["data-plugin-layout-section"] === "ui-only"),
+    ).toBeDefined();
+    expect(findFirstElement(tree, (el) => el.type === PluginErrorBoundary)).toBeUndefined();
+    expect(findFirstElement(tree, (el) => el.type === Separator)).toBeUndefined();
+
+    // Open configure dialog for plugin with both settingsSection and layout options
+    const onOpenWithSettings = withSettingsBtn?.props.onClick as (() => void) | undefined;
+    expect(onOpenWithSettings).toBeTypeOf("function");
+    onOpenWithSettings?.();
+    tree = renderPage();
+    expect(findFirstElement(tree, (el) => el.type === PluginErrorBoundary)).toBeDefined();
+    expect(findFirstElement(tree, (el) => el.type === Separator)).toBeDefined();
+    expect(
+      findFirstElement(tree, (el) => el.props["data-plugin-layout-section"] === "with-settings"),
+    ).toBeDefined();
+  });
+
+  it("updates usePluginStore when changing default container, toggling all visibility slots, and resetting layout", () => {
+    const fullPlugin = makePlugin("full-plugin", {
+      contributes: {
+        sidebar: { label: "Full Plugin" },
+        rightDrawer: { label: "Full Drawer" },
+        slots: [
+          "mainView",
+          "rightDrawer",
+          "headerAction",
+          "sidebarFooter",
+          "composerAction",
+          "threadPanel",
+          "threadBanner",
+        ],
+        supportedContainers: ["mainView", "rightDrawer", "modal"],
+      },
+    });
+
+    usePluginStore.setState({
+      initialized: true,
+      plugins: [fullPlugin],
+      runtimeById: {
+        "full-plugin": makeRuntime({
+          mainView: { Component: DummyComponent },
+          rightDrawer: { Component: DummyComponent },
+          headerAction: DummyComponent,
+          sidebarFooter: DummyComponent,
+          composerAction: DummyComponent,
+          threadPanel: { Card: DummyComponent, PopoverRow: DummyComponent },
+          threadBanner: DummyComponent,
+        }),
+      },
+    });
+
+    // Open layout dialog
+    let tree = renderPage();
+    const layoutBtn = findFirstElement(
+      tree,
+      (el) => el.props["data-plugin-configure-button"] === "full-plugin",
+    );
+    expect(layoutBtn).toBeDefined();
+    const onOpenLayout = layoutBtn?.props.onClick as (() => void) | undefined;
+    onOpenLayout?.();
+
+    tree = renderPage();
+
+    // Initially Reset is disabled and container is "auto"
+    const initialResetBtn = findFirstElement(
+      tree,
+      (el) => el.props["data-plugin-layout-reset"] === "full-plugin",
+    );
+    expect(initialResetBtn?.props.disabled).toBe(true);
+
+    const selectEl = findFirstElement(tree, (el) => el.type === Select);
+    expect(selectEl?.props.value).toBe("auto");
+    const selectItems = findElements(selectEl, (el) => el.type === SelectItem).map((el) =>
+      String(el.props.value),
+    );
+    expect(selectItems).toEqual(["auto", "mainView", "rightDrawer", "modal"]);
+
+    // Switch default container: auto -> rightDrawer -> modal -> mainView
+    const onValueChange = selectEl?.props.onValueChange as (
+      next: PluginPreferredContainer | null,
+    ) => void;
+    for (const nextContainer of ["rightDrawer", "modal", "mainView"] as const) {
+      onValueChange(nextContainer);
+      expect(
+        usePluginStore.getState().layoutPreferencesById["full-plugin"]?.preferredContainer,
+      ).toBe(nextContainer);
+
+      tree = renderPage();
+      const updatedSelect = findFirstElement(tree, (el) => el.type === Select);
+      expect(updatedSelect?.props.value).toBe(nextContainer);
+    }
+
+    // Toggle every visibility slot off and verify store updates
+    const allVisibilitySlots: ReadonlyArray<PluginVisibilitySlot> = [
+      "sidebar",
+      "rightDrawer",
+      "headerAction",
+      "sidebarFooter",
+      "composerAction",
+      "threadPanel",
+      "threadBanner",
+    ];
+    for (const slot of allVisibilitySlots) {
+      tree = renderPage();
+      const slotRow = findFirstElement(
+        tree,
+        (el) => el.props["data-plugin-visibility-slot"] === slot,
+      );
+      expect(slotRow).toBeDefined();
+      const switchEl = findFirstElement(slotRow, (el) => el.type === Switch);
+      expect(switchEl?.props.checked).toBe(true);
+
+      const onCheckedChange = switchEl?.props.onCheckedChange as
+        | ((checked: boolean) => void)
+        | undefined;
+      expect(onCheckedChange).toBeTypeOf("function");
+      onCheckedChange?.(false);
+      expect(
+        resolvePluginSlotVisibility(
+          usePluginStore.getState().layoutPreferencesById["full-plugin"],
+          slot,
+        ),
+      ).toBe(false);
+
+      tree = renderPage();
+      const updatedRow = findFirstElement(
+        tree,
+        (el) => el.props["data-plugin-visibility-slot"] === slot,
+      );
+      const updatedSwitch = findFirstElement(updatedRow, (el) => el.type === Switch);
+      expect(updatedSwitch?.props.checked).toBe(false);
+    }
+
+    // Reset layout button is now enabled and restores defaults
+    tree = renderPage();
+    expect(
+      hasCustomPluginLayoutPreferences(
+        usePluginStore.getState().layoutPreferencesById["full-plugin"],
+      ),
+    ).toBe(true);
+    const activeResetBtn = findFirstElement(
+      tree,
+      (el) => el.props["data-plugin-layout-reset"] === "full-plugin",
+    );
+    expect(activeResetBtn?.props.disabled).toBe(false);
+    const onResetClick = activeResetBtn?.props.onClick as (() => void) | undefined;
+    expect(onResetClick).toBeTypeOf("function");
+    onResetClick?.();
+
+    expect(usePluginStore.getState().layoutPreferencesById["full-plugin"]).toBeUndefined();
+
+    tree = renderPage();
+    expect(findFirstElement(tree, (el) => el.type === Select)?.props.value).toBe("auto");
+    expect(
+      findFirstElement(tree, (el) => el.props["data-plugin-layout-reset"] === "full-plugin")?.props
+        .disabled,
+    ).toBe(true);
+    for (const slot of allVisibilitySlots) {
+      const slotRow = findFirstElement(
+        tree,
+        (el) => el.props["data-plugin-visibility-slot"] === slot,
+      );
+      expect(findFirstElement(slotRow, (el) => el.type === Switch)?.props.checked).toBe(true);
+    }
+  });
+
+  it("renders only the relevant controls for each plugin's declared/registered slots and supported containers", () => {
+    const headerOnly = makePlugin("header-only", {
+      contributes: {
+        slots: ["headerAction"],
+      },
+    });
+    const headerOnlyRuntime = makeRuntime({ headerAction: DummyComponent });
+    const headerCaps = resolvePluginLayoutCapabilities(headerOnly, headerOnlyRuntime);
+    expect(headerCaps).toEqual({
+      availableContainers: [],
+      canConfigureContainer: false,
+      visibilitySlots: ["headerAction"],
+      hasLayoutOptions: true,
+    });
+
+    const headerSectionTree = expandNode(
+      <PluginLayoutPreferencesSection
+        pluginId="header-only"
+        capabilities={headerCaps}
+        preferences={undefined}
+        onPreferredContainerChange={vi.fn()}
+        onSlotVisibilityChange={vi.fn()}
+        onReset={vi.fn()}
+      />,
+      "header-only-test",
+    );
+    expect(findFirstElement(headerSectionTree, (el) => el.type === Select)).toBeUndefined();
+    const headerVisibleSlots = findElements(
+      headerSectionTree,
+      (el) => typeof el.props["data-plugin-visibility-slot"] === "string",
+    ).map((el) => String(el.props["data-plugin-visibility-slot"]));
+    expect(headerVisibleSlots).toEqual(["headerAction"]);
+
+    // Strict mainView-only plugin (1 container) hides Default view select while preserving sidebar visibility & Reset.
+    const mainViewOnly = makePlugin("main-only", {
+      contributes: {
+        sidebar: { label: "Main Only" },
+        slots: ["mainView"],
+      },
+    });
+    const mainOnlyRuntime = makeRuntime({ mainView: { Component: DummyComponent } });
+    const mainCaps = resolvePluginLayoutCapabilities(mainViewOnly, mainOnlyRuntime);
+    expect(mainCaps).toEqual({
+      availableContainers: ["mainView"],
+      canConfigureContainer: false,
+      visibilitySlots: ["sidebar"],
+      hasLayoutOptions: true,
+    });
+
+    const mainSectionTree = expandNode(
+      <PluginLayoutPreferencesSection
+        pluginId="main-only"
+        capabilities={mainCaps}
+        preferences={{ preferredContainer: "rightDrawer" }}
+        onPreferredContainerChange={vi.fn()}
+        onSlotVisibilityChange={vi.fn()}
+        onReset={vi.fn()}
+      />,
+      "main-only-test",
+    );
+    expect(findFirstElement(mainSectionTree, (el) => el.type === Select)).toBeUndefined();
+    // Stale persisted preferredContainer still allows Reset layout to clear it.
+    expect(
+      findFirstElement(
+        mainSectionTree,
+        (el) => el.props["data-plugin-layout-reset"] === "main-only",
+      )?.props.disabled,
+    ).toBe(false);
+    const mainVisibleSlots = findElements(
+      mainSectionTree,
+      (el) => typeof el.props["data-plugin-visibility-slot"] === "string",
+    ).map((el) => String(el.props["data-plugin-visibility-slot"]));
+    expect(mainVisibleSlots).toEqual(["sidebar"]);
+
+    // Strict rightDrawer-only plugin (1 container) also hides Default view select.
+    const drawerOnly = makePlugin("drawer-only", {
+      contributes: {
+        rightDrawer: { label: "Drawer Only" },
+      },
+    });
+    const drawerOnlyRuntime = makeRuntime({ rightDrawer: { Component: DummyComponent } });
+    const drawerCaps = resolvePluginLayoutCapabilities(drawerOnly, drawerOnlyRuntime);
+    expect(drawerCaps).toEqual({
+      availableContainers: ["rightDrawer"],
+      canConfigureContainer: false,
+      visibilitySlots: ["rightDrawer"],
+      hasLayoutOptions: true,
+    });
+
+    // Multi-container via explicit supportedContainers (2 containers) shows Default view select with ONLY Auto + supported containers.
+    const mainWithModal = makePlugin("main-with-modal", {
+      contributes: {
+        sidebar: { label: "Main With Modal" },
+        slots: ["mainView"],
+        supportedContainers: ["mainView", "modal"],
+      },
+    });
+    const mainWithModalRuntime = makeRuntime({ mainView: { Component: DummyComponent } });
+    const mainWithModalCaps = resolvePluginLayoutCapabilities(mainWithModal, mainWithModalRuntime);
+    expect(mainWithModalCaps).toEqual({
+      availableContainers: ["mainView", "modal"],
+      canConfigureContainer: true,
+      visibilitySlots: ["sidebar"],
+      hasLayoutOptions: true,
+    });
+
+    const mainWithModalTree = expandNode(
+      <PluginLayoutPreferencesSection
+        pluginId="main-with-modal"
+        capabilities={mainWithModalCaps}
+        preferences={undefined}
+        onPreferredContainerChange={vi.fn()}
+        onSlotVisibilityChange={vi.fn()}
+        onReset={vi.fn()}
+      />,
+      "main-with-modal-test",
+    );
+    const mainWithModalSelect = findFirstElement(mainWithModalTree, (el) => el.type === Select);
+    expect(mainWithModalSelect).toBeDefined();
+    expect(
+      findElements(mainWithModalSelect, (el) => el.type === SelectItem).map((el) =>
+        String(el.props.value),
+      ),
+    ).toEqual(["auto", "mainView", "modal"]);
+
+    // Unloaded plugins infer availableContainers from manifest slots + rightDrawer + supportedContainers.
+    expect(resolvePluginLayoutCapabilities(mainViewOnly, undefined)).toEqual({
+      availableContainers: ["mainView"],
+      canConfigureContainer: false,
+      visibilitySlots: ["sidebar"],
+      hasLayoutOptions: true,
+    });
+    expect(resolvePluginLayoutCapabilities(mainWithModal, undefined)).toEqual({
+      availableContainers: ["mainView", "modal"],
+      canConfigureContainer: true,
+      visibilitySlots: ["sidebar"],
+      hasLayoutOptions: true,
+    });
+
+    const threadSlotsOnly = makePlugin("thread-slots-only", {
+      contributes: {
+        slots: ["threadPanel", "threadBanner"],
+      },
+    });
+    expect(resolvePluginLayoutCapabilities(threadSlotsOnly, undefined)).toEqual({
+      availableContainers: [],
+      canConfigureContainer: false,
+      visibilitySlots: ["threadPanel", "threadBanner"],
+      hasLayoutOptions: true,
+    });
+  });
+
+  it("treats auto container and all-true visibility overrides as default when computing reset state", () => {
+    expect(hasCustomPluginLayoutPreferences(undefined)).toBe(false);
+    expect(hasCustomPluginLayoutPreferences({ preferredContainer: "auto" })).toBe(false);
+    expect(
+      hasCustomPluginLayoutPreferences({
+        preferredContainer: "auto",
+        visibility: { sidebar: true, headerAction: true },
+      }),
+    ).toBe(false);
+    expect(hasCustomPluginLayoutPreferences({ preferredContainer: "modal" })).toBe(true);
+    expect(hasCustomPluginLayoutPreferences({ visibility: { composerAction: false } })).toBe(true);
+  });
+});

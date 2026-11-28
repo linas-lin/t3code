@@ -214,4 +214,122 @@ describe("pluginProcessManager", () => {
         }),
       ).pipe(Effect.provide(testLayer)),
   );
+
+  it.live(
+    "injects CT_HOST_CALLBACK_URL and CT_HOST_CALLBACK_TOKEN only when hostCallback is configured and rotates/invalidates tokens across restart/stop",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const pathApi = yield* Path.Path;
+          const httpClient = yield* HttpClient.HttpClient;
+          const pluginRoot = yield* fs.makeTempDirectoryScoped({
+            prefix: "plugin-host-callback-env-",
+          });
+          const dataDir = pathApi.join(pluginRoot, "data");
+          yield* fs.writeFileString(
+            pathApi.join(pluginRoot, "env-server.mjs"),
+            [
+              'import http from "node:http";',
+              "const server = http.createServer((req, res) => {",
+              '  if (req.url === "/api/health") { res.writeHead(200); res.end("ok"); return; }',
+              '  if (req.url === "/api/env") {',
+              '    res.writeHead(200, { "content-type": "application/json" });',
+              "    res.end(JSON.stringify({",
+              "      pluginId: process.env.CT_PLUGIN_ID ?? null,",
+              "      pluginToken: process.env.CT_PLUGIN_TOKEN ?? null,",
+              "      hostCallbackUrl: process.env.CT_HOST_CALLBACK_URL ?? null,",
+              "      hostCallbackToken: process.env.CT_HOST_CALLBACK_TOKEN ?? null,",
+              "    }));",
+              "    return;",
+              "  }",
+              "  res.writeHead(404); res.end();",
+              "});",
+              'server.listen(Number(process.env.CT_PLUGIN_PORT), process.env.CT_PLUGIN_HOST || "127.0.0.1");',
+              "",
+            ].join("\n"),
+          );
+
+          const manager = yield* makePluginProcessManager({
+            startupTimeoutMs: 5_000,
+            pollIntervalMs: 30,
+          });
+          yield* Effect.addFinalizer(() => manager.stopAll());
+
+          const baseSpec: PluginBackendLaunchSpec = {
+            pluginId: "cb-plugin",
+            rootDir: pluginRoot,
+            dataDir,
+            backend: {
+              activation: "lazy",
+              command: ["node", "env-server.mjs"],
+              healthcheck: "/api/health",
+            },
+          };
+
+          // Without hostCallback: env vars absent and verification returns false
+          const withoutCb = yield* manager.ensureRunning(baseSpec);
+          const envWithout = (yield* (yield* httpClient.execute(
+            HttpClientRequest.get(`http://${withoutCb.host}:${withoutCb.port}/api/env`),
+          )).json) as {
+            pluginId: string | null;
+            hostCallbackUrl: string | null;
+            hostCallbackToken: string | null;
+          };
+          expect(envWithout.pluginId).toBe("cb-plugin");
+          expect(envWithout.hostCallbackUrl).toBeNull();
+          expect(envWithout.hostCallbackToken).toBeNull();
+          expect(manager.verifyHostCallbackToken("cb-plugin", "anything")).toBe(false);
+
+          // Restart with hostCallback enabled
+          const withCbSpec: PluginBackendLaunchSpec = {
+            ...baseSpec,
+            hostCallback: {
+              url: "http://127.0.0.1:4321/api/plugins/_host",
+            },
+          };
+          const first = yield* manager.restart(withCbSpec);
+          const envFirst = (yield* (yield* httpClient.execute(
+            HttpClientRequest.get(`http://${first.host}:${first.port}/api/env`),
+          )).json) as {
+            pluginId: string | null;
+            pluginToken: string | null;
+            hostCallbackUrl: string | null;
+            hostCallbackToken: string | null;
+          };
+          expect(envFirst.hostCallbackUrl).toBe("http://127.0.0.1:4321/api/plugins/_host");
+          expect(envFirst.hostCallbackToken).toMatch(/^[a-f0-9]{64}$/);
+          expect(envFirst.hostCallbackToken).not.toBe(envFirst.pluginToken);
+          expect(manager.verifyHostCallbackToken("cb-plugin", envFirst.hostCallbackToken!)).toBe(
+            true,
+          );
+          expect(manager.verifyHostCallbackToken("cb-plugin", "wrong-token")).toBe(false);
+          expect(manager.verifyHostCallbackToken("other-plugin", envFirst.hostCallbackToken!)).toBe(
+            false,
+          );
+
+          // Restart rotates host callback token and invalidates the old one
+          const second = yield* manager.restart(withCbSpec);
+          const envSecond = (yield* (yield* httpClient.execute(
+            HttpClientRequest.get(`http://${second.host}:${second.port}/api/env`),
+          )).json) as {
+            hostCallbackToken: string | null;
+          };
+          expect(envSecond.hostCallbackToken).toMatch(/^[a-f0-9]{64}$/);
+          expect(envSecond.hostCallbackToken).not.toBe(envFirst.hostCallbackToken);
+          expect(manager.verifyHostCallbackToken("cb-plugin", envFirst.hostCallbackToken!)).toBe(
+            false,
+          );
+          expect(manager.verifyHostCallbackToken("cb-plugin", envSecond.hostCallbackToken!)).toBe(
+            true,
+          );
+
+          // Stop invalidates the token
+          yield* manager.stop("cb-plugin");
+          expect(manager.verifyHostCallbackToken("cb-plugin", envSecond.hostCallbackToken!)).toBe(
+            false,
+          );
+        }),
+      ).pipe(Effect.provide(testLayer)),
+  );
 });

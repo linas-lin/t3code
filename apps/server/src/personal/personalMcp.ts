@@ -131,7 +131,7 @@ export const PersonalToolkit = Toolkit.make(
 const personalAgentDisabledFailure = () =>
   new OrchestratorMcpFailure({
     code: "orchestration_error",
-    message: "Personal Agent is disabled. Enable it in Settings → CT Studio.",
+    message: "Personal Agent is disabled. Enable enablePersonalAgent in server settings.",
   });
 
 const requirePersonalMemory = Effect.flatMap(

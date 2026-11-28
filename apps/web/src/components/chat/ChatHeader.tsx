@@ -44,14 +44,13 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
-import { ThreadCtStudioButton } from "../ctStudio/ThreadCtStudioButton";
+import { PluginHeaderActionSlots } from "../plugins/PluginLightSlots";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
   activeThreadId: ThreadId;
   activeThreadTitle: string;
-  activeThreadBranch?: string | null | undefined;
   activeThreadLinkOrigin?: string | null | undefined;
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
@@ -77,7 +76,6 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadEnvironmentId,
   activeThreadId,
   activeThreadTitle,
-  activeThreadBranch,
   activeThreadLinkOrigin,
   isServerThread,
   activeProject,
@@ -412,12 +410,12 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
-      <ThreadCtStudioButton
-        threadRef={activeThreadRef}
-        title={activeThreadTitle}
-        branch={activeThreadBranch}
-      />
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
+      <PluginHeaderActionSlots
+        threadId={activeThreadId}
+        environmentId={activeThreadEnvironmentId}
+        projectId={activeProject?.id}
+      />
     </div>
   );
 });

@@ -10,7 +10,11 @@ import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "../ui/sidebar";
 import { shortcutLabelForPluginToggle } from "./pluginKeybindings";
 import { PluginIcon } from "./pluginRuntime";
-import { usePluginStore } from "./pluginStore";
+import {
+  resolveEffectivePluginContainer,
+  resolvePluginSlotVisibility,
+  usePluginStore,
+} from "./pluginStore";
 
 export const PluginSidebarEntries = memo(function PluginSidebarEntries() {
   const gt = useGT();
@@ -21,11 +25,23 @@ export const PluginSidebarEntries = memo(function PluginSidebarEntries() {
   const serverKeybindings = useAtomValue(primaryServerKeybindingsAtom);
   const plugins = usePluginStore((state) => state.plugins);
   const runtimeById = usePluginStore((state) => state.runtimeById);
+  const layoutPreferencesById = usePluginStore((state) => state.layoutPreferencesById);
+  const rightDrawerOpen = usePluginStore((state) => state.rightDrawerOpen);
+  const activeRightDrawerPluginId = usePluginStore((state) => state.activeRightDrawerPluginId);
+  const modalPluginId = usePluginStore((state) => state.modalPluginId);
   const reloadPlugin = usePluginStore((state) => state.reloadPlugin);
+  const openRightDrawer = usePluginStore((state) => state.openRightDrawer);
+  const closeRightDrawer = usePluginStore((state) => state.closeRightDrawer);
+  const toggleRightDrawer = usePluginStore((state) => state.toggleRightDrawer);
+  const openPluginModal = usePluginStore((state) => state.openPluginModal);
+  const closePluginModal = usePluginStore((state) => state.closePluginModal);
   const [reloadingId, setReloadingId] = useState<string | null>(null);
 
   const visiblePlugins = plugins.filter((plugin) => {
     if (!plugin.enabled) return false;
+    if (!resolvePluginSlotVisibility(layoutPreferencesById[plugin.id], "sidebar")) {
+      return false;
+    }
     const runtime = runtimeById[plugin.id];
     const hasSidebar = Boolean(plugin.manifest?.contributes?.sidebar);
     const hasMainView = Boolean(runtime?.registration?.mainView);
@@ -45,7 +61,11 @@ export const PluginSidebarEntries = memo(function PluginSidebarEntries() {
         {visiblePlugins.map((plugin) => {
           const runtime = runtimeById[plugin.id];
           const routePath = `/plugins/${encodeURIComponent(plugin.id)}`;
-          const isActive = pathname === routePath || pathname === `/plugins/${plugin.id}`;
+          const isPageActive = pathname === routePath || pathname === `/plugins/${plugin.id}`;
+          const isActive =
+            isPageActive ||
+            (rightDrawerOpen && activeRightDrawerPluginId === plugin.id) ||
+            modalPluginId === plugin.id;
           const sidebarMeta = plugin.manifest?.contributes?.sidebar;
           const label = sidebarMeta?.label || plugin.manifest?.name || plugin.id;
           const badgeCount = runtime?.badgeCount ?? 0;
@@ -58,23 +78,48 @@ export const PluginSidebarEntries = memo(function PluginSidebarEntries() {
             reloadingId === plugin.id ||
             runtime?.status === "loading" ||
             plugin.backend.status === "starting";
-          const isReady = runtime?.status === "loaded" && !hasError;
-
-          const statusDotClass = hasError
-            ? "bg-destructive"
-            : isLoading
-              ? "bg-warning"
-              : isReady
-                ? "bg-success"
-                : null;
+          const statusDotClass = hasError ? "bg-destructive" : isLoading ? "bg-warning" : null;
 
           const handleClick = () => {
             if (isMobile) {
               setOpenMobile(false);
             }
-            if (isActive) {
+            const effectiveContainer = resolveEffectivePluginContainer(
+              runtime?.registration,
+              layoutPreferencesById[plugin.id],
+              plugin.manifest,
+            );
+            if (effectiveContainer === "rightDrawer") {
+              if (isPageActive) {
+                void navigateToMainApp();
+                openRightDrawer(plugin.id);
+                return;
+              }
+              toggleRightDrawer(plugin.id);
+              return;
+            }
+            if (effectiveContainer === "modal") {
+              if (isPageActive) {
+                void navigateToMainApp();
+                return;
+              }
+              if (modalPluginId === plugin.id) {
+                closePluginModal();
+              } else {
+                openPluginModal(plugin.id);
+              }
+              return;
+            }
+            if (isPageActive) {
               void navigateToMainApp();
               return;
+            }
+            if (
+              rightDrawerOpen &&
+              activeRightDrawerPluginId === plugin.id &&
+              (!runtime?.registration?.rightDrawer || !runtime?.registration?.mainView)
+            ) {
+              closeRightDrawer();
             }
             void navigate({
               to: "/plugins/$pluginId",
@@ -94,6 +139,7 @@ export const PluginSidebarEntries = memo(function PluginSidebarEntries() {
               <SidebarMenuButton
                 isActive={isActive}
                 onClick={handleClick}
+                title={shortcutLabel ? `${label} (${shortcutLabel})` : label}
                 aria-label={
                   badgeCount > 0 ? gt("{label} ({count})", { label, count: badgeCount }) : label
                 }
@@ -139,8 +185,6 @@ export const PluginSidebarEntries = memo(function PluginSidebarEntries() {
                     <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-md border border-warning/30 bg-warning/15 px-1.5 text-3xs leading-none font-medium tabular-nums text-warning">
                       {badgeCount > 99 ? "99+" : badgeCount}
                     </span>
-                  ) : shortcutLabel ? (
-                    <span className="text-3xs text-muted-foreground/70">{shortcutLabel}</span>
                   ) : null}
                 </span>
               </SidebarMenuButton>

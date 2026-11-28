@@ -89,6 +89,8 @@ describe("personalContext", () => {
     assert.isTrue(block.startsWith("<personal_context>\n"));
     assert.isTrue(block.endsWith("\n</personal_context>"));
     assert.include(block, "P.S.");
+    assert.include(block, "回复前先调 personal_memory_note");
+    assert.include(block, "覆盖旧偏好");
     assert.include(block, "personal_memory_search");
     assert.include(block, "personal_memory_note");
     assert.include(block, "personal_working_update");

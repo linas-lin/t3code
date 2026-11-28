@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 
 import { GLOBAL_MEMORY_SCOPE, normalizeMemoryScope } from "./personalPaths.ts";
 import { sanitizePersonalText } from "./personalSanitizer.ts";
+import { isAutomatedExternalMessageId } from "./personalTurnContext.ts";
 import {
   DEFAULT_GLOBAL_LESSONS_TEMPLATE,
   DEFAULT_PROFILE_TEMPLATE,
@@ -156,12 +157,12 @@ const MAX_ASSISTANT_MESSAGE_CHARS = 800;
 const MIN_SUBSTANTIVE_USER_CHARS = 6;
 const DEFAULT_WORKING_EXPIRES_DAYS = 7;
 const MAX_PROMPT_LESSON_CHARS = 3000;
-const MAX_PROMPT_TOTAL_LESSONS_CHARS = 8000;
+const MAX_PROMPT_INCREMENTAL_LESSON_CHARS = 2400;
+const MAX_PROMPT_TOTAL_LESSONS_CHARS = 12_000;
 const MAX_PROMPT_PROFILE_CHARS = 3000;
 const MAX_PROMPT_GUARDRAILS_CHARS = 2000;
 const CODE_BLOCK_OMITTED = "[code block omitted]";
 
-const SLACK_RELAY_MESSAGE_PREFIX = "slack-relay:";
 const FENCE_OPEN_PATTERN = /^[ \t]*(`{3,}|~{3,})[^\n]*$/;
 const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const REFLECTION_XML_TAG_PATTERN =
@@ -360,7 +361,7 @@ function dedupeStrings(values: ReadonlyArray<string>): ReadonlyArray<string> {
  * Determines whether a thread and its messages are eligible for personal memory reflection.
  * Aligns with turn-context injection eligibility by excluding unlisted lineages (subagents,
  * side chats, workflow steps), delegated threads, workflow runs, scheduled task threads,
- * and Slack relay threads.
+ * and automated external threads (Slack relay and plugins).
  */
 export function isReflectableThreadMessages(
   thread: ReflectableThreadLike,
@@ -388,7 +389,7 @@ export function isReflectableThreadMessages(
     if (message.scheduledTaskId !== undefined) {
       return false;
     }
-    if (message.id.startsWith(SLACK_RELAY_MESSAGE_PREFIX)) {
+    if (isAutomatedExternalMessageId(message.id)) {
       return false;
     }
   }
@@ -573,7 +574,9 @@ function renderLessonsForPrompt(
     if (raw.length === 0) {
       continue;
     }
-    const perScopeLimit = includeFullContent ? MAX_PROMPT_LESSON_CHARS : 1200;
+    const perScopeLimit = includeFullContent
+      ? MAX_PROMPT_LESSON_CHARS
+      : MAX_PROMPT_INCREMENTAL_LESSON_CHARS;
     const remaining = MAX_PROMPT_TOTAL_LESSONS_CHARS - usedChars;
     if (remaining <= 64) {
       truncatedScopes.add(normalizedScope);

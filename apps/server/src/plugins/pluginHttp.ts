@@ -23,6 +23,7 @@ import {
   PLUGIN_API_VERSION,
   PluginError,
   pluginErrorHttpStatus,
+  type PluginInspectRequest,
   type PluginInstallRequest,
 } from "./pluginContract.ts";
 import * as PluginService from "./PluginService.ts";
@@ -104,6 +105,117 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function parseInspectRequest(body: unknown): PluginInspectRequest | PluginError {
+  if (!isRecord(body) || typeof body.source !== "string") {
+    return new PluginError({
+      code: "invalid_request",
+      message: 'Request body must include source: "git" or "local".',
+      status: 400,
+    });
+  }
+
+  if (body.source === "git") {
+    if (typeof body.url !== "string" || body.url.trim().length === 0) {
+      return new PluginError({
+        code: "invalid_request",
+        message: "Git inspect requires a non-empty 'url' string.",
+        status: 400,
+      });
+    }
+    if (body.ref !== undefined && typeof body.ref !== "string") {
+      return new PluginError({
+        code: "invalid_request",
+        message: "Field 'ref' must be a string.",
+        status: 400,
+      });
+    }
+    return {
+      source: "git",
+      url: body.url,
+      ...(body.ref !== undefined && body.ref.trim().length > 0 ? { ref: body.ref } : {}),
+    };
+  }
+
+  if (body.source === "local") {
+    if (typeof body.path !== "string" || body.path.trim().length === 0) {
+      return new PluginError({
+        code: "invalid_request",
+        message: "Local inspect requires a non-empty 'path' string.",
+        status: 400,
+      });
+    }
+    return {
+      source: "local",
+      path: body.path,
+    };
+  }
+
+  return new PluginError({
+    code: "invalid_request",
+    message: 'Inspect source must be "git" or "local".',
+    status: 400,
+  });
+}
+
+function parseInstallSubpaths(body: Record<string, unknown>):
+  | {
+      readonly ok: true;
+      readonly subpath?: string | undefined;
+      readonly subpaths?: ReadonlyArray<string> | undefined;
+    }
+  | { readonly ok: false; readonly error: PluginError } {
+  let subpath: string | undefined;
+  if (body.subpath !== undefined) {
+    if (typeof body.subpath !== "string" || body.subpath.trim().length === 0) {
+      return {
+        ok: false,
+        error: new PluginError({
+          code: "invalid_request",
+          message: "Field 'subpath' must be a non-empty string.",
+          status: 400,
+        }),
+      };
+    }
+    subpath = body.subpath;
+  }
+
+  let subpaths: ReadonlyArray<string> | undefined;
+  if (body.subpaths !== undefined) {
+    if (
+      !Array.isArray(body.subpaths) ||
+      body.subpaths.length === 0 ||
+      body.subpaths.some((entry) => typeof entry !== "string" || entry.trim().length === 0)
+    ) {
+      return {
+        ok: false,
+        error: new PluginError({
+          code: "invalid_request",
+          message: "Field 'subpaths' must be a non-empty array of non-empty strings.",
+          status: 400,
+        }),
+      };
+    }
+    subpaths = body.subpaths as ReadonlyArray<string>;
+  }
+
+  if (subpath !== undefined && subpaths !== undefined) {
+    return {
+      ok: false,
+      error: new PluginError({
+        code: "invalid_request",
+        message: "Specify either 'subpath' or 'subpaths', not both.",
+        status: 400,
+      }),
+    };
+  }
+
+  return {
+    ok: true,
+    ...(subpath !== undefined ? { subpath } : {}),
+    ...(subpaths !== undefined ? { subpaths } : {}),
+  };
+}
+
 function parseInstallRequest(body: unknown): PluginInstallRequest | PluginError {
   if (!isRecord(body) || typeof body.source !== "string") {
     return new PluginError({
@@ -126,6 +238,11 @@ function parseInstallRequest(body: unknown): PluginInstallRequest | PluginError 
     });
   }
 
+  const subpathsResult = parseInstallSubpaths(body);
+  if (!subpathsResult.ok) {
+    return subpathsResult.error;
+  }
+
   if (body.source === "git") {
     if (typeof body.url !== "string" || body.url.trim().length === 0) {
       return new PluginError({
@@ -145,6 +262,8 @@ function parseInstallRequest(body: unknown): PluginInstallRequest | PluginError 
       source: "git",
       url: body.url,
       ...(body.ref !== undefined && body.ref.trim().length > 0 ? { ref: body.ref } : {}),
+      ...(subpathsResult.subpath !== undefined ? { subpath: subpathsResult.subpath } : {}),
+      ...(subpathsResult.subpaths !== undefined ? { subpaths: subpathsResult.subpaths } : {}),
       ...(runBuild !== undefined ? { runBuild } : {}),
     };
   }
@@ -160,6 +279,8 @@ function parseInstallRequest(body: unknown): PluginInstallRequest | PluginError 
     return {
       source: "local",
       path: body.path,
+      ...(subpathsResult.subpath !== undefined ? { subpath: subpathsResult.subpath } : {}),
+      ...(subpathsResult.subpaths !== undefined ? { subpaths: subpathsResult.subpaths } : {}),
       ...(runBuild !== undefined ? { runBuild } : {}),
     };
   }
@@ -365,6 +486,24 @@ export const layer = Layer.unwrap(
       }),
     );
 
+    const inspectRoute = HttpRouter.add(
+      "POST",
+      `${ROUTE_PREFIX}/inspect`,
+      Effect.gen(function* () {
+        yield* requireOperateSession;
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
+        const parsed = parseInspectRequest(body);
+        if (isPluginError(parsed)) {
+          return pluginErrorResponse(parsed);
+        }
+        return yield* service.inspect(parsed).pipe(
+          Effect.map((result) => jsonNoStore(result)),
+          Effect.catchTags({ PluginError: (error) => Effect.succeed(pluginErrorResponse(error)) }),
+        );
+      }),
+    );
+
     const installRoute = HttpRouter.add(
       "POST",
       `${ROUTE_PREFIX}/install`,
@@ -376,8 +515,8 @@ export const layer = Layer.unwrap(
         if (isPluginError(parsed)) {
           return pluginErrorResponse(parsed);
         }
-        return yield* service.install(parsed).pipe(
-          Effect.map((plugin) => jsonNoStore({ plugin })),
+        return yield* service.installMany(parsed).pipe(
+          Effect.map((plugins) => jsonNoStore({ plugin: plugins[0], plugins })),
           Effect.catchTags({ PluginError: (error) => Effect.succeed(pluginErrorResponse(error)) }),
         );
       }),
@@ -540,6 +679,7 @@ export const layer = Layer.unwrap(
 
     return Layer.mergeAll(
       listRoute,
+      inspectRoute,
       installRoute,
       enableRoute,
       updateRoute,

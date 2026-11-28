@@ -19,6 +19,7 @@ import { ProjectOperationError } from "../project/ProjectService.ts";
 import type { PersonalMemoryServiceShape } from "./PersonalMemoryService.ts";
 import {
   hasDeliveredPromptOnNativeThread,
+  isAutomatedExternalMessageId,
   isEligiblePersonalContextTurn,
   resolveTurnPersonalContext,
   type HasDeliveredPromptOnNativeThreadInput,
@@ -169,6 +170,16 @@ const makeResolveInput = (
 };
 
 describe("personalTurnContext", () => {
+  describe("isAutomatedExternalMessageId", () => {
+    it("matches slack-relay: and plugin: prefixes only", () => {
+      assert.isTrue(isAutomatedExternalMessageId("slack-relay:msg:123"));
+      assert.isTrue(isAutomatedExternalMessageId("plugin:ct-slack-relay:msg:123"));
+      assert.isTrue(isAutomatedExternalMessageId("plugin:custom:launch:abc"));
+      assert.isFalse(isAutomatedExternalMessageId("msg-123"));
+      assert.isFalse(isAutomatedExternalMessageId("my-plugin:msg:123"));
+    });
+  });
+
   describe("isEligiblePersonalContextTurn", () => {
     it("allows a normal top-level user turn", () => {
       assert.isTrue(isEligiblePersonalContextTurn(makeEligibilityInput()));
@@ -280,6 +291,12 @@ describe("personalTurnContext", () => {
           name: "slack-relay message id prefix",
           input: makeEligibilityInput({
             providerMessage: baseMessage({ id: MessageId.make("slack-relay:msg:abc") }),
+          }),
+        },
+        {
+          name: "plugin message id prefix",
+          input: makeEligibilityInput({
+            providerMessage: baseMessage({ id: MessageId.make("plugin:ct-slack-relay:msg:abc") }),
           }),
         },
         {
@@ -519,6 +536,13 @@ describe("personalTurnContext", () => {
           turn1Message: baseMessage({
             id: MessageId.make("slack-relay:msg:1"),
             text: "Slack 转发问题",
+          }),
+        },
+        {
+          name: "plugin message",
+          turn1Message: baseMessage({
+            id: MessageId.make("plugin:ct-slack-relay:msg:1"),
+            text: "插件触发的自动化消息",
           }),
         },
       ];
@@ -881,6 +905,14 @@ describe("personalTurnContext", () => {
               name: "slack-relay message",
               overrides: {
                 providerMessage: baseMessage({ id: MessageId.make("slack-relay:msg:123") }),
+              },
+            },
+            {
+              name: "plugin message",
+              overrides: {
+                providerMessage: baseMessage({
+                  id: MessageId.make("plugin:ct-slack-relay:msg:123"),
+                }),
               },
             },
             {

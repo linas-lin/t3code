@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
+
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { CommandResolutionCache, resolveCommandPath } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
@@ -6,7 +9,7 @@ import * as Path from "effect/Path";
 
 import { expandHomePath } from "../os-jank.ts";
 import * as ProcessRunner from "../processRunner.ts";
-import { PLUGIN_MANIFEST_FILENAME, PluginError } from "./pluginContract.ts";
+import { PluginError } from "./pluginContract.ts";
 
 const ALLOWED_GIT_PROTOCOLS = new Set(["https:", "http:", "ssh:", "git:", "file:"]);
 const SCP_STYLE_GIT_URL_PATTERN = /^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+:[^\s\0]+$/;
@@ -19,6 +22,10 @@ const GIT_ENV: NodeJS.ProcessEnv = {
 
 const GIT_TIMEOUT = "120 seconds";
 const BUILD_TIMEOUT = "300 seconds";
+const GIT_AUTH_FAILURE_PATTERN =
+  /could not read Username|terminal prompts disabled|Authentication failed/i;
+const GIT_AUTH_FAILURE_HINT =
+  "Hint: For private repositories, use an SSH URL (e.g. git@github.com:org/repo.git) or configure a Git HTTPS credential helper (e.g. gh auth setup-git).";
 
 export type GitUrlValidationResult =
   | { readonly ok: true; readonly url: string }
@@ -98,6 +105,18 @@ function summarizeProcessOutput(stdout: string, stderr: string): string {
   return combined.length > 1200 ? `...${combined.slice(-1200)}` : combined;
 }
 
+function formatGitCommandFailure(
+  command: "git clone" | "git fetch",
+  stdout: string,
+  stderr: string,
+): string {
+  const baseMessage = `${command} failed: ${summarizeProcessOutput(stdout, stderr)}`;
+  if (GIT_AUTH_FAILURE_PATTERN.test(`${stderr}\n${stdout}`)) {
+    return `${baseMessage}\n${GIT_AUTH_FAILURE_HINT}`;
+  }
+  return baseMessage;
+}
+
 const runGit = Effect.fn("plugins.git.run")(function* (args: ReadonlyArray<string>, cwd?: string) {
   const processRunner = yield* ProcessRunner.ProcessRunner;
   return yield* processRunner
@@ -155,7 +174,14 @@ export const resolvePluginExecutable = Effect.fn("plugins.resolvePluginExecutabl
   };
 });
 
-const getGitHeadCommit = Effect.fn("plugins.git.getHeadCommit")(function* (repoDir: string) {
+export function computeGitRepoKey(normalizedUrl: string, ref?: string): string {
+  return NodeCrypto.createHash("sha256")
+    .update(`${normalizedUrl}::${ref ?? ""}`)
+    .digest("hex")
+    .slice(0, 16);
+}
+
+export const getGitHeadCommit = Effect.fn("plugins.git.getHeadCommit")(function* (repoDir: string) {
   const result = yield* runGit(["-C", repoDir, "rev-parse", "HEAD"]);
   if (result.code !== 0) {
     return undefined;
@@ -164,10 +190,25 @@ const getGitHeadCommit = Effect.fn("plugins.git.getHeadCommit")(function* (repoD
   return sha.length > 0 ? sha : undefined;
 });
 
+export const resetGitHead = Effect.fn("plugins.git.resetHead")(function* (
+  repoDir: string,
+  commit: string,
+) {
+  const result = yield* runGit(["-C", repoDir, "reset", "--hard", commit]);
+  if (result.code !== 0) {
+    return yield* new PluginError({
+      code: "git_error",
+      message: `Failed to roll back plugin repository to ${commit}: ${summarizeProcessOutput(result.stdout, result.stderr)}`,
+      status: 500,
+    });
+  }
+});
+
 export const cloneGitPlugin = Effect.fn("plugins.git.clone")(function* (input: {
   readonly url: string;
   readonly ref?: string | undefined;
   readonly destinationDir: string;
+  readonly shallow?: boolean | undefined;
 }) {
   const urlCheck = validateAndNormalizeGitUrl(input.url);
   if (!urlCheck.ok) {
@@ -192,10 +233,12 @@ export const cloneGitPlugin = Effect.fn("plugins.git.clone")(function* (input: {
   }
 
   const fs = yield* FileSystem.FileSystem;
+  const depthArgs = input.shallow === true ? ["--depth", "1"] : [];
 
   if (validatedRef !== undefined) {
     const shallowResult = yield* runGit([
       "clone",
+      ...depthArgs,
       "--branch",
       validatedRef,
       "--single-branch",
@@ -213,7 +256,7 @@ export const cloneGitPlugin = Effect.fn("plugins.git.clone")(function* (input: {
     if (fullResult.code !== 0) {
       return yield* new PluginError({
         code: "git_error",
-        message: `git clone failed: ${summarizeProcessOutput(fullResult.stdout, fullResult.stderr)}`,
+        message: formatGitCommandFailure("git clone", fullResult.stdout, fullResult.stderr),
         status: 500,
       });
     }
@@ -235,11 +278,27 @@ export const cloneGitPlugin = Effect.fn("plugins.git.clone")(function* (input: {
     return { url: urlCheck.url, ref: validatedRef, commit };
   }
 
+  if (input.shallow === true) {
+    const shallowCloneResult = yield* runGit([
+      "clone",
+      "--depth",
+      "1",
+      "--",
+      urlCheck.url,
+      input.destinationDir,
+    ]);
+    if (shallowCloneResult.code === 0) {
+      const commit = yield* getGitHeadCommit(input.destinationDir);
+      return { url: urlCheck.url, ref: undefined, commit };
+    }
+    yield* fs.remove(input.destinationDir, { recursive: true, force: true }).pipe(Effect.ignore);
+  }
+
   const cloneResult = yield* runGit(["clone", "--", urlCheck.url, input.destinationDir]);
   if (cloneResult.code !== 0) {
     return yield* new PluginError({
       code: "git_error",
-      message: `git clone failed: ${summarizeProcessOutput(cloneResult.stdout, cloneResult.stderr)}`,
+      message: formatGitCommandFailure("git clone", cloneResult.stdout, cloneResult.stderr),
       status: 500,
     });
   }
@@ -300,7 +359,7 @@ export const updateGitPlugin = Effect.fn("plugins.git.update")(function* (input:
   if (fetchResult.code !== 0) {
     return yield* new PluginError({
       code: "git_error",
-      message: `git fetch failed: ${summarizeProcessOutput(fetchResult.stdout, fetchResult.stderr)}`,
+      message: formatGitCommandFailure("git fetch", fetchResult.stdout, fetchResult.stderr),
       status: 500,
     });
   }
@@ -385,60 +444,49 @@ export const updateGitPlugin = Effect.fn("plugins.git.update")(function* (input:
   };
 });
 
-export const validateLocalPluginDirectory = Effect.fn("plugins.validateLocalPluginDirectory")(
-  function* (rawPath: string) {
-    const trimmed = rawPath.trim();
-    if (trimmed.length === 0) {
-      return yield* new PluginError({
-        code: "invalid_request",
-        message: "Local plugin path must not be empty.",
-        status: 400,
-      });
-    }
-    if (trimmed.includes("\0")) {
-      return yield* new PluginError({
-        code: "invalid_request",
-        message: "Local plugin path contains an invalid null byte.",
-        status: 400,
-      });
-    }
+export const validateLocalDirectory = Effect.fn("plugins.validateLocalDirectory")(function* (
+  rawPath: string,
+) {
+  const trimmed = rawPath.trim();
+  if (trimmed.length === 0) {
+    return yield* new PluginError({
+      code: "invalid_request",
+      message: "Local plugin path must not be empty.",
+      status: 400,
+    });
+  }
+  if (trimmed.includes("\0")) {
+    return yield* new PluginError({
+      code: "invalid_request",
+      message: "Local plugin path contains an invalid null byte.",
+      status: 400,
+    });
+  }
 
-    const fs = yield* FileSystem.FileSystem;
-    const pathApi = yield* Path.Path;
-    const expanded = yield* expandHomePath(trimmed);
-    const resolved = pathApi.resolve(expanded);
-    const info = yield* fs.stat(resolved).pipe(Effect.orElseSucceed(() => null));
-    if (!info || info.type !== "Directory") {
-      return yield* new PluginError({
-        code: "invalid_request",
-        message: `Local plugin directory does not exist or is not a directory: ${resolved}`,
-        status: 400,
-      });
-    }
+  const fs = yield* FileSystem.FileSystem;
+  const pathApi = yield* Path.Path;
+  const expanded = yield* expandHomePath(trimmed);
+  const resolved = pathApi.resolve(expanded);
+  const info = yield* fs.stat(resolved).pipe(Effect.orElseSucceed(() => null));
+  if (!info || info.type !== "Directory") {
+    return yield* new PluginError({
+      code: "invalid_request",
+      message: `Local plugin directory does not exist or is not a directory: ${resolved}`,
+      status: 400,
+    });
+  }
 
-    const realDir = yield* fs.realPath(resolved).pipe(
-      Effect.mapError(
-        () =>
-          new PluginError({
-            code: "invalid_request",
-            message: `Could not resolve local plugin directory: ${resolved}`,
-            status: 400,
-          }),
-      ),
-    );
-    const manifestPath = pathApi.join(realDir, PLUGIN_MANIFEST_FILENAME);
-    const manifestStat = yield* fs.stat(manifestPath).pipe(Effect.orElseSucceed(() => null));
-    if (!manifestStat || manifestStat.type !== "File") {
-      return yield* new PluginError({
-        code: "invalid_manifest",
-        message: `Missing ${PLUGIN_MANIFEST_FILENAME} in local plugin directory: ${realDir}`,
-        status: 400,
-      });
-    }
-
-    return realDir;
-  },
-);
+  return yield* fs.realPath(resolved).pipe(
+    Effect.mapError(
+      () =>
+        new PluginError({
+          code: "invalid_request",
+          message: `Could not resolve local plugin directory: ${resolved}`,
+          status: 400,
+        }),
+    ),
+  );
+});
 
 export const runPluginBuild = Effect.fn("plugins.runPluginBuild")(function* (input: {
   readonly rootDir: string;

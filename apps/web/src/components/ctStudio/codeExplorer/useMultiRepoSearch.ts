@@ -6,11 +6,11 @@ import { useProjects } from "~/state/entities";
 import { projectContentSearch, projectEnvironment } from "~/state/projects";
 import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
 
-import { isCtStudioWorkspace } from "../ctStudioConfig";
 import {
   basenameOfPath,
   buildAvailableRepoScopes,
   findFileNameMatchRanges,
+  isCtStudioWorkspace,
   isTestFilePath,
   joinRepoSubpath,
   matchesPathFilter,

@@ -1,6 +1,7 @@
 import * as NetService from "@t3tools/shared/Net";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
+import * as Mac from "effect/crypto/Mac";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -38,6 +39,11 @@ export interface PluginBackendLaunchSpec {
   readonly rootDir: string;
   readonly dataDir: string;
   readonly backend: CtPluginBackendConfig;
+  readonly hostCallback?:
+    | {
+        readonly url: string;
+      }
+    | undefined;
 }
 
 export interface PluginProcessManagerOptions {
@@ -51,6 +57,7 @@ export interface PluginProcessManager {
     backend: CtPluginBackendConfig | undefined,
   ) => PluginBackendStateView;
   readonly isActive: (pluginId: string) => boolean;
+  readonly verifyHostCallbackToken: (pluginId: string, token: string) => boolean;
   readonly ensureRunning: (
     spec: PluginBackendLaunchSpec,
   ) => Effect.Effect<PluginBackendEndpoint, PluginError>;
@@ -66,6 +73,7 @@ interface PluginProcessEntry {
   status: Exclude<PluginBackendStatus, "none">;
   port: number | null;
   token: string | null;
+  hostCallbackToken: string | null;
   startedAt: string | null;
   error: string | null;
   handle: ChildProcessSpawner.ChildProcessHandle | null;
@@ -73,6 +81,17 @@ interface PluginProcessEntry {
   stderrTail: string;
   stopping: boolean;
   inFlightStart: Deferred.Deferred<PluginBackendEndpoint, PluginError> | null;
+}
+
+const textEncoder = new TextEncoder();
+
+function timingSafeEqualUtf8(left: string, right: string): boolean {
+  const leftBytes = textEncoder.encode(left);
+  const rightBytes = textEncoder.encode(right);
+  if (leftBytes.byteLength !== rightBytes.byteLength) {
+    return false;
+  }
+  return Mac.timingSafeEqual(leftBytes, rightBytes);
 }
 
 function appendTail(current: string, chunk: string): string {
@@ -122,6 +141,7 @@ export const makePluginProcessManager = Effect.fn("plugins.makePluginProcessMana
       status: "stopped",
       port: null,
       token: null,
+      hostCallbackToken: null,
       startedAt: null,
       error: null,
       handle: null,
@@ -198,6 +218,7 @@ export const makePluginProcessManager = Effect.fn("plugins.makePluginProcessMana
     entry.scope = null;
     entry.port = null;
     entry.token = null;
+    entry.hostCallbackToken = null;
     entry.startedAt = null;
     entry.error = null;
     entry.stderrTail = "";
@@ -220,6 +241,7 @@ export const makePluginProcessManager = Effect.fn("plugins.makePluginProcessMana
     entry.startedAt = null;
     entry.port = null;
     entry.token = null;
+    entry.hostCallbackToken = null;
     entry.stderrTail = "";
 
     const failStart = Effect.fn("plugins.process.failStart")(function* (
@@ -239,6 +261,7 @@ export const makePluginProcessManager = Effect.fn("plugins.makePluginProcessMana
         entry.error = message;
         entry.port = null;
         entry.token = null;
+        entry.hostCallbackToken = null;
         entry.startedAt = null;
         entry.handle = null;
         entry.scope = null;
@@ -288,6 +311,10 @@ export const makePluginProcessManager = Effect.fn("plugins.makePluginProcessMana
     const port = portResult.success;
     const tokenBytes = yield* secureRandom.randomBytes(32);
     const token = Buffer.from(tokenBytes).toString("hex");
+    const hostCallbackToken =
+      spec.hostCallback !== undefined
+        ? Buffer.from(yield* secureRandom.randomBytes(32)).toString("hex")
+        : null;
 
     const executableResult = yield* resolvePluginExecutable(spec.backend.command).pipe(
       Effect.provideContext(runtimeContext),
@@ -304,7 +331,17 @@ export const makePluginProcessManager = Effect.fn("plugins.makePluginProcessMana
       CT_PLUGIN_TOKEN: token,
       CT_PLUGIN_DATA_DIR: spec.dataDir,
       CT_PLUGIN_ROOT: cwdResolution.success.realRoot,
+      ...(spec.hostCallback !== undefined && hostCallbackToken !== null
+        ? {
+            CT_HOST_CALLBACK_URL: spec.hostCallback.url,
+            CT_HOST_CALLBACK_TOKEN: hostCallbackToken,
+          }
+        : {}),
     };
+
+    if (entry.generation === generation) {
+      entry.hostCallbackToken = hostCallbackToken;
+    }
 
     const spawnCommand = yield* resolveSpawnCommand(
       executableResult.success.command,
@@ -388,6 +425,7 @@ export const makePluginProcessManager = Effect.fn("plugins.makePluginProcessMana
           entry.error = message;
           entry.port = null;
           entry.token = null;
+          entry.hostCallbackToken = null;
           entry.handle = null;
           entry.scope = null;
           if (wasRunning) {
@@ -528,9 +566,21 @@ export const makePluginProcessManager = Effect.fn("plugins.makePluginProcessMana
     return entry !== undefined && (entry.status === "running" || entry.status === "starting");
   };
 
+  const verifyHostCallbackToken = (pluginId: string, token: string): boolean => {
+    const entry = entries.get(pluginId);
+    if (!entry || (entry.status !== "running" && entry.status !== "starting")) {
+      return false;
+    }
+    if (entry.hostCallbackToken === null || token.length === 0) {
+      return false;
+    }
+    return timingSafeEqualUtf8(entry.hostCallbackToken, token);
+  };
+
   return {
     getStatus,
     isActive,
+    verifyHostCallbackToken,
     ensureRunning,
     stop,
     restart,

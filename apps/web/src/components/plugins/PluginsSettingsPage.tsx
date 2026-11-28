@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
 import {
@@ -6,15 +7,23 @@ import {
   DownloadIcon,
   FolderGit2Icon,
   FolderOpenIcon,
+  FolderTreeIcon,
   GitBranchIcon,
+  KeyboardIcon,
+  LayoutGridIcon,
   PuzzleIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
+  Settings2Icon,
   ShieldAlertIcon,
   Trash2Icon,
+  XIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
+import { readLocalApi } from "~/localApi";
+import { primaryServerKeybindingsAtom } from "~/state/server";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "../settings/settingsLayout";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import {
@@ -29,16 +38,62 @@ import {
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
+import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Separator } from "../ui/separator";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
+import { shortcutLabelForPluginToggle } from "./pluginKeybindings";
 import { PluginIcon } from "./pluginRuntime";
-import { usePluginStore, type PluginRuntimeEntry } from "./pluginStore";
-import type { CtPluginPermission, PluginRecordView } from "./pluginTypes";
+import {
+  resolveEffectivePluginContainer,
+  resolvePluginAvailableContainers,
+  resolvePluginSlotVisibility,
+  usePluginStore,
+  type PluginRuntimeEntry,
+} from "./pluginStore";
+import type {
+  CtPluginManifest,
+  CtPluginPermission,
+  CtPluginSlotName,
+  PluginInspectResult,
+  PluginPreferredContainer,
+  PluginRecordView,
+  PluginUserLayoutPreferences,
+  PluginViewContainer,
+  PluginVisibilitySlot,
+} from "./pluginTypes";
 import { PLUGIN_UI_KIT } from "./pluginUiKit";
+
+const ALL_PLUGIN_SLOTS: ReadonlyArray<CtPluginSlotName> = [
+  "mainView",
+  "rightDrawer",
+  "headerAction",
+  "sidebarFooter",
+  "composerAction",
+  "threadPanel",
+  "threadBanner",
+  "settingsSection",
+  "commands",
+];
+
+const ALL_PLUGIN_VIEW_CONTAINERS: ReadonlyArray<PluginViewContainer> = [
+  "mainView",
+  "rightDrawer",
+  "modal",
+];
+const VALID_PLUGIN_VIEW_CONTAINERS = new Set<string>(ALL_PLUGIN_VIEW_CONTAINERS);
+
+export interface PluginLayoutCapabilities {
+  readonly availableContainers: ReadonlyArray<PluginViewContainer>;
+  readonly canConfigureContainer: boolean;
+  readonly visibilitySlots: ReadonlyArray<PluginVisibilitySlot>;
+  readonly hasLayoutOptions: boolean;
+}
 
 function permissionLabel(permission: CtPluginPermission): string {
   switch (permission) {
@@ -57,6 +112,227 @@ function permissionLabel(permission: CtPluginPermission): string {
   }
 }
 
+function slotLabel(slot: CtPluginSlotName, gt: ReturnType<typeof useGT>): string {
+  switch (slot) {
+    case "mainView":
+      return gt("Main view");
+    case "rightDrawer":
+      return gt("Right drawer");
+    case "headerAction":
+      return gt("Header action");
+    case "sidebarFooter":
+      return gt("Sidebar footer");
+    case "composerAction":
+      return gt("Composer action");
+    case "threadPanel":
+      return gt("Thread panel");
+    case "threadBanner":
+      return gt("Thread banner");
+    case "settingsSection":
+      return gt("Settings");
+    case "commands":
+      return gt("Commands");
+  }
+}
+
+function preferredContainerLabel(
+  container: PluginPreferredContainer,
+  gt: ReturnType<typeof useGT>,
+): string {
+  switch (container) {
+    case "auto":
+      return gt("Auto");
+    case "mainView":
+      return gt("Full page (mainView)");
+    case "rightDrawer":
+      return gt("Right drawer");
+    case "modal":
+      return gt("Quick modal");
+  }
+}
+
+function visibilitySlotCopy(
+  slot: PluginVisibilitySlot,
+  gt: ReturnType<typeof useGT>,
+): { readonly label: string; readonly description: string } {
+  switch (slot) {
+    case "sidebar":
+      return {
+        label: gt("Sidebar entry"),
+        description: gt("Show this plugin in the main navigation sidebar."),
+      };
+    case "rightDrawer":
+      return {
+        label: gt("Right drawer"),
+        description: gt("Allow this plugin to appear in the right-side drawer."),
+      };
+    case "headerAction":
+      return {
+        label: gt("Header action"),
+        description: gt("Show this plugin's quick action button in the chat header."),
+      };
+    case "sidebarFooter":
+      return {
+        label: gt("Sidebar footer"),
+        description: gt("Show this plugin's status widget in the sidebar footer."),
+      };
+    case "composerAction":
+      return {
+        label: gt("Composer action"),
+        description: gt("Show this plugin's shortcut action in the message composer."),
+      };
+    case "threadPanel":
+      return {
+        label: gt("Thread panel"),
+        description: gt("Show this plugin's status card and details in the thread sidebar."),
+      };
+    case "threadBanner":
+      return {
+        label: gt("Thread banner"),
+        description: gt("Show this plugin's banner strip above the thread composer."),
+      };
+  }
+}
+
+function resolveManifestSlots(
+  manifest: CtPluginManifest | null | undefined,
+): ReadonlyArray<CtPluginSlotName> {
+  if (!manifest) return [];
+  const collected = new Set<CtPluginSlotName>(manifest.contributes?.slots ?? []);
+  if (manifest.contributes?.rightDrawer) {
+    collected.add("rightDrawer");
+  }
+  return ALL_PLUGIN_SLOTS.filter((slot) => collected.has(slot));
+}
+
+export function resolvePluginSlots(
+  plugin: PluginRecordView,
+  runtime: PluginRuntimeEntry | undefined,
+): ReadonlyArray<CtPluginSlotName> {
+  const collected = new Set<CtPluginSlotName>(resolveManifestSlots(plugin.manifest));
+  const registration = runtime?.registration;
+  if (registration) {
+    if (registration.mainView) collected.add("mainView");
+    if (registration.rightDrawer) collected.add("rightDrawer");
+    if (registration.headerAction) collected.add("headerAction");
+    if (registration.sidebarFooter) collected.add("sidebarFooter");
+    if (registration.composerAction) collected.add("composerAction");
+    if (registration.threadPanel?.Card || registration.threadPanel?.PopoverRow) {
+      collected.add("threadPanel");
+    }
+    if (registration.threadBanner) collected.add("threadBanner");
+    if (registration.settingsSection) collected.add("settingsSection");
+    if (registration.commands && registration.commands.length > 0) {
+      collected.add("commands");
+    }
+  }
+  return ALL_PLUGIN_SLOTS.filter((slot) => collected.has(slot));
+}
+
+function isPluginViewContainer(value: unknown): value is PluginViewContainer {
+  return typeof value === "string" && VALID_PLUGIN_VIEW_CONTAINERS.has(value);
+}
+
+function resolvePluginAvailableContainersForSettings(
+  plugin: PluginRecordView,
+  runtime: PluginRuntimeEntry | undefined,
+): ReadonlyArray<PluginViewContainer> {
+  if (runtime?.registration) {
+    return resolvePluginAvailableContainers(runtime.registration, plugin.manifest);
+  }
+  const manifest = plugin.manifest;
+  if (!manifest) return [];
+  const declaredSlots = new Set<CtPluginSlotName>(manifest.contributes?.slots ?? []);
+  const hasMainView = declaredSlots.has("mainView");
+  const hasRightDrawer =
+    declaredSlots.has("rightDrawer") || Boolean(manifest.contributes?.rightDrawer);
+  const declaredContainers = manifest.contributes?.supportedContainers;
+  if (!hasMainView && !hasRightDrawer && !declaredContainers?.length) {
+    return [];
+  }
+  const supported = new Set<PluginViewContainer>();
+  if (hasMainView) {
+    supported.add("mainView");
+  }
+  if (hasRightDrawer) {
+    supported.add("rightDrawer");
+  }
+  if (Array.isArray(declaredContainers)) {
+    for (const container of declaredContainers) {
+      if (isPluginViewContainer(container)) {
+        supported.add(container);
+      }
+    }
+  }
+  return ALL_PLUGIN_VIEW_CONTAINERS.filter((container) => supported.has(container));
+}
+
+export function resolvePluginLayoutCapabilities(
+  plugin: PluginRecordView,
+  runtime: PluginRuntimeEntry | undefined,
+): PluginLayoutCapabilities {
+  const manifest = plugin.manifest;
+  const declaredSlots = new Set<CtPluginSlotName>(manifest?.contributes?.slots ?? []);
+  const registration = runtime?.registration;
+
+  const availableContainers = resolvePluginAvailableContainersForSettings(plugin, runtime);
+  const canConfigureContainer = availableContainers.length >= 2;
+
+  const visibilitySlots: PluginVisibilitySlot[] = [];
+  if (Boolean(manifest?.contributes?.sidebar) || Boolean(registration?.mainView)) {
+    visibilitySlots.push("sidebar");
+  }
+  if (
+    Boolean(registration?.rightDrawer) ||
+    Boolean(manifest?.contributes?.rightDrawer) ||
+    declaredSlots.has("rightDrawer") ||
+    availableContainers.includes("rightDrawer")
+  ) {
+    visibilitySlots.push("rightDrawer");
+  }
+  if (Boolean(registration?.headerAction) || declaredSlots.has("headerAction")) {
+    visibilitySlots.push("headerAction");
+  }
+  if (Boolean(registration?.sidebarFooter) || declaredSlots.has("sidebarFooter")) {
+    visibilitySlots.push("sidebarFooter");
+  }
+  if (Boolean(registration?.composerAction) || declaredSlots.has("composerAction")) {
+    visibilitySlots.push("composerAction");
+  }
+  if (
+    Boolean(registration?.threadPanel?.Card) ||
+    Boolean(registration?.threadPanel?.PopoverRow) ||
+    declaredSlots.has("threadPanel")
+  ) {
+    visibilitySlots.push("threadPanel");
+  }
+  if (Boolean(registration?.threadBanner) || declaredSlots.has("threadBanner")) {
+    visibilitySlots.push("threadBanner");
+  }
+
+  return {
+    availableContainers,
+    canConfigureContainer,
+    visibilitySlots,
+    hasLayoutOptions: canConfigureContainer || visibilitySlots.length > 0,
+  };
+}
+
+export function hasCustomPluginLayoutPreferences(
+  prefs: PluginUserLayoutPreferences | undefined,
+): boolean {
+  if (!prefs) return false;
+  if (prefs.preferredContainer && prefs.preferredContainer !== "auto") {
+    return true;
+  }
+  if (prefs.visibility) {
+    for (const visible of Object.values(prefs.visibility)) {
+      if (visible === false) return true;
+    }
+  }
+  return false;
+}
+
 function backendBadgeVariant(
   status: PluginRecordView["backend"]["status"],
 ): "success" | "warning" | "error" | "secondary" {
@@ -73,23 +349,379 @@ function backendBadgeVariant(
   }
 }
 
+type PluginInspectCollectionResult = Extract<PluginInspectResult, { kind: "collection" }>;
+
+function getDefaultCollectionSelection(collection: PluginInspectCollectionResult): Set<string> {
+  return new Set(
+    collection.plugins
+      .filter((item) => !item.installed && item.manifest !== null)
+      .map((item) => item.path),
+  );
+}
+
+function PluginCollectionPicker({
+  collection,
+  selectedSubpaths,
+  installing,
+  onToggleSubpath,
+  onSelectAll,
+  onClearSelection,
+  onInstallSelected,
+  onDismiss,
+}: {
+  readonly collection: PluginInspectCollectionResult;
+  readonly selectedSubpaths: ReadonlySet<string>;
+  readonly installing: boolean;
+  readonly onToggleSubpath: (subpath: string, checked: boolean) => void;
+  readonly onSelectAll: () => void;
+  readonly onClearSelection: () => void;
+  readonly onInstallSelected: () => void;
+  readonly onDismiss: () => void;
+}) {
+  const gt = useGT();
+  const installableItems = collection.plugins.filter(
+    (item) => !item.installed && item.manifest !== null,
+  );
+  const selectedCount = installableItems.filter((item) => selectedSubpaths.has(item.path)).length;
+  const allSelected = installableItems.length > 0 && selectedCount === installableItems.length;
+
+  return (
+    <div
+      data-plugin-collection-picker={collection.source}
+      className="mt-1 space-y-3 rounded-xl border border-border/80 bg-muted/25 p-3.5"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-medium text-foreground">{collection.name}</span>
+            <Badge variant="secondary" size="sm">
+              {gt("{count} plugins", { count: collection.plugins.length })}
+            </Badge>
+            {collection.hasSetupCommand ? (
+              <Badge variant="outline" size="sm">
+                {gt("Includes setup script")}
+              </Badge>
+            ) : null}
+          </div>
+          {collection.description ? (
+            <p className="text-xs text-muted-foreground">{collection.description}</p>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-1.5">
+          {installableItems.length > 0 ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={installing}
+              onClick={allSelected ? onClearSelection : onSelectAll}
+            >
+              <span>{allSelected ? gt("Clear selection") : gt("Select all")}</span>
+            </Button>
+          ) : null}
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            disabled={installing}
+            aria-label={gt("Dismiss plugin selection")}
+            onClick={onDismiss}
+          >
+            <XIcon className="size-3.5" aria-hidden />
+          </Button>
+        </div>
+      </div>
+
+      <div className="divide-y divide-border/60 rounded-lg border border-border/70 bg-background/80">
+        {collection.plugins.map((item) => {
+          const disabled = installing || item.installed || item.manifest === null;
+          const checked = !disabled && selectedSubpaths.has(item.path);
+          const displayName = item.manifest?.name ?? item.id;
+          const permissions = item.manifest?.permissions ?? [];
+          const manifestSlots = resolveManifestSlots(item.manifest);
+          return (
+            <label
+              key={`${item.id}:${item.path}`}
+              className={cn(
+                "flex items-start gap-2.5 px-3 py-2.5 text-xs",
+                disabled ? "cursor-default opacity-75" : "cursor-pointer hover:bg-muted/30",
+              )}
+            >
+              <Checkbox
+                className="mt-0.5"
+                checked={item.installed ? true : checked}
+                disabled={disabled}
+                onCheckedChange={(next) => onToggleSubpath(item.path, Boolean(next))}
+              />
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium text-foreground">{displayName}</span>
+                  {item.manifest?.version ? (
+                    <Badge variant="outline" size="sm">
+                      <span className="font-mono">v{item.manifest.version}</span>
+                    </Badge>
+                  ) : null}
+                  <Badge variant="secondary" size="sm">
+                    <span className="font-mono">{item.id}</span>
+                  </Badge>
+                  {item.installed ? (
+                    <Badge variant="success" size="sm">
+                      {gt("Installed")}
+                    </Badge>
+                  ) : null}
+                  {item.manifestError ? (
+                    <Badge variant="error" size="sm">
+                      {gt("Invalid manifest")}
+                    </Badge>
+                  ) : null}
+                </div>
+                <div className="inline-flex items-center gap-1 font-mono text-3xs text-muted-foreground">
+                  <FolderTreeIcon className="size-3 shrink-0" aria-hidden />
+                  <span>{item.path}</span>
+                </div>
+                {item.manifest?.description ? (
+                  <p className="text-xs leading-normal text-muted-foreground">
+                    {item.manifest.description}
+                  </p>
+                ) : null}
+                {item.manifestError ? (
+                  <p className="font-mono text-3xs text-destructive break-words">
+                    {item.manifestError}
+                  </p>
+                ) : null}
+                {permissions.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                    {permissions.map((permission) => (
+                      <Badge key={permission} variant="outline" size="sm">
+                        <span className="font-mono">{permissionLabel(permission)}</span>
+                      </Badge>
+                    ))}
+                  </div>
+                ) : null}
+                {manifestSlots.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                    {manifestSlots.map((slot) => (
+                      <Badge key={slot} variant="secondary" size="sm">
+                        <span>{slotLabel(slot, gt)}</span>
+                      </Badge>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            </label>
+          );
+        })}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-3xs text-muted-foreground">
+          {installableItems.length === 0
+            ? gt("All valid plugins in this repository are already installed.")
+            : gt("{selected} of {total} available selected", {
+                selected: selectedCount,
+                total: installableItems.length,
+              })}
+        </span>
+        <div className="flex items-center gap-2">
+          <Button size="xs" variant="outline" disabled={installing} onClick={onDismiss}>
+            <span>{gt("Cancel")}</span>
+          </Button>
+          <Button
+            size="xs"
+            disabled={installing || selectedCount === 0}
+            onClick={onInstallSelected}
+          >
+            {installing ? (
+              <Spinner className="size-3" />
+            ) : (
+              <DownloadIcon className="size-3" aria-hidden />
+            )}
+            <span>
+              {installing
+                ? gt("Installing...")
+                : gt("Install selected ({count})", { count: selectedCount })}
+            </span>
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export interface PluginLayoutPreferencesSectionProps {
+  readonly pluginId: string;
+  readonly capabilities: PluginLayoutCapabilities;
+  readonly preferences: PluginUserLayoutPreferences | undefined;
+  readonly shortcutLabel?: string | null | undefined;
+  readonly onConfigureShortcut?: (() => void) | undefined;
+  readonly onPreferredContainerChange: (container: PluginPreferredContainer) => void;
+  readonly onSlotVisibilityChange: (slot: PluginVisibilitySlot, visible: boolean) => void;
+  readonly onReset: () => void;
+}
+
+export function PluginLayoutPreferencesSection({
+  pluginId,
+  capabilities,
+  preferences,
+  shortcutLabel,
+  onConfigureShortcut,
+  onPreferredContainerChange,
+  onSlotVisibilityChange,
+  onReset,
+}: PluginLayoutPreferencesSectionProps) {
+  const gt = useGT();
+  const preferredContainer: PluginPreferredContainer = preferences?.preferredContainer ?? "auto";
+  const containerOptions: ReadonlyArray<PluginPreferredContainer> = [
+    "auto",
+    ...capabilities.availableContainers,
+  ];
+  const selectedContainer: PluginPreferredContainer =
+    preferredContainer === "auto" || capabilities.availableContainers.includes(preferredContainer)
+      ? preferredContainer
+      : "auto";
+  const hasCustomLayout = hasCustomPluginLayoutPreferences(preferences);
+
+  if (!capabilities.hasLayoutOptions) {
+    return null;
+  }
+
+  return (
+    <div data-plugin-layout-section={pluginId} className="space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <h4 className="text-sm font-medium text-foreground">{gt("Layout & visibility")}</h4>
+            {hasCustomLayout ? (
+              <Badge variant="secondary" size="sm">
+                {gt("Customized")}
+              </Badge>
+            ) : null}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {gt("Choose where this plugin opens and which interface entries remain visible.")}
+          </p>
+        </div>
+        <Button
+          size="xs"
+          variant="ghost"
+          disabled={!hasCustomLayout}
+          data-plugin-layout-reset={pluginId}
+          onClick={onReset}
+        >
+          <RotateCcwIcon className="size-3" aria-hidden />
+          <span>{gt("Reset layout")}</span>
+        </Button>
+      </div>
+
+      {capabilities.canConfigureContainer ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 px-3.5 py-3">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="text-xs font-medium text-foreground">{gt("Default view")}</p>
+            <p className="text-xs text-muted-foreground">
+              {gt("Choose the default container when opening this plugin.")}
+            </p>
+          </div>
+          <Select
+            value={selectedContainer}
+            onValueChange={(next) => {
+              if (next) {
+                onPreferredContainerChange(next as PluginPreferredContainer);
+              }
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-52 shrink-0"
+              aria-label={gt("Default view")}
+              data-plugin-container-select={pluginId}
+            >
+              <SelectValue>{preferredContainerLabel(selectedContainer, gt)}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {containerOptions.map((option) => (
+                <SelectItem key={option} value={option}>
+                  {preferredContainerLabel(option, gt)}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        </div>
+      ) : null}
+
+      {onConfigureShortcut ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 px-3.5 py-3">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="text-xs font-medium text-foreground">{gt("Toggle shortcut")}</p>
+            <p className="text-xs text-muted-foreground">
+              {shortcutLabel
+                ? gt("Current shortcut: {shortcut}", { shortcut: shortcutLabel })
+                : gt("Not set. Bind a key in Keybindings settings to toggle this plugin view.")}
+            </p>
+          </div>
+          <Button
+            size="xs"
+            variant="outline"
+            data-plugin-shortcut-configure={pluginId}
+            onClick={onConfigureShortcut}
+          >
+            <KeyboardIcon className="size-3" aria-hidden />
+            <span>{shortcutLabel ? shortcutLabel : gt("Configure")}</span>
+          </Button>
+        </div>
+      ) : null}
+
+      {capabilities.visibilitySlots.length > 0 ? (
+        <div className="space-y-2">
+          <p className="text-xs font-medium text-muted-foreground">{gt("Slot visibility")}</p>
+          <div className="divide-y divide-border/60 rounded-lg border border-border/70 bg-muted/20">
+            {capabilities.visibilitySlots.map((slot) => {
+              const copy = visibilitySlotCopy(slot, gt);
+              const visible = resolvePluginSlotVisibility(preferences, slot);
+              return (
+                <div
+                  key={slot}
+                  data-plugin-visibility-slot={slot}
+                  className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="text-xs font-medium text-foreground">{copy.label}</p>
+                    <p className="text-xs text-muted-foreground">{copy.description}</p>
+                  </div>
+                  <Switch
+                    size="sm"
+                    checked={visible}
+                    onCheckedChange={(checked) => onSlotVisibilityChange(slot, Boolean(checked))}
+                    aria-label={gt("Show {slot}", { slot: copy.label })}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function PluginRowCard({
   plugin,
   runtime,
+  layoutPreferences,
   busyAction,
   onToggleEnabled,
   onReload,
   onUpdate,
   onOpenMainView,
+  onConfigure,
   onRequestUninstall,
 }: {
   readonly plugin: PluginRecordView;
   readonly runtime: PluginRuntimeEntry | undefined;
+  readonly layoutPreferences: PluginUserLayoutPreferences | undefined;
   readonly busyAction: string | null;
   readonly onToggleEnabled: (enabled: boolean) => void;
   readonly onReload: () => void;
   readonly onUpdate: (runBuild: boolean) => void;
   readonly onOpenMainView: () => void;
+  readonly onConfigure: () => void;
   readonly onRequestUninstall: () => void;
 }) {
   const gt = useGT();
@@ -97,7 +729,20 @@ function PluginRowCard({
   const manifest = plugin.manifest;
   const displayName = manifest?.name ?? plugin.id;
   const permissions = manifest?.permissions ?? [];
-  const hasMainView = Boolean(runtime?.registration?.mainView);
+  const slots = resolvePluginSlots(plugin, runtime);
+  const hasOpenableView = Boolean(
+    runtime?.registration?.mainView || runtime?.registration?.rightDrawer,
+  );
+  const hasSettingsSection = Boolean(
+    plugin.enabled &&
+    runtime?.status === "loaded" &&
+    runtime.registration?.settingsSection &&
+    runtime.host,
+  );
+  const layoutCapabilities = resolvePluginLayoutCapabilities(plugin, runtime);
+  const canOpenConfigDialog =
+    plugin.enabled && (hasSettingsSection || layoutCapabilities.hasLayoutOptions);
+  const hasCustomLayout = hasCustomPluginLayoutPreferences(layoutPreferences);
   const errors = Array.from(
     new Set(
       [plugin.manifestError, plugin.backend.error, runtime?.error].filter(
@@ -112,7 +757,14 @@ function PluginRowCard({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-1 items-start gap-3">
           <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-muted/40 text-foreground">
-            <PluginIcon name={manifest?.contributes?.sidebar?.icon} className="size-4" />
+            <PluginIcon
+              name={
+                manifest?.contributes?.sidebar?.icon ??
+                manifest?.contributes?.rightDrawer?.icon ??
+                runtime?.registration?.rightDrawer?.icon
+              }
+              className="size-4"
+            />
           </div>
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -172,6 +824,12 @@ function PluginRowCard({
                     <FolderGit2Icon className="size-3 shrink-0" aria-hidden />
                     {plugin.source.url}
                   </span>
+                  {plugin.source.subpath ? (
+                    <span className="inline-flex items-center gap-1 break-all">
+                      <FolderTreeIcon className="size-3 shrink-0" aria-hidden />
+                      {plugin.source.subpath}
+                    </span>
+                  ) : null}
                   {plugin.source.ref ? (
                     <span className="inline-flex items-center gap-1">
                       <GitBranchIcon className="size-3 shrink-0" aria-hidden />
@@ -181,10 +839,18 @@ function PluginRowCard({
                   {plugin.source.commit ? <span>{plugin.source.commit.slice(0, 8)}</span> : null}
                 </>
               ) : (
-                <span className="inline-flex items-center gap-1 break-all">
-                  <FolderOpenIcon className="size-3 shrink-0" aria-hidden />
-                  {plugin.source.path}
-                </span>
+                <>
+                  <span className="inline-flex items-center gap-1 break-all">
+                    <FolderOpenIcon className="size-3 shrink-0" aria-hidden />
+                    {plugin.source.path}
+                  </span>
+                  {plugin.source.subpath ? (
+                    <span className="inline-flex items-center gap-1 break-all">
+                      <FolderTreeIcon className="size-3 shrink-0" aria-hidden />
+                      {plugin.source.subpath}
+                    </span>
+                  ) : null}
+                </>
               )}
             </div>
           </div>
@@ -214,6 +880,20 @@ function PluginRowCard({
         </div>
       ) : null}
 
+      {slots.length > 0 ? (
+        <div data-plugin-slots={plugin.id} className="flex flex-wrap items-center gap-1.5 pl-11">
+          <span className="inline-flex items-center gap-1 text-3xs font-medium text-muted-foreground">
+            <LayoutGridIcon className="size-3" aria-hidden />
+            <T>Slots:</T>
+          </span>
+          {slots.map((slot) => (
+            <Badge key={slot} variant="outline" size="sm" data-plugin-slot-badge={slot}>
+              <span>{slotLabel(slot, gt)}</span>
+            </Badge>
+          ))}
+        </div>
+      ) : null}
+
       {errors.length > 0 ? (
         <div className="pl-11">
           <Alert variant="error">
@@ -234,10 +914,23 @@ function PluginRowCard({
 
       <div className="flex flex-wrap items-center justify-between gap-2 pl-11">
         <div className="flex flex-wrap items-center gap-1.5">
-          {plugin.enabled && hasMainView ? (
+          {plugin.enabled && hasOpenableView ? (
             <Button size="xs" variant="outline" disabled={isBusy} onClick={onOpenMainView}>
               <ArrowUpRightIcon className="size-3" aria-hidden />
               <span>{gt("Open")}</span>
+            </Button>
+          ) : null}
+          {canOpenConfigDialog ? (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={isBusy}
+              title={hasCustomLayout ? gt("Custom layout applied") : undefined}
+              data-plugin-configure-button={plugin.id}
+              onClick={onConfigure}
+            >
+              <Settings2Icon className="size-3" aria-hidden />
+              <span>{gt("Configure")}</span>
             </Button>
           ) : null}
           <Button size="xs" variant="outline" disabled={isBusy} onClick={onReload}>
@@ -287,32 +980,57 @@ function PluginRowCard({
 export function PluginsSettingsPage() {
   const gt = useGT();
   const navigate = useNavigate();
+  const serverKeybindings = useAtomValue(primaryServerKeybindingsAtom);
   const plugins = usePluginStore((state) => state.plugins);
   const initialized = usePluginStore((state) => state.initialized);
   const loadingList = usePluginStore((state) => state.loadingList);
   const listError = usePluginStore((state) => state.listError);
   const runtimeById = usePluginStore((state) => state.runtimeById);
+  const layoutPreferencesById = usePluginStore((state) => state.layoutPreferencesById);
   const refreshPlugins = usePluginStore((state) => state.refreshPlugins);
-  const installPlugin = usePluginStore((state) => state.installPlugin);
+  const inspectPluginSource = usePluginStore((state) => state.inspectPluginSource);
+  const installPlugins = usePluginStore((state) => state.installPlugins);
   const enablePlugin = usePluginStore((state) => state.enablePlugin);
   const reloadPlugin = usePluginStore((state) => state.reloadPlugin);
   const updatePlugin = usePluginStore((state) => state.updatePlugin);
   const uninstallPlugin = usePluginStore((state) => state.uninstallPlugin);
+  const setPluginPreferredContainer = usePluginStore((state) => state.setPluginPreferredContainer);
+  const setPluginSlotVisibility = usePluginStore((state) => state.setPluginSlotVisibility);
+  const resetPluginLayoutPreferences = usePluginStore(
+    (state) => state.resetPluginLayoutPreferences,
+  );
+  const openRightDrawer = usePluginStore((state) => state.openRightDrawer);
+  const openPluginModal = usePluginStore((state) => state.openPluginModal);
 
   const [gitUrl, setGitUrl] = useState("");
   const [gitRef, setGitRef] = useState("");
   const [gitRunBuild, setGitRunBuild] = useState(false);
   const [gitInstalling, setGitInstalling] = useState(false);
   const [gitError, setGitError] = useState<string | null>(null);
+  const [gitCollection, setGitCollection] = useState<{
+    readonly result: PluginInspectCollectionResult;
+    readonly url: string;
+    readonly ref?: string | undefined;
+  } | null>(null);
+  const [gitSelectedSubpaths, setGitSelectedSubpaths] = useState<Set<string>>(() => new Set());
 
+  const canPickNativeFolder = typeof window !== "undefined" && Boolean(window.desktopBridge);
   const [localPath, setLocalPath] = useState("");
+  const [localPickingFolder, setLocalPickingFolder] = useState(false);
   const [localRunBuild, setLocalRunBuild] = useState(false);
   const [localInstalling, setLocalInstalling] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [localCollection, setLocalCollection] = useState<{
+    readonly result: PluginInspectCollectionResult;
+    readonly path: string;
+  } | null>(null);
+  const [localSelectedSubpaths, setLocalSelectedSubpaths] = useState<Set<string>>(() => new Set());
 
+  const inspectSeqRef = useRef({ git: 0, local: 0 });
   const [busyById, setBusyById] = useState<Record<string, string | null>>({});
   const [uninstallTarget, setUninstallTarget] = useState<PluginRecordView | null>(null);
   const [uninstallRemoveData, setUninstallRemoveData] = useState(false);
+  const [configurePluginId, setConfigurePluginId] = useState<string | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes plugin list when opening the Plugins settings page
   useEffect(() => {
@@ -329,56 +1047,253 @@ export function PluginsSettingsPage() {
       setGitError(gt("Enter a Git repository URL."));
       return;
     }
+    const seq = ++inspectSeqRef.current.git;
     setGitInstalling(true);
     setGitError(null);
     try {
       const trimmedRef = gitRef.trim();
-      const installed = await installPlugin({
+      const inspected = await inspectPluginSource({
+        source: "git",
+        url: trimmedUrl,
+        ...(trimmedRef ? { ref: trimmedRef } : {}),
+      });
+      if (inspectSeqRef.current.git !== seq) {
+        return;
+      }
+      if (inspected.kind === "collection") {
+        setGitCollection({
+          result: inspected,
+          url: trimmedUrl,
+          ...(trimmedRef ? { ref: trimmedRef } : {}),
+        });
+        setGitSelectedSubpaths(getDefaultCollectionSelection(inspected));
+        return;
+      }
+
+      setGitCollection(null);
+      setGitSelectedSubpaths(new Set());
+      const installed = await installPlugins({
         source: "git",
         url: trimmedUrl,
         ...(trimmedRef ? { ref: trimmedRef } : {}),
         runBuild: gitRunBuild,
       });
-      setGitUrl("");
-      setGitRef("");
+      const first = installed[0];
+      if (inspectSeqRef.current.git === seq) {
+        setGitUrl("");
+        setGitRef("");
+      }
       toastManager.add({
         type: "success",
-        title: gt("Installed plugin {name}", { name: installed.manifest?.name ?? installed.id }),
+        title: gt("Installed plugin {name}", { name: first?.manifest?.name ?? first?.id ?? "" }),
       });
     } catch (error) {
+      if (inspectSeqRef.current.git !== seq) {
+        return;
+      }
       setGitError(error instanceof Error ? error.message : String(error));
     } finally {
-      setGitInstalling(false);
+      if (inspectSeqRef.current.git === seq) {
+        setGitInstalling(false);
+      }
     }
   };
 
-  const handleLinkLocal = async () => {
-    const trimmedPath = localPath.trim();
+  const handleInstallGitCollection = async () => {
+    if (!gitCollection) return;
+    const currentUrl = gitUrl.trim();
+    const currentRef = gitRef.trim() || undefined;
+    if (gitCollection.url !== currentUrl || (gitCollection.ref ?? undefined) !== currentRef) {
+      setGitCollection(null);
+      setGitSelectedSubpaths(new Set());
+      setGitError(gt("Source changed since preview. Click Install to inspect the updated source."));
+      return;
+    }
+    const subpaths = gitCollection.result.plugins
+      .filter(
+        (item) => !item.installed && item.manifest !== null && gitSelectedSubpaths.has(item.path),
+      )
+      .map((item) => item.path);
+    if (subpaths.length === 0) return;
+
+    const seq = ++inspectSeqRef.current.git;
+    setGitInstalling(true);
+    setGitError(null);
+    try {
+      const installed = await installPlugins({
+        source: "git",
+        url: gitCollection.url,
+        ...(gitCollection.ref ? { ref: gitCollection.ref } : {}),
+        subpaths,
+        runBuild: gitRunBuild,
+      });
+      if (inspectSeqRef.current.git === seq) {
+        setGitCollection(null);
+        setGitSelectedSubpaths(new Set());
+        setGitUrl("");
+        setGitRef("");
+      }
+      await refreshPlugins();
+      toastManager.add({
+        type: "success",
+        title:
+          installed.length === 1
+            ? gt("Installed plugin {name}", {
+                name: installed[0]?.manifest?.name ?? installed[0]?.id ?? "",
+              })
+            : gt("Installed {count} plugins", { count: installed.length }),
+      });
+    } catch (error) {
+      if (inspectSeqRef.current.git === seq) {
+        setGitError(error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      if (inspectSeqRef.current.git === seq) {
+        setGitInstalling(false);
+      }
+    }
+  };
+
+  const handleLinkLocal = async (overridePath?: string) => {
+    const trimmedPath = (overridePath ?? localPath).trim();
     if (!trimmedPath) {
       setLocalError(gt("Enter the absolute path to a plugin directory."));
       return;
     }
+    const seq = ++inspectSeqRef.current.local;
     setLocalInstalling(true);
     setLocalError(null);
     try {
-      const linked = await installPlugin({
+      const inspected = await inspectPluginSource({
+        source: "local",
+        path: trimmedPath,
+      });
+      if (inspectSeqRef.current.local !== seq) {
+        return;
+      }
+      if (inspected.kind === "collection") {
+        setLocalCollection({
+          result: inspected,
+          path: trimmedPath,
+        });
+        setLocalSelectedSubpaths(getDefaultCollectionSelection(inspected));
+        return;
+      }
+
+      setLocalCollection(null);
+      setLocalSelectedSubpaths(new Set());
+      const linked = await installPlugins({
         source: "local",
         path: trimmedPath,
         runBuild: localRunBuild,
       });
-      setLocalPath("");
+      const first = linked[0];
+      if (inspectSeqRef.current.local === seq) {
+        setLocalPath("");
+      }
       toastManager.add({
         type: "success",
-        title: gt("Linked local plugin {name}", { name: linked.manifest?.name ?? linked.id }),
+        title: gt("Linked local plugin {name}", { name: first?.manifest?.name ?? first?.id ?? "" }),
       });
     } catch (error) {
+      if (inspectSeqRef.current.local !== seq) {
+        return;
+      }
       setLocalError(error instanceof Error ? error.message : String(error));
     } finally {
-      setLocalInstalling(false);
+      if (inspectSeqRef.current.local === seq) {
+        setLocalInstalling(false);
+      }
+    }
+  };
+
+  const handlePickLocalFolder = async () => {
+    const localApi = readLocalApi();
+    if (!localApi || localInstalling || localPickingFolder) {
+      return;
+    }
+    setLocalPickingFolder(true);
+    setLocalError(null);
+    let picked: string | null = null;
+    try {
+      const initialPath = localPath.trim() || undefined;
+      picked = await localApi.dialogs.pickFolder(initialPath ? { initialPath } : undefined);
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : String(error));
+      return;
+    } finally {
+      setLocalPickingFolder(false);
+    }
+    if (!picked) {
+      return;
+    }
+    const trimmedPicked = picked.trim();
+    if (!trimmedPicked) {
+      return;
+    }
+    setLocalPath(trimmedPicked);
+    setLocalCollection(null);
+    setLocalSelectedSubpaths(new Set());
+    await handleLinkLocal(trimmedPicked);
+  };
+
+  const handleInstallLocalCollection = async () => {
+    if (!localCollection) return;
+    if (localCollection.path !== localPath.trim()) {
+      setLocalCollection(null);
+      setLocalSelectedSubpaths(new Set());
+      setLocalError(
+        gt("Directory path changed since preview. Click Link folder to inspect the updated path."),
+      );
+      return;
+    }
+    const subpaths = localCollection.result.plugins
+      .filter(
+        (item) => !item.installed && item.manifest !== null && localSelectedSubpaths.has(item.path),
+      )
+      .map((item) => item.path);
+    if (subpaths.length === 0) return;
+
+    const seq = ++inspectSeqRef.current.local;
+    setLocalInstalling(true);
+    setLocalError(null);
+    try {
+      const linked = await installPlugins({
+        source: "local",
+        path: localCollection.path,
+        subpaths,
+        runBuild: localRunBuild,
+      });
+      if (inspectSeqRef.current.local === seq) {
+        setLocalCollection(null);
+        setLocalSelectedSubpaths(new Set());
+        setLocalPath("");
+      }
+      await refreshPlugins();
+      toastManager.add({
+        type: "success",
+        title:
+          linked.length === 1
+            ? gt("Linked local plugin {name}", {
+                name: linked[0]?.manifest?.name ?? linked[0]?.id ?? "",
+              })
+            : gt("Linked {count} local plugins", { count: linked.length }),
+      });
+    } catch (error) {
+      if (inspectSeqRef.current.local === seq) {
+        setLocalError(error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      if (inspectSeqRef.current.local === seq) {
+        setLocalInstalling(false);
+      }
     }
   };
 
   const handleToggleEnabled = async (plugin: PluginRecordView, enabled: boolean) => {
+    if (!enabled && configurePluginId === plugin.id) {
+      setConfigurePluginId(null);
+    }
     setPluginBusy(plugin.id, "enable");
     try {
       await enablePlugin(plugin.id, enabled);
@@ -441,6 +1356,9 @@ export function PluginsSettingsPage() {
     const removeData = uninstallRemoveData;
     setUninstallTarget(null);
     setUninstallRemoveData(false);
+    if (configurePluginId === target.id) {
+      setConfigurePluginId(null);
+    }
     setPluginBusy(target.id, "uninstall");
     try {
       await uninstallPlugin(target.id, { removeData });
@@ -459,13 +1377,20 @@ export function PluginsSettingsPage() {
     }
   };
 
-  const pluginSettingsSections = plugins.flatMap((plugin) => {
-    if (!plugin.enabled) return [];
+  const configureTarget = (() => {
+    if (!configurePluginId) return null;
+    const plugin = plugins.find((item) => item.id === configurePluginId);
+    if (!plugin?.enabled) return null;
     const runtime = runtimeById[plugin.id];
-    const Section = runtime?.registration?.settingsSection;
-    if (runtime?.status !== "loaded" || !Section || !runtime.host) return [];
-    return [{ plugin, runtime, Section, host: runtime.host }];
-  });
+    const hasLoadedSection = Boolean(
+      runtime?.status === "loaded" && runtime.registration?.settingsSection && runtime.host,
+    );
+    const Section = hasLoadedSection ? (runtime?.registration?.settingsSection ?? null) : null;
+    const host = hasLoadedSection ? (runtime?.host ?? null) : null;
+    const layoutCapabilities = resolvePluginLayoutCapabilities(plugin, runtime);
+    if (!Section && !layoutCapabilities.hasLayoutOptions) return null;
+    return { plugin, runtime, Section, host, layoutCapabilities };
+  })();
 
   return (
     <SettingsPageContainer>
@@ -497,7 +1422,12 @@ export function PluginsSettingsPage() {
         <SettingsRow
           id="plugins-install-git"
           title={gt("Install from Git repository")}
-          description={<T>Clone a plugin repository containing ct-plugin.json.</T>}
+          description={
+            <T>
+              Clone a plugin or plugin collection repository (ct-plugin.json or
+              ct-plugin-repo.json).
+            </T>
+          }
           status={
             gitError ? (
               <span className="text-destructive">{gitError}</span>
@@ -516,8 +1446,12 @@ export function PluginsSettingsPage() {
               <Input
                 value={gitUrl}
                 onChange={(event) => {
+                  inspectSeqRef.current.git += 1;
+                  setGitInstalling(false);
                   setGitUrl(event.target.value);
                   setGitError(null);
+                  setGitCollection(null);
+                  setGitSelectedSubpaths(new Set());
                 }}
                 placeholder="https://github.com/org/my-plugin.git"
                 aria-label={gt("Plugin Git repository URL")}
@@ -525,7 +1459,14 @@ export function PluginsSettingsPage() {
               />
               <Input
                 value={gitRef}
-                onChange={(event) => setGitRef(event.target.value)}
+                onChange={(event) => {
+                  inspectSeqRef.current.git += 1;
+                  setGitInstalling(false);
+                  setGitRef(event.target.value);
+                  setGitError(null);
+                  setGitCollection(null);
+                  setGitSelectedSubpaths(new Set());
+                }}
                 placeholder={gt("Branch or tag (optional)")}
                 aria-label={gt("Git ref (optional)")}
                 className="sm:w-44"
@@ -553,13 +1494,45 @@ export function PluginsSettingsPage() {
                 <T>Run plugin build command after cloning if UI bundle is missing</T>
               </span>
             </label>
+            {gitCollection ? (
+              <PluginCollectionPicker
+                collection={gitCollection.result}
+                selectedSubpaths={gitSelectedSubpaths}
+                installing={gitInstalling}
+                onToggleSubpath={(subpath, checked) => {
+                  setGitSelectedSubpaths((prev) => {
+                    const next = new Set(prev);
+                    if (checked) {
+                      next.add(subpath);
+                    } else {
+                      next.delete(subpath);
+                    }
+                    return next;
+                  });
+                }}
+                onSelectAll={() =>
+                  setGitSelectedSubpaths(getDefaultCollectionSelection(gitCollection.result))
+                }
+                onClearSelection={() => setGitSelectedSubpaths(new Set())}
+                onInstallSelected={() => void handleInstallGitCollection()}
+                onDismiss={() => {
+                  setGitCollection(null);
+                  setGitSelectedSubpaths(new Set());
+                }}
+              />
+            ) : null}
           </div>
         </SettingsRow>
 
         <SettingsRow
           id="plugins-install-local"
           title={gt("Link local directory (Dev Link)")}
-          description={<T>Mount a local plugin folder for development without copying files.</T>}
+          description={
+            <T>
+              Mount a local plugin or plugin collection folder for development without copying
+              files.
+            </T>
+          }
           status={
             localError ? (
               <span className="text-destructive">{localError}</span>
@@ -573,32 +1546,68 @@ export function PluginsSettingsPage() {
           }
         >
           <div className="mt-2.5 flex flex-col gap-2.5 pb-2">
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <Input
-                value={localPath}
-                onChange={(event) => {
-                  setLocalPath(event.target.value);
-                  setLocalError(null);
-                }}
-                placeholder="/path/to/plugin-directory"
-                aria-label={gt("Local plugin directory path")}
-                className="flex-1"
-              />
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={localInstalling || !localPath.trim()}
-                onClick={() => void handleLinkLocal()}
-                className="shrink-0"
-              >
-                {localInstalling ? (
-                  <Spinner className="size-3.5" />
-                ) : (
-                  <FolderOpenIcon className="size-3.5" aria-hidden />
-                )}
-                <span>{localInstalling ? gt("Linking...") : gt("Link folder")}</span>
-              </Button>
-            </div>
+            {canPickNativeFolder ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={localInstalling || localPickingFolder}
+                  data-plugin-install-local-submit="true"
+                  onClick={handlePickLocalFolder}
+                  className="shrink-0"
+                >
+                  {localInstalling || localPickingFolder ? (
+                    <Spinner className="size-3.5" />
+                  ) : (
+                    <FolderOpenIcon className="size-3.5" aria-hidden />
+                  )}
+                  <span>
+                    {localInstalling
+                      ? gt("Linking...")
+                      : localPickingFolder
+                        ? gt("Choosing...")
+                        : gt("Choose folder...")}
+                  </span>
+                </Button>
+                {localPath.trim() ? (
+                  <span className="min-w-0 break-all font-mono text-xs text-muted-foreground">
+                    {localPath}
+                  </span>
+                ) : null}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Input
+                  value={localPath}
+                  onChange={(event) => {
+                    inspectSeqRef.current.local += 1;
+                    setLocalInstalling(false);
+                    setLocalPath(event.target.value);
+                    setLocalError(null);
+                    setLocalCollection(null);
+                    setLocalSelectedSubpaths(new Set());
+                  }}
+                  placeholder="/path/to/plugin-directory"
+                  aria-label={gt("Local plugin directory path")}
+                  className="flex-1"
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={localInstalling || !localPath.trim()}
+                  data-plugin-install-local-submit="true"
+                  onClick={() => void handleLinkLocal()}
+                  className="shrink-0"
+                >
+                  {localInstalling ? (
+                    <Spinner className="size-3.5" />
+                  ) : (
+                    <FolderOpenIcon className="size-3.5" aria-hidden />
+                  )}
+                  <span>{localInstalling ? gt("Linking...") : gt("Link folder")}</span>
+                </Button>
+              </div>
+            )}
             <label className="inline-flex w-fit cursor-pointer items-center gap-2 text-xs text-muted-foreground">
               <Checkbox
                 checked={localRunBuild}
@@ -608,6 +1617,33 @@ export function PluginsSettingsPage() {
                 <T>Run plugin build command if UI bundle is missing</T>
               </span>
             </label>
+            {localCollection ? (
+              <PluginCollectionPicker
+                collection={localCollection.result}
+                selectedSubpaths={localSelectedSubpaths}
+                installing={localInstalling}
+                onToggleSubpath={(subpath, checked) => {
+                  setLocalSelectedSubpaths((prev) => {
+                    const next = new Set(prev);
+                    if (checked) {
+                      next.add(subpath);
+                    } else {
+                      next.delete(subpath);
+                    }
+                    return next;
+                  });
+                }}
+                onSelectAll={() =>
+                  setLocalSelectedSubpaths(getDefaultCollectionSelection(localCollection.result))
+                }
+                onClearSelection={() => setLocalSelectedSubpaths(new Set())}
+                onInstallSelected={() => void handleInstallLocalCollection()}
+                onDismiss={() => {
+                  setLocalCollection(null);
+                  setLocalSelectedSubpaths(new Set());
+                }}
+              />
+            ) : null}
           </div>
         </SettingsRow>
       </SettingsSection>
@@ -643,16 +1679,32 @@ export function PluginsSettingsPage() {
                 key={plugin.id}
                 plugin={plugin}
                 runtime={runtimeById[plugin.id]}
+                layoutPreferences={layoutPreferencesById[plugin.id]}
                 busyAction={busyById[plugin.id] ?? null}
                 onToggleEnabled={(enabled) => void handleToggleEnabled(plugin, enabled)}
                 onReload={() => void handleReload(plugin)}
                 onUpdate={(runBuild) => void handleUpdate(plugin, runBuild)}
-                onOpenMainView={() =>
+                onOpenMainView={() => {
+                  const runtime = runtimeById[plugin.id];
+                  const effective = resolveEffectivePluginContainer(
+                    runtime?.registration,
+                    layoutPreferencesById[plugin.id],
+                    plugin.manifest,
+                  );
+                  if (effective === "rightDrawer") {
+                    openRightDrawer(plugin.id);
+                    return;
+                  }
+                  if (effective === "modal") {
+                    openPluginModal(plugin.id);
+                    return;
+                  }
                   void navigate({
                     to: "/plugins/$pluginId",
                     params: { pluginId: plugin.id },
-                  })
-                }
+                  });
+                }}
+                onConfigure={() => setConfigurePluginId(plugin.id)}
                 onRequestUninstall={() => {
                   setUninstallRemoveData(false);
                   setUninstallTarget(plugin);
@@ -663,24 +1715,107 @@ export function PluginsSettingsPage() {
         )}
       </SettingsSection>
 
-      {pluginSettingsSections.map(({ plugin, runtime, Section, host }) => (
-        <SettingsSection
-          key={plugin.id}
-          id={`plugin-settings-${plugin.id}`}
-          title={plugin.manifest?.name ?? plugin.id}
-        >
-          <div className="p-3 sm:p-4">
-            <PluginErrorBoundary
-              pluginId={plugin.id}
-              pluginName={plugin.manifest?.name ?? plugin.id}
-              slot="settingsSection"
-              resetKey={runtime.loadedNonce ?? plugin.reloadNonce}
-            >
-              <Section pluginId={plugin.id} plugin={plugin} host={host} uiKit={PLUGIN_UI_KIT} />
-            </PluginErrorBoundary>
-          </div>
-        </SettingsSection>
-      ))}
+      <Dialog
+        open={configureTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfigurePluginId(null);
+        }}
+      >
+        {configureTarget ? (
+          <DialogPopup className={configureTarget.Section ? "max-w-3xl" : "max-w-xl"}>
+            <DialogHeader>
+              <div className="flex items-start gap-3 pr-8">
+                <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-muted/40 text-foreground">
+                  <PluginIcon
+                    name={
+                      configureTarget.plugin.manifest?.contributes?.sidebar?.icon ??
+                      configureTarget.plugin.manifest?.contributes?.rightDrawer?.icon ??
+                      configureTarget.runtime?.registration?.rightDrawer?.icon
+                    }
+                    className="size-4"
+                  />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <DialogTitle>
+                      {configureTarget.plugin.manifest?.name ?? configureTarget.plugin.id}
+                    </DialogTitle>
+                    {configureTarget.plugin.manifest?.version ? (
+                      <Badge variant="outline" size="sm">
+                        <span className="font-mono">
+                          v{configureTarget.plugin.manifest.version}
+                        </span>
+                      </Badge>
+                    ) : null}
+                    <Badge variant="secondary" size="sm">
+                      <span className="font-mono">{configureTarget.plugin.id}</span>
+                    </Badge>
+                  </div>
+                  {configureTarget.plugin.manifest?.description ? (
+                    <DialogDescription>
+                      {configureTarget.plugin.manifest.description}
+                    </DialogDescription>
+                  ) : null}
+                </div>
+              </div>
+            </DialogHeader>
+            <div className="max-h-[75vh] overflow-y-auto border-t border-border/60 px-6 py-4">
+              {configureTarget.Section && configureTarget.host ? (
+                <PluginErrorBoundary
+                  pluginId={configureTarget.plugin.id}
+                  pluginName={configureTarget.plugin.manifest?.name ?? configureTarget.plugin.id}
+                  slot="settingsSection"
+                  resetKey={
+                    configureTarget.runtime?.loadedNonce ?? configureTarget.plugin.reloadNonce
+                  }
+                >
+                  <configureTarget.Section
+                    pluginId={configureTarget.plugin.id}
+                    plugin={configureTarget.plugin}
+                    host={configureTarget.host}
+                    uiKit={PLUGIN_UI_KIT}
+                  />
+                </PluginErrorBoundary>
+              ) : null}
+              {configureTarget.Section && configureTarget.layoutCapabilities.hasLayoutOptions ? (
+                <Separator className="my-5" />
+              ) : null}
+              {configureTarget.layoutCapabilities.hasLayoutOptions ? (
+                <PluginLayoutPreferencesSection
+                  pluginId={configureTarget.plugin.id}
+                  capabilities={configureTarget.layoutCapabilities}
+                  preferences={layoutPreferencesById[configureTarget.plugin.id]}
+                  shortcutLabel={shortcutLabelForPluginToggle(
+                    serverKeybindings,
+                    plugins,
+                    configureTarget.plugin.id,
+                  )}
+                  onConfigureShortcut={
+                    configureTarget.plugin.enabled &&
+                    (configureTarget.layoutCapabilities.availableContainers.includes("mainView") ||
+                      configureTarget.layoutCapabilities.availableContainers.includes(
+                        "rightDrawer",
+                      ) ||
+                      Boolean(configureTarget.plugin.manifest?.contributes?.sidebar))
+                      ? () => {
+                          setConfigurePluginId(null);
+                          void navigate({ to: "/settings/keybindings" });
+                        }
+                      : undefined
+                  }
+                  onPreferredContainerChange={(container) =>
+                    setPluginPreferredContainer(configureTarget.plugin.id, container)
+                  }
+                  onSlotVisibilityChange={(slot, visible) =>
+                    setPluginSlotVisibility(configureTarget.plugin.id, slot, visible)
+                  }
+                  onReset={() => resetPluginLayoutPreferences(configureTarget.plugin.id)}
+                />
+              ) : null}
+            </div>
+          </DialogPopup>
+        ) : null}
+      </Dialog>
 
       <AlertDialog
         open={uninstallTarget !== null}

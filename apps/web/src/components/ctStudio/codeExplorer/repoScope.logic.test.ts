@@ -9,6 +9,7 @@ import {
   findFileNameMatchRanges,
   flattenVisibleTreeRows,
   formatCompactParentPath,
+  isCtStudioWorkspace,
   isTestFilePath,
   matchesPathFilter,
   partitionSelectedScopeChips,
@@ -18,6 +19,18 @@ import {
 const ENV = "env-1" as EnvironmentId;
 
 describe("repoScope.logic", () => {
+  it("detects ct-studio workspaces by path suffix or title", () => {
+    expect(isCtStudioWorkspace({ title: "ct-studio", workspaceRoot: "/work/ct-studio" })).toBe(
+      true,
+    );
+    expect(isCtStudioWorkspace({ title: "Team", workspaceRoot: "C:\\dev\\ct-studio\\" })).toBe(
+      true,
+    );
+    expect(
+      isCtStudioWorkspace({ title: "blueapron-project", workspaceRoot: "/work/blueapron-project" }),
+    ).toBe(false);
+  });
+
   it("deduplicates registered projects and ct-studio/repos symlinks while putting ct-studio root last", () => {
     const scopes = buildAvailableRepoScopes({
       projects: [

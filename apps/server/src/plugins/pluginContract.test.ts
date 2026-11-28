@@ -10,6 +10,9 @@ import {
   isValidPluginId,
   parsePluginManifest,
   parsePluginManifestJson,
+  parsePluginRepoManifest,
+  parsePluginRepoManifestJson,
+  PLUGIN_MCP_MAX_TOOLS,
   resolveSafePluginSubpath,
   validatePluginRelativePath,
 } from "./pluginContract.ts";
@@ -221,5 +224,471 @@ describe("pluginContract", () => {
     expect(validateGitRef("release/v1.0.0").ok).toBe(true);
     expect(validateGitRef("--branch=evil").ok).toBe(false);
     expect(validateGitRef("main..dev").ok).toBe(false);
+  });
+
+  it("parses valid optional mcp configuration while keeping apiVersion 1 compatibility", () => {
+    const result = parsePluginManifest({
+      id: "ct-slack-relay",
+      name: "CT Slack Relay",
+      version: "1.0.0",
+      apiVersion: 1,
+      permissions: ["backend", "host-callback", "threads", "mcp"],
+      backend: {
+        activation: "startup",
+        command: ["node", "server.mjs"],
+      },
+      mcp: {
+        callPath: "/api/mcp/call",
+        tools: [
+          {
+            name: "ct_slack_list",
+            description: "  List Slack channels  ",
+            inputSchema: {
+              type: "object",
+              properties: {
+                query: { type: "string" },
+              },
+              required: [],
+            },
+            readOnly: true,
+            destructive: false,
+          },
+        ],
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.apiVersion).toBe(1);
+    expect(result.manifest.mcp).toEqual({
+      callPath: "/api/mcp/call",
+      tools: [
+        {
+          name: "ct_slack_list",
+          description: "List Slack channels",
+          inputSchema: {
+            type: "object",
+            properties: {
+              query: { type: "string" },
+            },
+            required: [],
+          },
+          readOnly: true,
+          destructive: false,
+        },
+      ],
+    });
+  });
+
+  it("rejects invalid mcp callPath, empty/oversized/duplicate/illegal tools, and bad schemas", () => {
+    const base = {
+      id: "demo-mcp",
+      name: "Demo MCP",
+      version: "1.0.0",
+      apiVersion: 1,
+    };
+    const validTool = {
+      name: "demo_tool",
+      description: "Valid tool",
+      inputSchema: { type: "object", properties: {} },
+    };
+
+    // Empty tools list
+    expect(
+      parsePluginManifest({
+        ...base,
+        mcp: { callPath: "/api/mcp/call", tools: [] },
+      }).ok,
+    ).toBe(false);
+
+    // Path traversal / invalid callPath
+    for (const badCallPath of [
+      "api/mcp/call",
+      "//evil.example/call",
+      "/api/../secret",
+      "/api/%2e%2e/secret",
+      "/api/mcp/call?foo=1",
+      "/api/mcp/call#frag",
+      "/api/mcp\\call",
+    ]) {
+      expect(
+        parsePluginManifest({
+          ...base,
+          mcp: { callPath: badCallPath, tools: [validTool] },
+        }).ok,
+        `expected callPath ${badCallPath} to fail`,
+      ).toBe(false);
+    }
+
+    // Illegal tool names
+    for (const badName of ["a", "1tool", "BadName", "has-dash", "a".repeat(65), ""]) {
+      expect(
+        parsePluginManifest({
+          ...base,
+          mcp: { callPath: "/api/mcp/call", tools: [{ ...validTool, name: badName }] },
+        }).ok,
+        `expected tool name ${badName} to fail`,
+      ).toBe(false);
+    }
+
+    // Duplicate tool names
+    expect(
+      parsePluginManifest({
+        ...base,
+        mcp: { callPath: "/api/mcp/call", tools: [validTool, validTool] },
+      }).ok,
+    ).toBe(false);
+
+    // Max tools cap (32 allowed, 33 rejected)
+    const makeTools = (count: number) =>
+      Array.from({ length: count }, (_, idx) => ({
+        name: `tool_${idx}`,
+        description: `Tool ${idx}`,
+        inputSchema: { type: "object" },
+      }));
+    expect(
+      parsePluginManifest({
+        ...base,
+        mcp: { callPath: "/api/mcp/call", tools: makeTools(PLUGIN_MCP_MAX_TOOLS) },
+      }).ok,
+    ).toBe(true);
+    expect(
+      parsePluginManifest({
+        ...base,
+        mcp: { callPath: "/api/mcp/call", tools: makeTools(PLUGIN_MCP_MAX_TOOLS + 1) },
+      }).ok,
+    ).toBe(false);
+
+    // Invalid inputSchema / description / flags
+    expect(
+      parsePluginManifest({
+        ...base,
+        mcp: {
+          callPath: "/api/mcp/call",
+          tools: [{ ...validTool, inputSchema: { type: "string" } }],
+        },
+      }).ok,
+    ).toBe(false);
+    expect(
+      parsePluginManifest({
+        ...base,
+        mcp: {
+          callPath: "/api/mcp/call",
+          tools: [{ ...validTool, description: "   " }],
+        },
+      }).ok,
+    ).toBe(false);
+    expect(
+      parsePluginManifest({
+        ...base,
+        mcp: {
+          callPath: "/api/mcp/call",
+          tools: [{ ...validTool, readOnly: "yes" }],
+        },
+      }).ok,
+    ).toBe(false);
+  });
+
+  it("parses a valid ct-plugin-repo.json manifest and normalizes subpaths", () => {
+    const result = parsePluginRepoManifest({
+      apiVersion: 1,
+      name: "  CT Code Plugins  ",
+      description: "Official plugin collection",
+      setup: {
+        command: ["pnpm", "install", "--frozen-lockfile"],
+      },
+      plugins: [
+        { id: "ct-slack-relay", path: "./plugins/ct-slack-relay/" },
+        { id: "ct-metrics", path: "plugins/ct-metrics" },
+      ],
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest).toEqual({
+      apiVersion: 1,
+      name: "CT Code Plugins",
+      description: "Official plugin collection",
+      setup: {
+        command: ["pnpm", "install", "--frozen-lockfile"],
+      },
+      plugins: [
+        { id: "ct-slack-relay", path: "plugins/ct-slack-relay" },
+        { id: "ct-metrics", path: "plugins/ct-metrics" },
+      ],
+    });
+
+    const jsonResult = parsePluginRepoManifestJson(
+      JSON.stringify({
+        apiVersion: 1,
+        name: "Minimal",
+        plugins: [{ id: "alpha", path: "alpha" }],
+      }),
+    );
+    expect(jsonResult.ok).toBe(true);
+  });
+
+  it("parses extended lightweight slots and optional contributes.rightDrawer config", () => {
+    const result = parsePluginManifest({
+      id: "assistant-drawer",
+      name: "Assistant Drawer",
+      version: "1.0.0",
+      apiVersion: 1,
+      contributes: {
+        rightDrawer: {
+          label: "  Assistant  ",
+          icon: "panel-right",
+          defaultWidth: 420,
+          shortcut: "Mod+Shift+A",
+        },
+        slots: [
+          "mainView",
+          "threadPanel",
+          "threadBanner",
+          "settingsSection",
+          "commands",
+          "rightDrawer",
+          "headerAction",
+          "sidebarFooter",
+          "composerAction",
+          "rightDrawer",
+        ],
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.apiVersion).toBe(1);
+    expect(result.manifest.contributes).toEqual({
+      rightDrawer: {
+        label: "Assistant",
+        icon: "panel-right",
+        defaultWidth: 420,
+        shortcut: "Mod+Shift+A",
+      },
+      slots: [
+        "mainView",
+        "threadPanel",
+        "threadBanner",
+        "settingsSection",
+        "commands",
+        "rightDrawer",
+        "headerAction",
+        "sidebarFooter",
+        "composerAction",
+      ],
+    });
+
+    // Boundary widths (280 and 720) and empty rightDrawer object are valid.
+    for (const rightDrawer of [{}, { defaultWidth: 280 }, { defaultWidth: 720 }]) {
+      const boundaryResult = parsePluginManifest({
+        id: "boundary-drawer",
+        name: "Boundary Drawer",
+        version: "1.0.0",
+        apiVersion: 1,
+        contributes: { rightDrawer },
+      });
+      expect(boundaryResult.ok).toBe(true);
+    }
+  });
+
+  it("rejects invalid contributes.rightDrawer field types and width bounds", () => {
+    const base = {
+      id: "bad-drawer",
+      name: "Bad Drawer",
+      version: "1.0.0",
+      apiVersion: 1,
+    };
+
+    for (const badRightDrawer of [
+      null,
+      "drawer",
+      [],
+      { label: 123 },
+      { icon: true },
+      { shortcut: ["Mod+K"] },
+      { defaultWidth: "400" },
+      { defaultWidth: Number.NaN },
+      { defaultWidth: Number.POSITIVE_INFINITY },
+      { defaultWidth: 279 },
+      { defaultWidth: 721 },
+    ]) {
+      const result = parsePluginManifest({
+        ...base,
+        contributes: { rightDrawer: badRightDrawer },
+      });
+      expect(result.ok, `expected rightDrawer=${JSON.stringify(badRightDrawer)} to fail`).toBe(
+        false,
+      );
+    }
+  });
+
+  it("parses and deduplicates contributes.supportedContainers and rejects invalid values", () => {
+    const base = {
+      id: "container-demo",
+      name: "Container Demo",
+      version: "1.0.0",
+      apiVersion: 1,
+    };
+
+    const valid = parsePluginManifest({
+      ...base,
+      contributes: {
+        slots: ["mainView"],
+        supportedContainers: ["mainView", "modal", "mainView", "rightDrawer"],
+      },
+    });
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.manifest.apiVersion).toBe(1);
+      expect(valid.manifest.contributes?.supportedContainers).toEqual([
+        "mainView",
+        "modal",
+        "rightDrawer",
+      ]);
+    }
+
+    const emptyValid = parsePluginManifest({
+      ...base,
+      contributes: {
+        supportedContainers: [],
+      },
+    });
+    expect(emptyValid.ok).toBe(true);
+    if (emptyValid.ok) {
+      expect(emptyValid.manifest.contributes?.supportedContainers).toEqual([]);
+    }
+
+    for (const badContainers of [
+      null,
+      "mainView",
+      {},
+      [123],
+      ["bottomPanel"],
+      ["mainView", "unknown"],
+    ]) {
+      const bad = parsePluginManifest({
+        ...base,
+        contributes: {
+          supportedContainers: badContainers,
+        },
+      });
+      expect(bad.ok, `expected supportedContainers=${JSON.stringify(badContainers)} to fail`).toBe(
+        false,
+      );
+      if (!bad.ok) {
+        expect(bad.error).toContain("supportedContainers");
+      }
+    }
+  });
+
+  it("rejects invalid ct-plugin-repo.json manifests (version, duplicates, path traversal, setup.command)", () => {
+    // Bad apiVersion
+    expect(
+      parsePluginRepoManifest({
+        apiVersion: 2,
+        name: "Repo",
+        plugins: [{ id: "alpha", path: "plugins/alpha" }],
+      }).ok,
+    ).toBe(false);
+
+    // Empty name
+    expect(
+      parsePluginRepoManifest({
+        apiVersion: 1,
+        name: "   ",
+        plugins: [{ id: "alpha", path: "plugins/alpha" }],
+      }).ok,
+    ).toBe(false);
+
+    // Empty plugins array
+    expect(
+      parsePluginRepoManifest({
+        apiVersion: 1,
+        name: "Repo",
+        plugins: [],
+      }).ok,
+    ).toBe(false);
+
+    // Invalid plugin id
+    expect(
+      parsePluginRepoManifest({
+        apiVersion: 1,
+        name: "Repo",
+        plugins: [{ id: "Bad_Id", path: "plugins/bad" }],
+      }).ok,
+    ).toBe(false);
+
+    // Duplicate plugin id
+    expect(
+      parsePluginRepoManifest({
+        apiVersion: 1,
+        name: "Repo",
+        plugins: [
+          { id: "alpha", path: "plugins/alpha-1" },
+          { id: "alpha", path: "plugins/alpha-2" },
+        ],
+      }).ok,
+    ).toBe(false);
+
+    // Duplicate normalized path
+    expect(
+      parsePluginRepoManifest({
+        apiVersion: 1,
+        name: "Repo",
+        plugins: [
+          { id: "alpha", path: "plugins/alpha" },
+          { id: "beta", path: "./plugins/alpha/" },
+        ],
+      }).ok,
+    ).toBe(false);
+
+    // Path traversal / absolute / backslash / root dot
+    for (const badPath of [
+      "../escape",
+      "plugins/../../escape",
+      "/abs/path",
+      "plugins\\win",
+      ".",
+      "",
+    ]) {
+      expect(
+        parsePluginRepoManifest({
+          apiVersion: 1,
+          name: "Repo",
+          plugins: [{ id: "alpha", path: badPath }],
+        }).ok,
+        `expected subpath "${badPath}" to fail`,
+      ).toBe(false);
+    }
+
+    // Invalid setup.command
+    expect(
+      parsePluginRepoManifest({
+        apiVersion: 1,
+        name: "Repo",
+        setup: { command: [] },
+        plugins: [{ id: "alpha", path: "plugins/alpha" }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      parsePluginRepoManifest({
+        apiVersion: 1,
+        name: "Repo",
+        setup: { command: ["   "] },
+        plugins: [{ id: "alpha", path: "plugins/alpha" }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      parsePluginRepoManifest({
+        apiVersion: 1,
+        name: "Repo",
+        setup: "pnpm install",
+        plugins: [{ id: "alpha", path: "plugins/alpha" }],
+      }).ok,
+    ).toBe(false);
+
+    // Invalid JSON
+    expect(parsePluginRepoManifestJson("{bad-json").ok).toBe(false);
   });
 });

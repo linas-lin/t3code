@@ -43,8 +43,6 @@ import { ThreadDetailsThreadPrRows } from "./ThreadDetailsPrRows";
 import { cn } from "../../lib/utils";
 import { SlidersHorizontalIcon } from "lucide-react";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
-import { ThreadCtStudioCard, ThreadCtStudioPopoverRow } from "../ctStudio/ThreadCtStudioCard";
-import { useCtStudioStore } from "../ctStudio/ctStudioStore";
 import { useThreadPluginDecorations } from "../plugins/PluginThreadSlots";
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
@@ -102,7 +100,6 @@ interface ThreadDetailsPanelProps extends Pick<
 
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const visible = useClientSettings(resolveThreadDetailsVisibility);
-  const ctStudioConnected = useCtStudioStore((state) => state.connected);
   const gt = useGT();
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const t3File = useT3ProjectFileState(
@@ -161,12 +158,6 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
 
   const { belowCard, popoverFooter } = useThreadPluginDecorations({
     threadRef: activeThreadRef,
-    legacyBelowCard: ctStudioConnected ? (
-      <ThreadCtStudioCard threadRef={activeThreadRef} />
-    ) : undefined,
-    legacyPopoverFooter: ctStudioConnected ? (
-      <ThreadCtStudioPopoverRow threadRef={activeThreadRef} />
-    ) : undefined,
   });
 
   return (

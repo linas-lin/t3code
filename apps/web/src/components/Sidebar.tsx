@@ -259,7 +259,7 @@ import {
 } from "./ui/combobox";
 import { SidebarContent, SidebarGroup, useSidebar } from "./ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
-import { SidebarCtStudioEntry } from "./ctStudio/SidebarCtStudioEntry";
+import { PluginSidebarFooterSlots } from "./plugins/PluginLightSlots";
 import { PluginSidebarEntries } from "./plugins/PluginSidebarEntries";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { TooltipScrollDismissArea } from "./ui/tooltip";
@@ -3210,7 +3210,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
-      <SidebarCtStudioEntry />
       <PluginSidebarEntries />
       <SidebarContent
         ref={sidebarContentRef}
@@ -4049,6 +4048,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ) : null}
         </SidebarGroup>
       </SidebarContent>
+      <PluginSidebarFooterSlots />
       <SidebarChromeFooter />
       {threadGrouping.dialogElement}
     </SidebarFolderDrop>

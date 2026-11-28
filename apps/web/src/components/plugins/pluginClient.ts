@@ -1,7 +1,10 @@
 import { readDesktopPrimaryBearerToken } from "../../environments/primary/desktopAuth";
 import { resolvePrimaryEnvironmentHttpUrl } from "../../environments/primary/target";
 import type {
+  PluginInspectRequest,
+  PluginInspectResult,
   PluginInstallRequest,
+  PluginInstallResponse,
   PluginListResponse,
   PluginSingleResponse,
   PluginUninstallResponse,
@@ -65,8 +68,15 @@ export function listPlugins(): Promise<PluginListResponse> {
   return requestPluginJson<PluginListResponse>("");
 }
 
-export function installPlugin(request: PluginInstallRequest): Promise<PluginSingleResponse> {
-  return requestPluginJson<PluginSingleResponse>("/install", {
+export function inspectPluginSource(request: PluginInspectRequest): Promise<PluginInspectResult> {
+  return requestPluginJson<PluginInspectResult>("/inspect", {
+    method: "POST",
+    body: request,
+  });
+}
+
+export function installPlugin(request: PluginInstallRequest): Promise<PluginInstallResponse> {
+  return requestPluginJson<PluginInstallResponse>("/install", {
     method: "POST",
     body: request,
   });

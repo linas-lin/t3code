@@ -195,7 +195,7 @@ export function ThreadDetailsCard({
         >
           {card}
           {belowCard ? (
-            <div ref={setBelowElement} className="flex min-h-0 flex-col">
+            <div ref={setBelowElement} className="flex min-h-0 flex-col gap-2.5">
               {belowCard}
             </div>
           ) : null}

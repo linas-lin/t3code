@@ -41,6 +41,7 @@ import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
 import { useSidebar } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
 import { createPluginApiFetch } from "./pluginClient";
+import { usePluginStore } from "./pluginStore";
 import {
   CT_PLUGIN_API_VERSION,
   type CtPluginHostSdk,
@@ -322,6 +323,12 @@ interface HostBridgeActions {
   openDiff: (req: PluginOpenDiffRequest) => Promise<PluginOpenDiffResult>;
   openInEditor: (path: string) => Promise<PluginOpenInEditorResult>;
   navigateToPlugin: (pluginId: string, subpath?: string, search?: Record<string, string>) => void;
+  openPluginModal: (pluginId: string, subpath?: string, search?: Record<string, string>) => void;
+  closePluginModal: () => void;
+  openRightDrawer: (pluginId: string, subpath?: string, search?: Record<string, string>) => void;
+  closeRightDrawer: () => void;
+  toggleRightDrawer: (pluginId: string, subpath?: string, search?: Record<string, string>) => void;
+  isRightDrawerOpen: (pluginId: string) => boolean;
   navigateToMainApp: () => void;
 }
 
@@ -335,6 +342,27 @@ const DEFAULT_HEADER_INSET: PluginHeaderInset = { left: 0, right: 0 };
 
 const HOST_BRIDGE_NOT_READY_MESSAGE = msg("Host bridge is not ready.");
 
+function canOpenPluginInModal(pluginId: string): boolean {
+  const state = usePluginStore.getState();
+  const plugin = state.plugins.find((item) => item.id === pluginId);
+  const runtime = state.runtimeById[pluginId];
+  if (!plugin?.enabled || runtime?.status !== "loaded" || !runtime.host) {
+    return false;
+  }
+  return Boolean(runtime.registration?.mainView || runtime.registration?.rightDrawer);
+}
+
+function buildNavPayload(
+  subpath?: string,
+  search?: Record<string, string>,
+): { readonly subpath?: string | undefined; readonly search?: Record<string, string> } | undefined {
+  if (subpath === undefined && search === undefined) return undefined;
+  return {
+    ...(subpath !== undefined ? { subpath } : {}),
+    ...(search !== undefined ? { search } : {}),
+  };
+}
+
 const DEFAULT_ACTIONS: HostBridgeActions = {
   startThread: async () => ({ ok: false, error: m(HOST_BRIDGE_NOT_READY_MESSAGE) }),
   sendThread: async () => ({ ok: false, error: m(HOST_BRIDGE_NOT_READY_MESSAGE) }),
@@ -343,6 +371,26 @@ const DEFAULT_ACTIONS: HostBridgeActions = {
   openDiff: async () => ({ ok: false, error: m(HOST_BRIDGE_NOT_READY_MESSAGE) }),
   openInEditor: async () => ({ ok: false, error: m(HOST_BRIDGE_NOT_READY_MESSAGE) }),
   navigateToPlugin: () => {},
+  openPluginModal: (pluginId, subpath, search) => {
+    if (!canOpenPluginInModal(pluginId)) return;
+    usePluginStore.getState().openPluginModal(pluginId, buildNavPayload(subpath, search));
+  },
+  closePluginModal: () => {
+    usePluginStore.getState().closePluginModal();
+  },
+  openRightDrawer: (pluginId, subpath, search) => {
+    usePluginStore.getState().openRightDrawer(pluginId, buildNavPayload(subpath, search));
+  },
+  closeRightDrawer: () => {
+    usePluginStore.getState().closeRightDrawer();
+  },
+  toggleRightDrawer: (pluginId, subpath, search) => {
+    usePluginStore.getState().toggleRightDrawer(pluginId, buildNavPayload(subpath, search));
+  },
+  isRightDrawerOpen: (pluginId) => {
+    const state = usePluginStore.getState();
+    return state.rightDrawerOpen && state.activeRightDrawerPluginId === pluginId;
+  },
   navigateToMainApp: () => {},
 };
 
@@ -493,6 +541,15 @@ export function createPluginHostSdk(
       setBadge: (count) => hooks.setBadge(count),
       navigateToPlugin: (subpath, search) =>
         pluginHostBridge.actions.navigateToPlugin(pluginId, subpath, search),
+      openPluginModal: (subpath, search) =>
+        pluginHostBridge.actions.openPluginModal(pluginId, subpath, search),
+      closePluginModal: () => pluginHostBridge.actions.closePluginModal(),
+      openRightDrawer: (subpath, search) =>
+        pluginHostBridge.actions.openRightDrawer(pluginId, subpath, search),
+      closeRightDrawer: () => pluginHostBridge.actions.closeRightDrawer(),
+      toggleRightDrawer: (subpath, search) =>
+        pluginHostBridge.actions.toggleRightDrawer(pluginId, subpath, search),
+      isRightDrawerOpen: () => pluginHostBridge.actions.isRightDrawerOpen(pluginId),
       navigateToMainApp: () => pluginHostBridge.actions.navigateToMainApp(),
       toast: (input) => {
         if (hooks.showToast) {
@@ -537,8 +594,34 @@ export function useSyncPluginHostBridge(options: {
   readonly enabled: boolean;
   readonly headerInsetProbeRef: RefObject<HTMLDivElement | null>;
   readonly isAnyPluginMainViewActive: boolean;
+  readonly onOpenPluginModal?: (
+    pluginId: string,
+    subpath?: string,
+    search?: Record<string, string>,
+  ) => boolean;
+  readonly onClosePluginModal?: () => void;
+  readonly onOpenRightDrawer?: (
+    pluginId: string,
+    subpath?: string,
+    search?: Record<string, string>,
+  ) => void;
+  readonly onCloseRightDrawer?: () => void;
+  readonly onToggleRightDrawer?: (
+    pluginId: string,
+    subpath?: string,
+    search?: Record<string, string>,
+  ) => void;
 }): void {
-  const { enabled, headerInsetProbeRef, isAnyPluginMainViewActive } = options;
+  const {
+    enabled,
+    headerInsetProbeRef,
+    isAnyPluginMainViewActive,
+    onOpenPluginModal,
+    onClosePluginModal,
+    onOpenRightDrawer,
+    onCloseRightDrawer,
+    onToggleRightDrawer,
+  } = options;
   const gt = useGT();
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
@@ -1019,6 +1102,7 @@ export function useSyncPluginHostBridge(options: {
 
   const handleNavigateToPlugin = useEffectEvent(
     (pluginId: string, subpath?: string, search?: Record<string, string>) => {
+      onClosePluginModal?.();
       const params = new URLSearchParams();
       if (subpath) {
         params.set("subpath", subpath);
@@ -1034,7 +1118,61 @@ export function useSyncPluginHostBridge(options: {
     },
   );
 
+  const handleOpenPluginModal = useEffectEvent(
+    (pluginId: string, subpath?: string, search?: Record<string, string>) => {
+      if (onOpenPluginModal) {
+        onOpenPluginModal(pluginId, subpath, search);
+        return;
+      }
+      if (canOpenPluginInModal(pluginId)) {
+        usePluginStore.getState().openPluginModal(pluginId, buildNavPayload(subpath, search));
+      }
+    },
+  );
+
+  const handleClosePluginModal = useEffectEvent(() => {
+    if (onClosePluginModal) {
+      onClosePluginModal();
+      return;
+    }
+    usePluginStore.getState().closePluginModal();
+  });
+
+  const handleOpenRightDrawer = useEffectEvent(
+    (pluginId: string, subpath?: string, search?: Record<string, string>) => {
+      if (onOpenRightDrawer) {
+        onOpenRightDrawer(pluginId, subpath, search);
+        return;
+      }
+      usePluginStore.getState().openRightDrawer(pluginId, buildNavPayload(subpath, search));
+    },
+  );
+
+  const handleCloseRightDrawer = useEffectEvent(() => {
+    if (onCloseRightDrawer) {
+      onCloseRightDrawer();
+      return;
+    }
+    usePluginStore.getState().closeRightDrawer();
+  });
+
+  const handleToggleRightDrawer = useEffectEvent(
+    (pluginId: string, subpath?: string, search?: Record<string, string>) => {
+      if (onToggleRightDrawer) {
+        onToggleRightDrawer(pluginId, subpath, search);
+        return;
+      }
+      usePluginStore.getState().toggleRightDrawer(pluginId, buildNavPayload(subpath, search));
+    },
+  );
+
+  const handleIsRightDrawerOpen = useEffectEvent((pluginId: string): boolean => {
+    const state = usePluginStore.getState();
+    return state.rightDrawerOpen && state.activeRightDrawerPluginId === pluginId;
+  });
+
   const handleNavigateToMainApp = useEffectEvent(() => {
+    handleClosePluginModal();
     void navigateToMainApp();
   });
 
@@ -1043,11 +1181,20 @@ export function useSyncPluginHostBridge(options: {
     pluginHostBridge.actions = {
       startThread: handleStartThread,
       sendThread: handleSendThread,
-      focusThread: handleFocusThread,
+      focusThread: (threadId, environmentId) => {
+        handleClosePluginModal();
+        return handleFocusThread(threadId, environmentId);
+      },
       prepareWorktree: handlePrepareWorktree,
       openDiff: handleOpenDiff,
       openInEditor: handleOpenInEditor,
       navigateToPlugin: handleNavigateToPlugin,
+      openPluginModal: handleOpenPluginModal,
+      closePluginModal: handleClosePluginModal,
+      openRightDrawer: handleOpenRightDrawer,
+      closeRightDrawer: handleCloseRightDrawer,
+      toggleRightDrawer: handleToggleRightDrawer,
+      isRightDrawerOpen: handleIsRightDrawerOpen,
       navigateToMainApp: handleNavigateToMainApp,
     };
     return () => {

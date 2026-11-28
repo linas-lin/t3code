@@ -23,7 +23,6 @@ import {
   PanelsTopLeftIcon,
   KeyboardIcon,
   KeyRoundIcon,
-  LayoutGridIcon,
   MicIcon,
   PaletteIcon,
   PuzzleIcon,
@@ -95,7 +94,6 @@ const T3ConnectSidebarAvatar = lazy(() =>
 const SETTINGS_SECTION_ICONS: Readonly<
   Record<SettingsPath, ComponentType<{ className?: string }>>
 > = {
-  "/settings/ct-studio": LayoutGridIcon,
   "/settings/plugins": PuzzleIcon,
   "/settings/general": Settings2Icon,
   "/settings/diagnostics": WrenchIcon,

@@ -18,7 +18,11 @@ import type { ProjectOperationError } from "../project/ProjectService.ts";
 import type { PersonalMemoryServiceShape } from "./PersonalMemoryService.ts";
 import { toProjectSlug } from "./personalPaths.ts";
 
-const SLACK_RELAY_MESSAGE_ID_PREFIX = "slack-relay:";
+const AUTOMATED_EXTERNAL_MESSAGE_ID_PREFIXES = ["slack-relay:", "plugin:"] as const;
+
+export function isAutomatedExternalMessageId(messageId: string): boolean {
+  return AUTOMATED_EXTERNAL_MESSAGE_ID_PREFIXES.some((prefix) => messageId.startsWith(prefix));
+}
 
 export type PersonalContextEligibleMessageFields = Pick<
   OrchestrationV2ConversationMessage,
@@ -47,7 +51,7 @@ function isEligiblePersonalContextMessage(message: PersonalContextEligibleMessag
   if (message.delegatedCompletion !== undefined) return false;
   if (message.idleCompaction !== undefined) return false;
   if (message.workflowScript === true) return false;
-  if (message.id.startsWith(SLACK_RELAY_MESSAGE_ID_PREFIX)) return false;
+  if (isAutomatedExternalMessageId(message.id)) return false;
   return true;
 }
 

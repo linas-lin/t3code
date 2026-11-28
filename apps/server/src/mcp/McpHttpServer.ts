@@ -72,8 +72,8 @@ import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
-import { CtSlackToolkit, layerCtSlackHandlers } from "../ctStudio/slackRelayMcp.ts";
 import { PersonalToolkit, layerPersonalHandlers } from "../personal/personalMcp.ts";
+import * as PluginMcpBridge from "../plugins/pluginMcpBridge.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
@@ -1476,7 +1476,6 @@ const layerThemeToolkit = toolkitRegistration(ThemeToolkit, ThemeHandlers.layer)
   Layer.provide(ThreadCommandExecutor.layer),
 );
 
-const layerCtSlackToolkit = toolkitRegistration(CtSlackToolkit, layerCtSlackHandlers);
 export const layerPersonalToolkit = toolkitRegistration(PersonalToolkit, layerPersonalHandlers);
 
 export const layerProjectRegistration = toolkitRegistration(ProjectToolkit, ProjectHandlers.layer);
@@ -1559,7 +1558,6 @@ export const layerTools = Layer.mergeAll(
   layerFeedbackToolkit,
   layerEnvironmentToolkit,
   layerThemeToolkit,
-  layerCtSlackToolkit,
   layerPersonalToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,
@@ -1680,5 +1678,8 @@ export const layerMilestoneEvents = Layer.effectDiscard(
 );
 
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents),
+  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents).pipe(
+    Layer.tap(() => PluginMcpBridge.attach),
+    Layer.merge(PluginMcpBridge.layerVisibility),
+  ),
 );

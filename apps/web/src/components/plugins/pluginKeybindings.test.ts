@@ -111,4 +111,36 @@ describe("pluginKeybindings", () => {
     expect(mergeKeybindingsWithPlugins([], plugins)).toEqual([]);
     expect(buildEnabledPluginToggleCommands(plugins)).toEqual([]);
   });
+
+  it("supports rightDrawer-only plugins and contributes.rightDrawer.shortcut", () => {
+    const drawerPlugin = makePlugin({
+      id: "slack-drawer",
+      manifest: {
+        id: "slack-drawer",
+        name: "Slack Drawer",
+        version: "1.0.0",
+        apiVersion: 1,
+        permissions: [],
+        contributes: {
+          rightDrawer: {
+            label: "Slack",
+            icon: "panel-right",
+            shortcut: "Mod+Shift+L",
+          },
+          slots: ["rightDrawer"],
+        },
+      },
+    });
+    const merged = mergeKeybindingsWithPlugins([], [drawerPlugin]);
+    expect(buildEnabledPluginToggleCommands([drawerPlugin])).toEqual([
+      "plugin.slack-drawer.toggle",
+    ]);
+    expect(
+      resolveShortcutCommand(
+        { key: "L", metaKey: true, ctrlKey: false, shiftKey: true, altKey: false },
+        merged,
+        { platform: "MacIntel" },
+      ),
+    ).toBe("plugin.slack-drawer.toggle");
+  });
 });

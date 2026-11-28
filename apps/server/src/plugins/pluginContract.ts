@@ -5,7 +5,10 @@ import * as Schema from "effect/Schema";
 
 export const PLUGIN_API_VERSION = 1 as const;
 export const PLUGIN_MANIFEST_FILENAME = "ct-plugin.json";
+export const PLUGIN_REPO_MANIFEST_FILENAME = "ct-plugin-repo.json";
+export const PLUGIN_MCP_MAX_TOOLS = 32;
 const PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const PLUGIN_MCP_TOOL_NAME_PATTERN = /^[a-z][a-z0-9_]{1,63}$/;
 
 const PLUGIN_PERMISSIONS = [
   "threads",
@@ -23,8 +26,15 @@ const PLUGIN_SLOTS = [
   "threadBanner",
   "settingsSection",
   "commands",
+  "rightDrawer",
+  "headerAction",
+  "sidebarFooter",
+  "composerAction",
 ] as const;
 export type PluginSlot = (typeof PLUGIN_SLOTS)[number];
+
+const PLUGIN_VIEW_CONTAINERS = ["mainView", "rightDrawer", "modal"] as const;
+type PluginViewContainer = (typeof PLUGIN_VIEW_CONTAINERS)[number];
 
 const PLUGIN_BACKEND_ACTIVATIONS = ["startup", "lazy"] as const;
 export type PluginBackendActivation = (typeof PLUGIN_BACKEND_ACTIVATIONS)[number];
@@ -47,15 +57,40 @@ export interface CtPluginBuildConfig {
   readonly command?: ReadonlyArray<string> | undefined;
 }
 
+const PLUGIN_RIGHT_DRAWER_MIN_WIDTH = 280;
+const PLUGIN_RIGHT_DRAWER_MAX_WIDTH = 720;
+
 export interface CtPluginSidebarConfig {
   readonly label: string;
   readonly icon?: string | undefined;
   readonly shortcut?: string | undefined;
 }
 
+export interface CtPluginRightDrawerConfig {
+  readonly label?: string | undefined;
+  readonly icon?: string | undefined;
+  readonly defaultWidth?: number | undefined;
+  readonly shortcut?: string | undefined;
+}
+
 export interface CtPluginContributes {
   readonly sidebar?: CtPluginSidebarConfig | undefined;
+  readonly rightDrawer?: CtPluginRightDrawerConfig | undefined;
   readonly slots?: ReadonlyArray<PluginSlot> | undefined;
+  readonly supportedContainers?: ReadonlyArray<PluginViewContainer> | undefined;
+}
+
+export interface CtPluginMcpToolDeclaration {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Record<string, unknown>;
+  readonly readOnly?: boolean | undefined;
+  readonly destructive?: boolean | undefined;
+}
+
+export interface CtPluginMcpConfig {
+  readonly callPath: string;
+  readonly tools: ReadonlyArray<CtPluginMcpToolDeclaration>;
 }
 
 export interface CtPluginManifest {
@@ -69,6 +104,20 @@ export interface CtPluginManifest {
   readonly build?: CtPluginBuildConfig | undefined;
   readonly permissions?: ReadonlyArray<PluginPermission> | undefined;
   readonly contributes?: CtPluginContributes | undefined;
+  readonly mcp?: CtPluginMcpConfig | undefined;
+}
+
+export interface CtPluginRepoEntry {
+  readonly id: string;
+  readonly path: string;
+}
+
+export interface CtPluginRepoManifest {
+  readonly apiVersion: 1;
+  readonly name: string;
+  readonly description?: string | undefined;
+  readonly setup?: { readonly command?: ReadonlyArray<string> | undefined } | undefined;
+  readonly plugins: ReadonlyArray<CtPluginRepoEntry>;
 }
 
 export type PluginSource =
@@ -77,10 +126,13 @@ export type PluginSource =
       readonly url: string;
       readonly ref?: string | undefined;
       readonly commit?: string | undefined;
+      readonly subpath?: string | undefined;
+      readonly repoKey?: string | undefined;
     }
   | {
       readonly kind: "local";
       readonly path: string;
+      readonly subpath?: string | undefined;
     };
 
 export interface PluginRegistryRecord {
@@ -125,12 +177,52 @@ export type PluginInstallRequest =
       readonly source: "git";
       readonly url: string;
       readonly ref?: string | undefined;
+      readonly subpath?: string | undefined;
+      readonly subpaths?: ReadonlyArray<string> | undefined;
       readonly runBuild?: boolean | undefined;
     }
   | {
       readonly source: "local";
       readonly path: string;
+      readonly subpath?: string | undefined;
+      readonly subpaths?: ReadonlyArray<string> | undefined;
       readonly runBuild?: boolean | undefined;
+    };
+
+export type PluginInspectRequest =
+  | {
+      readonly source: "git";
+      readonly url: string;
+      readonly ref?: string | undefined;
+    }
+  | {
+      readonly source: "local";
+      readonly path: string;
+    };
+
+export interface PluginInspectItem {
+  readonly id: string;
+  readonly path: string;
+  readonly manifest: CtPluginManifest | null;
+  readonly manifestError: string | null;
+  readonly installed: boolean;
+}
+
+export type PluginInspectResult =
+  | {
+      readonly kind: "single";
+      readonly source: "git" | "local";
+      readonly name: string;
+      readonly description?: string | undefined;
+      readonly plugin: PluginInspectItem;
+    }
+  | {
+      readonly kind: "collection";
+      readonly source: "git" | "local";
+      readonly name: string;
+      readonly description?: string | undefined;
+      readonly hasSetupCommand: boolean;
+      readonly plugins: ReadonlyArray<PluginInspectItem>;
     };
 
 export interface PluginEnableRequest {
@@ -207,6 +299,7 @@ export function pluginErrorHttpStatus(error: PluginError): number {
 
 const PLUGIN_PERMISSION_SET = new Set<string>(PLUGIN_PERMISSIONS);
 const PLUGIN_SLOT_SET = new Set<string>(PLUGIN_SLOTS);
+const PLUGIN_VIEW_CONTAINER_SET = new Set<string>(PLUGIN_VIEW_CONTAINERS);
 const WINDOWS_DRIVE_PREFIX = /^[a-zA-Z]:/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -581,6 +674,73 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
       };
     }
 
+    let rightDrawer: CtPluginRightDrawerConfig | undefined;
+    if (raw.contributes.rightDrawer !== undefined) {
+      if (!isRecord(raw.contributes.rightDrawer)) {
+        return {
+          ok: false,
+          error: "Manifest field 'contributes.rightDrawer' must be an object.",
+        };
+      }
+      if (
+        raw.contributes.rightDrawer.label !== undefined &&
+        typeof raw.contributes.rightDrawer.label !== "string"
+      ) {
+        return {
+          ok: false,
+          error: "Manifest field 'contributes.rightDrawer.label' must be a string.",
+        };
+      }
+      if (
+        raw.contributes.rightDrawer.icon !== undefined &&
+        typeof raw.contributes.rightDrawer.icon !== "string"
+      ) {
+        return {
+          ok: false,
+          error: "Manifest field 'contributes.rightDrawer.icon' must be a string.",
+        };
+      }
+      if (
+        raw.contributes.rightDrawer.shortcut !== undefined &&
+        typeof raw.contributes.rightDrawer.shortcut !== "string"
+      ) {
+        return {
+          ok: false,
+          error: "Manifest field 'contributes.rightDrawer.shortcut' must be a string.",
+        };
+      }
+      let defaultWidth: number | undefined;
+      if (raw.contributes.rightDrawer.defaultWidth !== undefined) {
+        const width = raw.contributes.rightDrawer.defaultWidth;
+        if (
+          typeof width !== "number" ||
+          !Number.isFinite(width) ||
+          width < PLUGIN_RIGHT_DRAWER_MIN_WIDTH ||
+          width > PLUGIN_RIGHT_DRAWER_MAX_WIDTH
+        ) {
+          return {
+            ok: false,
+            error: `Manifest field 'contributes.rightDrawer.defaultWidth' must be a finite number between ${PLUGIN_RIGHT_DRAWER_MIN_WIDTH} and ${PLUGIN_RIGHT_DRAWER_MAX_WIDTH}.`,
+          };
+        }
+        defaultWidth = width;
+      }
+      const trimmedLabel =
+        typeof raw.contributes.rightDrawer.label === "string"
+          ? raw.contributes.rightDrawer.label.trim()
+          : undefined;
+      rightDrawer = {
+        ...(trimmedLabel !== undefined ? { label: trimmedLabel } : {}),
+        ...(raw.contributes.rightDrawer.icon !== undefined
+          ? { icon: raw.contributes.rightDrawer.icon }
+          : {}),
+        ...(defaultWidth !== undefined ? { defaultWidth } : {}),
+        ...(raw.contributes.rightDrawer.shortcut !== undefined
+          ? { shortcut: raw.contributes.rightDrawer.shortcut }
+          : {}),
+      };
+    }
+
     let slots: ReadonlyArray<PluginSlot> | undefined;
     if (raw.contributes.slots !== undefined) {
       if (!Array.isArray(raw.contributes.slots)) {
@@ -596,10 +756,42 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
       slots = [...dedupedSlots];
     }
 
+    let supportedContainers: ReadonlyArray<PluginViewContainer> | undefined;
+    if (raw.contributes.supportedContainers !== undefined) {
+      if (!Array.isArray(raw.contributes.supportedContainers)) {
+        return {
+          ok: false,
+          error: "Manifest field 'contributes.supportedContainers' must be an array.",
+        };
+      }
+      const dedupedContainers = new Set<PluginViewContainer>();
+      for (const container of raw.contributes.supportedContainers) {
+        if (typeof container !== "string" || !PLUGIN_VIEW_CONTAINER_SET.has(container)) {
+          return {
+            ok: false,
+            error: `Unsupported plugin view container "${String(container)}" in 'contributes.supportedContainers' (expected "mainView", "rightDrawer", or "modal").`,
+          };
+        }
+        dedupedContainers.add(container as PluginViewContainer);
+      }
+      supportedContainers = [...dedupedContainers];
+    }
+
     contributes = {
       ...(sidebar !== undefined ? { sidebar } : {}),
+      ...(rightDrawer !== undefined ? { rightDrawer } : {}),
       ...(slots !== undefined ? { slots } : {}),
+      ...(supportedContainers !== undefined ? { supportedContainers } : {}),
     };
+  }
+
+  let mcp: CtPluginMcpConfig | undefined;
+  if (raw.mcp !== undefined) {
+    const mcpResult = parsePluginMcpConfig(raw.mcp);
+    if (!mcpResult.ok) {
+      return { ok: false, error: mcpResult.error };
+    }
+    mcp = mcpResult.mcp;
   }
 
   return {
@@ -615,6 +807,145 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
       ...(build !== undefined ? { build } : {}),
       ...(permissions !== undefined ? { permissions } : {}),
       ...(contributes !== undefined ? { contributes } : {}),
+      ...(mcp !== undefined ? { mcp } : {}),
+    },
+  };
+}
+
+function validateHttpRelativePath(
+  rawPath: unknown,
+  fieldName: string,
+): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly error: string } {
+  if (typeof rawPath !== "string") {
+    return { ok: false, error: `Manifest field '${fieldName}' must be a string.` };
+  }
+  if (
+    rawPath.length === 0 ||
+    !rawPath.startsWith("/") ||
+    rawPath.startsWith("//") ||
+    /[\r\n\0\s?#\\]/.test(rawPath)
+  ) {
+    return {
+      ok: false,
+      error: `Manifest field '${fieldName}' must be a relative path starting with '/'.`,
+    };
+  }
+  if (/%2e|%2f|%5c/i.test(rawPath)) {
+    return {
+      ok: false,
+      error: `Manifest field '${fieldName}' must not contain encoded path traversal sequences.`,
+    };
+  }
+  const segments = rawPath.split("/");
+  if (segments.some((segment) => segment === "." || segment === "..")) {
+    return {
+      ok: false,
+      error: `Manifest field '${fieldName}' must not contain path traversal segments ('.' or '..').`,
+    };
+  }
+  return { ok: true, path: rawPath };
+}
+
+function parsePluginMcpConfig(
+  raw: unknown,
+):
+  | { readonly ok: true; readonly mcp: CtPluginMcpConfig }
+  | { readonly ok: false; readonly error: string } {
+  if (!isRecord(raw)) {
+    return { ok: false, error: "Manifest field 'mcp' must be an object." };
+  }
+  const callPathCheck = validateHttpRelativePath(raw.callPath, "mcp.callPath");
+  if (!callPathCheck.ok) {
+    return { ok: false, error: callPathCheck.error };
+  }
+  if (!Array.isArray(raw.tools) || raw.tools.length === 0) {
+    return {
+      ok: false,
+      error: "Manifest field 'mcp.tools' must be a non-empty array of tool declarations.",
+    };
+  }
+  if (raw.tools.length > PLUGIN_MCP_MAX_TOOLS) {
+    return {
+      ok: false,
+      error: `Manifest field 'mcp.tools' exceeds the maximum of ${PLUGIN_MCP_MAX_TOOLS} tools per plugin.`,
+    };
+  }
+
+  const tools: CtPluginMcpToolDeclaration[] = [];
+  const seenNames = new Set<string>();
+  for (let i = 0; i < raw.tools.length; i += 1) {
+    const item = raw.tools[i];
+    if (!isRecord(item)) {
+      return { ok: false, error: `Manifest field 'mcp.tools[${i}]' must be an object.` };
+    }
+    if (typeof item.name !== "string" || !PLUGIN_MCP_TOOL_NAME_PATTERN.test(item.name)) {
+      return {
+        ok: false,
+        error: `Invalid MCP tool name "${String(item.name ?? "")}" at mcp.tools[${i}]: must match ${PLUGIN_MCP_TOOL_NAME_PATTERN.source}.`,
+      };
+    }
+    if (seenNames.has(item.name)) {
+      return {
+        ok: false,
+        error: `Duplicate MCP tool name "${item.name}" in manifest 'mcp.tools'.`,
+      };
+    }
+    if (typeof item.description !== "string" || item.description.trim().length === 0) {
+      return {
+        ok: false,
+        error: `Manifest field 'mcp.tools[${i}].description' must be a non-empty string.`,
+      };
+    }
+    if (!isRecord(item.inputSchema) || item.inputSchema.type !== "object") {
+      return {
+        ok: false,
+        error: `Manifest field 'mcp.tools[${i}].inputSchema' must be a JSON Schema object with type "object".`,
+      };
+    }
+    if (item.inputSchema.properties !== undefined && !isRecord(item.inputSchema.properties)) {
+      return {
+        ok: false,
+        error: `Manifest field 'mcp.tools[${i}].inputSchema.properties' must be an object.`,
+      };
+    }
+    if (
+      item.inputSchema.required !== undefined &&
+      (!Array.isArray(item.inputSchema.required) ||
+        item.inputSchema.required.some((entry) => typeof entry !== "string"))
+    ) {
+      return {
+        ok: false,
+        error: `Manifest field 'mcp.tools[${i}].inputSchema.required' must be an array of strings.`,
+      };
+    }
+    if (item.readOnly !== undefined && typeof item.readOnly !== "boolean") {
+      return {
+        ok: false,
+        error: `Manifest field 'mcp.tools[${i}].readOnly' must be a boolean.`,
+      };
+    }
+    if (item.destructive !== undefined && typeof item.destructive !== "boolean") {
+      return {
+        ok: false,
+        error: `Manifest field 'mcp.tools[${i}].destructive' must be a boolean.`,
+      };
+    }
+
+    seenNames.add(item.name);
+    tools.push({
+      name: item.name,
+      description: item.description.trim(),
+      inputSchema: item.inputSchema,
+      ...(item.readOnly !== undefined ? { readOnly: item.readOnly } : {}),
+      ...(item.destructive !== undefined ? { destructive: item.destructive } : {}),
+    });
+  }
+
+  return {
+    ok: true,
+    mcp: {
+      callPath: callPathCheck.path,
+      tools,
     },
   };
 }
@@ -626,6 +957,126 @@ export function parsePluginManifestJson(rawJson: string): ManifestParseResult {
   } catch (cause) {
     const detail = cause instanceof Error ? cause.message : String(cause);
     return { ok: false, error: `Invalid JSON in ${PLUGIN_MANIFEST_FILENAME}: ${detail}` };
+  }
+}
+
+export type RepoManifestParseResult =
+  | { readonly ok: true; readonly manifest: CtPluginRepoManifest }
+  | { readonly ok: false; readonly error: string };
+
+export function parsePluginRepoManifest(raw: unknown): RepoManifestParseResult {
+  if (!isRecord(raw)) {
+    return { ok: false, error: "Repository manifest must be a JSON object." };
+  }
+
+  if (typeof raw.apiVersion !== "number" || !Number.isInteger(raw.apiVersion)) {
+    return {
+      ok: false,
+      error: `Invalid or missing apiVersion (expected ${PLUGIN_API_VERSION}).`,
+    };
+  }
+  if (raw.apiVersion !== PLUGIN_API_VERSION) {
+    return {
+      ok: false,
+      error: `Unsupported plugin repository apiVersion ${raw.apiVersion}; this host only supports apiVersion ${PLUGIN_API_VERSION}.`,
+    };
+  }
+
+  if (typeof raw.name !== "string" || raw.name.trim().length === 0) {
+    return { ok: false, error: "Repository manifest field 'name' must be a non-empty string." };
+  }
+
+  let description: string | undefined;
+  if (raw.description !== undefined) {
+    if (typeof raw.description !== "string") {
+      return { ok: false, error: "Repository manifest field 'description' must be a string." };
+    }
+    description = raw.description;
+  }
+
+  let setup: { readonly command?: ReadonlyArray<string> | undefined } | undefined;
+  if (raw.setup !== undefined) {
+    if (!isRecord(raw.setup)) {
+      return { ok: false, error: "Repository manifest field 'setup' must be an object." };
+    }
+    if (raw.setup.command !== undefined) {
+      const setupCommandCheck = validateCommandArray(raw.setup.command, "setup.command");
+      if (!setupCommandCheck.ok) {
+        return { ok: false, error: setupCommandCheck.error };
+      }
+      setup = { command: setupCommandCheck.command };
+    } else {
+      setup = {};
+    }
+  }
+
+  if (!Array.isArray(raw.plugins) || raw.plugins.length === 0) {
+    return {
+      ok: false,
+      error: "Repository manifest field 'plugins' must be a non-empty array.",
+    };
+  }
+
+  const entries: CtPluginRepoEntry[] = [];
+  const seenIds = new Set<string>();
+  const seenPaths = new Set<string>();
+  for (let i = 0; i < raw.plugins.length; i += 1) {
+    const item = raw.plugins[i];
+    if (!isRecord(item)) {
+      return {
+        ok: false,
+        error: `Repository manifest field 'plugins[${i}]' must be an object.`,
+      };
+    }
+    if (typeof item.id !== "string" || !isValidPluginId(item.id)) {
+      return {
+        ok: false,
+        error: `Invalid plugin id "${String(item.id ?? "")}" at plugins[${i}]: must match ${PLUGIN_ID_PATTERN.source}.`,
+      };
+    }
+    if (seenIds.has(item.id)) {
+      return {
+        ok: false,
+        error: `Duplicate plugin id "${item.id}" in repository manifest 'plugins'.`,
+      };
+    }
+    const pathCheck = validatePluginRelativePath(item.path, `plugins[${i}].path`);
+    if (!pathCheck.ok) {
+      return { ok: false, error: pathCheck.error };
+    }
+    if (seenPaths.has(pathCheck.normalized)) {
+      return {
+        ok: false,
+        error: `Duplicate plugin path "${pathCheck.normalized}" in repository manifest 'plugins'.`,
+      };
+    }
+    seenIds.add(item.id);
+    seenPaths.add(pathCheck.normalized);
+    entries.push({
+      id: item.id,
+      path: pathCheck.normalized,
+    });
+  }
+
+  return {
+    ok: true,
+    manifest: {
+      apiVersion: PLUGIN_API_VERSION,
+      name: raw.name.trim(),
+      ...(description !== undefined ? { description } : {}),
+      ...(setup !== undefined ? { setup } : {}),
+      plugins: entries,
+    },
+  };
+}
+
+export function parsePluginRepoManifestJson(rawJson: string): RepoManifestParseResult {
+  try {
+    const parsed: unknown = JSON.parse(rawJson);
+    return parsePluginRepoManifest(parsed);
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    return { ok: false, error: `Invalid JSON in ${PLUGIN_REPO_MANIFEST_FILENAME}: ${detail}` };
   }
 }
 

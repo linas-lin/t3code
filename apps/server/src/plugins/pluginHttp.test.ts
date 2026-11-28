@@ -18,7 +18,7 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerHttp from "../http.ts";
 import * as ProcessRunner from "../processRunner.ts";
-import type { PluginRecordView } from "./pluginContract.ts";
+import type { PluginInspectResult, PluginRecordView } from "./pluginContract.ts";
 import * as PluginHttp from "./pluginHttp.ts";
 import * as PluginService from "./PluginService.ts";
 
@@ -476,6 +476,150 @@ describe("pluginHttp", () => {
       ).pipe(Effect.provide(testUtilLayer)),
   );
 
+  it.effect("loads ordinary plugins from a registry with legacy fields", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const pathApi = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "plugin-registry-test-" });
+        const registryDir = pathApi.join(baseDir, "userdata", "plugins");
+        const rootDir = yield* fs.realPath(
+          pathApi.resolve(import.meta.dirname, "__fixtures__/demo-plugin"),
+        );
+        const record = {
+          id: "demo-plugin",
+          source: { kind: "local", path: rootDir },
+          rootDir,
+          enabled: false,
+          installedAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          reloadNonce: 2,
+        };
+        yield* fs.makeDirectory(registryDir, { recursive: true });
+        yield* fs.writeFileString(
+          pathApi.join(registryDir, "registry.json"),
+          JSON.stringify({
+            version: 1,
+            plugins: [{ ...record, packKind: "standard", legacyMetadata: { obsolete: true } }],
+          }),
+        );
+
+        const { handler } = yield* acquireTestWebHandler({ baseDir });
+        const response = yield* Effect.promise(() =>
+          handler(new Request("http://127.0.0.1:3773/api/plugins")),
+        );
+        expect(response.status).toBe(200);
+        const { plugins } = (yield* Effect.promise(() => response.json())) as {
+          plugins: PluginRecordView[];
+        };
+        expect(plugins).toHaveLength(1);
+        expect(plugins[0]).toMatchObject({ ...record, manifest: { id: record.id } });
+        expect(plugins[0]).not.toHaveProperty("packKind");
+        expect(plugins[0]).not.toHaveProperty("legacyMetadata");
+      }),
+    ).pipe(Effect.provide(testUtilLayer)),
+  );
+
+  it.effect(
+    "isolates legacy skill-pack registry entries without manifest and allows uninstall",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const pathApi = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "plugin-legacy-skill-pack-",
+          });
+          const registryDir = pathApi.join(baseDir, "userdata", "plugins");
+          const demoRootDir = yield* fs.realPath(
+            pathApi.resolve(import.meta.dirname, "__fixtures__/demo-plugin"),
+          );
+          const legacySkillPackDir = pathApi.join(baseDir, "legacy-skill-pack");
+          yield* fs.makeDirectory(legacySkillPackDir, { recursive: true });
+          yield* fs.makeDirectory(registryDir, { recursive: true });
+          yield* fs.writeFileString(
+            pathApi.join(registryDir, "registry.json"),
+            JSON.stringify({
+              version: 1,
+              plugins: [
+                {
+                  id: "demo-plugin",
+                  source: { kind: "local", path: demoRootDir },
+                  rootDir: demoRootDir,
+                  enabled: false,
+                  installedAt: "2026-01-01T00:00:00.000Z",
+                  updatedAt: "2026-01-01T00:00:00.000Z",
+                  reloadNonce: 0,
+                  packKind: "standard",
+                },
+                {
+                  id: "legacy-skills",
+                  source: { kind: "local", path: legacySkillPackDir },
+                  rootDir: legacySkillPackDir,
+                  enabled: true,
+                  installedAt: "2026-01-01T00:00:00.000Z",
+                  updatedAt: "2026-01-01T00:00:00.000Z",
+                  reloadNonce: 0,
+                  packKind: "skill-pack",
+                  syntheticManifest: {
+                    id: "legacy-skills",
+                    name: "Legacy Skills",
+                    version: "0.0.0",
+                    apiVersion: 1,
+                  },
+                  enabledSkills: ["demo-skill"],
+                  approvedSkillDigests: { "demo-skill": "abc123" },
+                  skillBindings: [
+                    {
+                      projectId: "p1",
+                      workspaceRoot: "/tmp/p1",
+                      targets: ["agents"],
+                      projectedPaths: [],
+                    },
+                  ],
+                },
+              ],
+            }),
+          );
+
+          const { handler } = yield* acquireTestWebHandler({ baseDir });
+          const listRes = yield* Effect.promise(() =>
+            handler(new Request("http://127.0.0.1:3773/api/plugins")),
+          );
+          expect(listRes.status).toBe(200);
+          const { plugins } = (yield* Effect.promise(() => listRes.json())) as {
+            plugins: PluginRecordView[];
+          };
+          expect(plugins).toHaveLength(2);
+          const demo = plugins.find((p) => p.id === "demo-plugin");
+          const legacy = plugins.find((p) => p.id === "legacy-skills");
+          expect(demo?.manifest?.id).toBe("demo-plugin");
+          expect(demo?.manifestError).toBeNull();
+          expect(legacy?.manifest).toBeNull();
+          expect(legacy?.manifestError).toBeTruthy();
+
+          const uninstallRes = yield* Effect.promise(() =>
+            handler(
+              new Request("http://127.0.0.1:3773/api/plugins/legacy-skills/uninstall", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({}),
+              }),
+            ),
+          );
+          expect(uninstallRes.status).toBe(200);
+
+          const afterRes = yield* Effect.promise(() =>
+            handler(new Request("http://127.0.0.1:3773/api/plugins")),
+          );
+          const afterData = (yield* Effect.promise(() => afterRes.json())) as {
+            plugins: PluginRecordView[];
+          };
+          expect(afterData.plugins.map((p) => p.id)).toEqual(["demo-plugin"]);
+        }),
+      ).pipe(Effect.provide(testUtilLayer)),
+  );
+
   it.live("persists registry across restarts and auto-starts startup-activated backends", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -556,5 +700,501 @@ describe("pluginHttp", () => {
         );
       }),
     ).pipe(Effect.provide(testUtilLayer)),
+  );
+
+  it.live(
+    "inspects local single vs collection repos, isolates broken entries, and batch-installs selected subpaths",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const pathApi = yield* Path.Path;
+          const tempRoot = yield* fs.makeTempDirectoryScoped({
+            prefix: "plugin-collection-local-",
+          });
+          const singleDir = yield* fs.realPath(
+            pathApi.resolve(import.meta.dirname, "__fixtures__/demo-plugin"),
+          );
+          const emptyDir = pathApi.join(tempRoot, "empty");
+          const collectionDir = pathApi.join(tempRoot, "collection");
+          const alphaDir = pathApi.join(collectionDir, "plugins/alpha");
+          const betaDir = pathApi.join(collectionDir, "plugins/beta");
+          const brokenDir = pathApi.join(collectionDir, "plugins/broken");
+
+          yield* fs.makeDirectory(emptyDir, { recursive: true });
+          yield* fs.makeDirectory(alphaDir, { recursive: true });
+          yield* fs.makeDirectory(betaDir, { recursive: true });
+          yield* fs.makeDirectory(brokenDir, { recursive: true });
+
+          yield* fs.writeFileString(
+            pathApi.join(collectionDir, "ct-plugin-repo.json"),
+            JSON.stringify(
+              {
+                apiVersion: 1,
+                name: "Local Suite",
+                description: "Multi-plugin local repository",
+                plugins: [
+                  { id: "suite-alpha", path: "plugins/alpha" },
+                  { id: "suite-beta", path: "plugins/beta" },
+                  { id: "suite-broken", path: "plugins/broken" },
+                ],
+              },
+              null,
+              2,
+            ),
+          );
+          yield* fs.writeFileString(
+            pathApi.join(alphaDir, "ct-plugin.json"),
+            JSON.stringify({
+              id: "suite-alpha",
+              name: "Suite Alpha",
+              version: "1.0.0",
+              apiVersion: 1,
+              ui: { entry: "ui.mjs" },
+            }),
+          );
+          yield* fs.writeFileString(
+            pathApi.join(alphaDir, "ui.mjs"),
+            "export default { activate() {} };\n",
+          );
+          yield* fs.writeFileString(
+            pathApi.join(betaDir, "ct-plugin.json"),
+            JSON.stringify({
+              id: "suite-beta",
+              name: "Suite Beta",
+              version: "2.0.0",
+              apiVersion: 1,
+              ui: { entry: "ui.mjs" },
+            }),
+          );
+          yield* fs.writeFileString(
+            pathApi.join(betaDir, "ui.mjs"),
+            "export default { activate() {} };\n",
+          );
+          yield* fs.writeFileString(pathApi.join(brokenDir, "ct-plugin.json"), "{broken-json");
+
+          const { handler } = yield* acquireTestWebHandler();
+
+          yield* Effect.promise(async () => {
+            // Empty directory returns 400
+            const emptyInspect = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/inspect", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ source: "local", path: emptyDir }),
+              }),
+            );
+            expect(emptyInspect.status).toBe(400);
+
+            // Single plugin directory returns kind: "single"
+            const singleInspectRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/inspect", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ source: "local", path: singleDir }),
+              }),
+            );
+            expect(singleInspectRes.status).toBe(200);
+            const singleInspect = (await singleInspectRes.json()) as PluginInspectResult;
+            expect(singleInspect.kind).toBe("single");
+            if (singleInspect.kind === "single") {
+              expect(singleInspect.plugin.id).toBe("demo-plugin");
+              expect(singleInspect.plugin.path).toBe(".");
+              expect(singleInspect.plugin.installed).toBe(false);
+            }
+
+            // Collection directory returns kind: "collection" with broken entry isolated
+            const collectionInspectRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/inspect", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ source: "local", path: collectionDir }),
+              }),
+            );
+            expect(collectionInspectRes.status).toBe(200);
+            const collectionInspect = (await collectionInspectRes.json()) as PluginInspectResult;
+            expect(collectionInspect.kind).toBe("collection");
+            if (collectionInspect.kind === "collection") {
+              expect(collectionInspect.name).toBe("Local Suite");
+              expect(collectionInspect.hasSetupCommand).toBe(false);
+              expect(collectionInspect.plugins).toHaveLength(3);
+              expect(collectionInspect.plugins[0]?.manifest?.id).toBe("suite-alpha");
+              expect(collectionInspect.plugins[1]?.manifest?.id).toBe("suite-beta");
+              expect(collectionInspect.plugins[2]?.manifest).toBeNull();
+              expect(collectionInspect.plugins[2]?.manifestError).toContain("Invalid JSON");
+            }
+
+            // Installing collection without subpath/subpaths returns 400
+            const missingSubpathRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/install", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ source: "local", path: collectionDir }),
+              }),
+            );
+            expect(missingSubpathRes.status).toBe(400);
+
+            // Batch install selected subpaths
+            const batchInstallRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/install", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  source: "local",
+                  path: collectionDir,
+                  subpaths: ["plugins/alpha", "plugins/beta"],
+                }),
+              }),
+            );
+            expect(batchInstallRes.status).toBe(200);
+            const batchPayload = (await batchInstallRes.json()) as {
+              plugin: PluginRecordView;
+              plugins: PluginRecordView[];
+            };
+            expect(batchPayload.plugins).toHaveLength(2);
+            expect(batchPayload.plugin.id).toBe("suite-alpha");
+            expect(batchPayload.plugins[0]?.source).toMatchObject({
+              kind: "local",
+              subpath: "plugins/alpha",
+            });
+            expect(batchPayload.plugins[1]?.source).toMatchObject({
+              kind: "local",
+              subpath: "plugins/beta",
+            });
+
+            // Re-inspecting marks installed items
+            const reInspectRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/inspect", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ source: "local", path: collectionDir }),
+              }),
+            );
+            const reInspect = (await reInspectRes.json()) as PluginInspectResult;
+            expect(reInspect.kind).toBe("collection");
+            if (reInspect.kind === "collection") {
+              expect(reInspect.plugins[0]?.installed).toBe(true);
+              expect(reInspect.plugins[1]?.installed).toBe(true);
+              expect(reInspect.plugins[2]?.installed).toBe(false);
+            }
+
+            // Uninstall local collection plugins never deletes local source directory
+            const uninstallAlpha = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/suite-alpha/uninstall", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({}),
+              }),
+            );
+            expect(uninstallAlpha.status).toBe(200);
+          });
+
+          expect(yield* fs.exists(alphaDir)).toBe(true);
+        }),
+      ).pipe(Effect.provide(testUtilLayer)),
+  );
+
+  it.live(
+    "supports Git plugin collections: shared clone, setup + build, commit-synced update, and ref-counted uninstall",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const pathApi = yield* Path.Path;
+          const runner = yield* ProcessRunner.ProcessRunner;
+
+          const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "plugin-git-collection-" });
+          const bareRepo = pathApi.join(tempRoot, "remote-collection.git");
+          const workRepo = pathApi.join(tempRoot, "work-collection");
+          const serverBaseDir = pathApi.join(tempRoot, "server-home");
+
+          yield* fs.makeDirectory(bareRepo, { recursive: true });
+          yield* fs.makeDirectory(workRepo, { recursive: true });
+          yield* fs.makeDirectory(serverBaseDir, { recursive: true });
+
+          const gitEnv = {
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          };
+          const git = (args: ReadonlyArray<string>, cwd?: string) =>
+            runner.run({
+              command: "git",
+              args,
+              ...(cwd ? { cwd } : {}),
+              env: gitEnv,
+            });
+
+          yield* git(["init", "--bare", bareRepo]);
+          yield* git(["init", workRepo]);
+          yield* git(["remote", "add", "origin", bareRepo], workRepo);
+
+          const alphaDir = pathApi.join(workRepo, "plugins/alpha");
+          const betaDir = pathApi.join(workRepo, "plugins/beta");
+          yield* fs.makeDirectory(alphaDir, { recursive: true });
+          yield* fs.makeDirectory(betaDir, { recursive: true });
+
+          // Ignore setup/build artifacts so the shared worktree remains clean for git pull updates.
+          yield* fs.writeFileString(
+            pathApi.join(workRepo, ".gitignore"),
+            "setup-count.txt\ndist/\n",
+          );
+          yield* fs.writeFileString(
+            pathApi.join(workRepo, "ct-plugin-repo.json"),
+            JSON.stringify(
+              {
+                apiVersion: 1,
+                name: "CT Code Plugins",
+                description: "Shared multi-plugin Git repo",
+                setup: {
+                  command: [
+                    "node",
+                    "-e",
+                    'const fs=require("node:fs"); const n=fs.existsSync("setup-count.txt")?Number(fs.readFileSync("setup-count.txt","utf8")):0; fs.writeFileSync("setup-count.txt", String(n+1));',
+                  ],
+                },
+                plugins: [
+                  { id: "col-alpha", path: "plugins/alpha" },
+                  { id: "col-beta", path: "plugins/beta" },
+                ],
+              },
+              null,
+              2,
+            ),
+          );
+
+          const makePluginManifest = (id: string, name: string, version: string) =>
+            JSON.stringify(
+              {
+                id,
+                name,
+                version,
+                apiVersion: 1,
+                ui: { entry: "dist/ui.mjs" },
+                build: {
+                  command: [
+                    "node",
+                    "-e",
+                    `require("node:fs").mkdirSync("dist",{recursive:true}); require("node:fs").writeFileSync("dist/ui.mjs","export const version = '${version}'; export default { activate() {} };\\n");`,
+                  ],
+                },
+              },
+              null,
+              2,
+            );
+
+          yield* fs.writeFileString(
+            pathApi.join(alphaDir, "ct-plugin.json"),
+            makePluginManifest("col-alpha", "Collection Alpha", "1.0.0"),
+          );
+          yield* fs.writeFileString(
+            pathApi.join(betaDir, "ct-plugin.json"),
+            makePluginManifest("col-beta", "Collection Beta", "1.0.0"),
+          );
+
+          yield* git(["add", "."], workRepo);
+          yield* git(["commit", "-m", "initial collection"], workRepo);
+          yield* git(["push", "-u", "origin", "HEAD"], workRepo);
+
+          const { handler } = yield* acquireTestWebHandler({ baseDir: serverBaseDir });
+          const repoUrl = `file://${bareRepo}`;
+
+          // 1. Inspect Git collection
+          const inspected = yield* Effect.promise(async () => {
+            const res = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/inspect", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ source: "git", url: repoUrl }),
+              }),
+            );
+            expect(res.status).toBe(200);
+            return (await res.json()) as PluginInspectResult;
+          });
+          expect(inspected.kind).toBe("collection");
+          if (inspected.kind === "collection") {
+            expect(inspected.hasSetupCommand).toBe(true);
+            expect(inspected.plugins.map((item) => item.id)).toEqual(["col-alpha", "col-beta"]);
+          }
+
+          // 2. Batch install both plugins from the shared clone (setup runs once + both build)
+          const installed = yield* Effect.promise(async () => {
+            const res = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/install", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  source: "git",
+                  url: repoUrl,
+                  subpaths: ["plugins/alpha", "plugins/beta"],
+                  runBuild: true,
+                }),
+              }),
+            );
+            expect(res.status).toBe(200);
+            return (await res.json()) as {
+              plugin: PluginRecordView;
+              plugins: PluginRecordView[];
+            };
+          });
+          expect(installed.plugins).toHaveLength(2);
+          const alpha = installed.plugins[0]!;
+          const beta = installed.plugins[1]!;
+          expect(alpha.id).toBe("col-alpha");
+          expect(beta.id).toBe("col-beta");
+          expect(alpha.uiReady).toBe(true);
+          expect(beta.uiReady).toBe(true);
+          expect(alpha.source.kind).toBe("git");
+          expect(beta.source.kind).toBe("git");
+          if (alpha.source.kind === "git" && beta.source.kind === "git") {
+            expect(alpha.source.repoKey).toBeTruthy();
+            expect(alpha.source.repoKey).toBe(beta.source.repoKey);
+            expect(alpha.source.subpath).toBe("plugins/alpha");
+            expect(beta.source.subpath).toBe("plugins/beta");
+          }
+
+          const sharedRepoDir = pathApi.dirname(pathApi.dirname(alpha.rootDir));
+          expect(pathApi.dirname(pathApi.dirname(beta.rootDir))).toBe(sharedRepoDir);
+          const setupCountAfterInstall = yield* fs.readFileString(
+            pathApi.join(sharedRepoDir, "setup-count.txt"),
+          );
+          expect(setupCountAfterInstall).toBe("1");
+
+          // 3. Push v1.1.0 commit to origin and update col-alpha; col-beta's commit must sync
+          yield* fs.writeFileString(
+            pathApi.join(alphaDir, "ct-plugin.json"),
+            makePluginManifest("col-alpha", "Collection Alpha", "1.1.0"),
+          );
+          yield* fs.writeFileString(
+            pathApi.join(betaDir, "ct-plugin.json"),
+            makePluginManifest("col-beta", "Collection Beta", "1.1.0"),
+          );
+          yield* git(["add", "."], workRepo);
+          yield* git(["commit", "-m", "v1.1.0"], workRepo);
+          yield* git(["push"], workRepo);
+
+          yield* Effect.promise(async () => {
+            const res = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/inspect", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ source: "git", url: repoUrl }),
+              }),
+            );
+            expect(res.status).toBe(200);
+            expect(await res.json()).toMatchObject({
+              kind: "collection",
+              plugins: [
+                { id: "col-alpha", installed: true, manifest: { version: "1.1.0" } },
+                { id: "col-beta", installed: true, manifest: { version: "1.1.0" } },
+              ],
+            });
+          });
+          const installedManifest = yield* fs.readFileString(
+            pathApi.join(alpha.rootDir, "ct-plugin.json"),
+          );
+          expect(JSON.parse(installedManifest)).toMatchObject({ version: "1.0.0" });
+
+          const updatePayload = yield* Effect.promise(async () => {
+            const res = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/col-alpha/update", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({}),
+              }),
+            );
+            expect(res.status).toBe(200);
+            return (await res.json()) as {
+              plugin: PluginRecordView;
+              updated: boolean;
+              commit?: string;
+            };
+          });
+          expect(updatePayload.updated).toBe(true);
+          expect(updatePayload.commit).toMatch(/^[a-f0-9]{40}$/);
+          expect(updatePayload.plugin.manifest?.version).toBe("1.1.0");
+
+          const setupCountAfterUpdate = yield* fs.readFileString(
+            pathApi.join(sharedRepoDir, "setup-count.txt"),
+          );
+          expect(setupCountAfterUpdate).toBe("2");
+
+          // Verify sibling col-beta received the synced commit SHA and refreshed manifest version
+          const listAfterUpdate = yield* Effect.promise(async () => {
+            const res = await handler(new Request("http://127.0.0.1:3773/api/plugins"));
+            expect(res.status).toBe(200);
+            return (await res.json()) as { plugins: PluginRecordView[] };
+          });
+          const betaAfterUpdate = listAfterUpdate.plugins.find((item) => item.id === "col-beta");
+          expect(betaAfterUpdate?.manifest?.version).toBe("1.1.0");
+          expect(
+            betaAfterUpdate?.source.kind === "git" ? betaAfterUpdate.source.commit : undefined,
+          ).toBe(updatePayload.commit);
+
+          // Git leaves ignored build output behind when deleting the tracked plugin files.
+          const betaDistDir = pathApi.join(beta.rootDir, "dist");
+          const betaUiPath = pathApi.join(betaDistDir, "ui.mjs");
+          const betaUi = yield* fs.readFileString(betaUiPath);
+          yield* fs.remove(betaDistDir, { recursive: true });
+          yield* git(["rm", "-r", "plugins/beta"], workRepo);
+          yield* git(["commit", "-m", "remove sibling plugin"], workRepo);
+          yield* git(["push"], workRepo);
+          yield* Effect.promise(async () => {
+            const res = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/col-alpha/update", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({}),
+              }),
+            );
+            expect(res.status).toBe(404);
+            expect(await res.json()).toMatchObject({
+              code: "not_found",
+              error: expect.stringContaining("plugin(col-beta).subpath"),
+            });
+          });
+          expect(yield* fs.exists(pathApi.join(beta.rootDir, "ct-plugin.json"))).toBe(true);
+          expect(yield* fs.readFileString(pathApi.join(sharedRepoDir, "setup-count.txt"))).toBe(
+            "2",
+          );
+          yield* fs.makeDirectory(betaDistDir);
+          yield* fs.writeFileString(betaUiPath, betaUi);
+
+          // 4. Ref-counted uninstall: uninstalling col-alpha MUST keep sharedRepoDir for col-beta
+          yield* Effect.promise(async () => {
+            const res = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/col-alpha/uninstall", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({}),
+              }),
+            );
+            expect(res.status).toBe(200);
+          });
+          expect(yield* fs.exists(sharedRepoDir)).toBe(true);
+
+          // col-beta asset is still served cleanly from the shared repo
+          yield* Effect.promise(async () => {
+            const assetRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/col-beta/assets/dist/ui.mjs"),
+            );
+            expect(assetRes.status).toBe(200);
+          });
+
+          // 5. Uninstalling the last plugin (col-beta) deletes sharedRepoDir
+          yield* Effect.promise(async () => {
+            const res = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/col-beta/uninstall", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({}),
+              }),
+            );
+            expect(res.status).toBe(200);
+          });
+          expect(yield* fs.exists(sharedRepoDir)).toBe(false);
+        }),
+      ).pipe(Effect.provide(testUtilLayer)),
   );
 });

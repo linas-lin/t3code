@@ -378,6 +378,11 @@ describe("personalReflector pure functions", () => {
     assert.isFalse(
       isReflectableThreadMessages({}, [makeMessage({ id: "slack-relay:1700000001.1234" })]),
     );
+    assert.isFalse(
+      isReflectableThreadMessages({}, [
+        makeMessage({ id: "plugin:ct-slack-relay:msg:1700000001" }),
+      ]),
+    );
   });
 
   it("extractNewMessagesForReflection handles incremental cursors, streaming watermark, rollback reset, lookbackDays sinceIso, slash commands, and short greetings", () => {

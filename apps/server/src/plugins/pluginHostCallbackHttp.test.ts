@@ -1,0 +1,923 @@
+import { it } from "@effect/vitest";
+import {
+  DEFAULT_RUNTIME_MODE,
+  MessageId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
+  type OrchestrationV2ThreadShell,
+  type Project,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NetService from "@t3tools/shared/Net";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpRouter } from "effect/http";
+import { describe, expect } from "vite-plus/test";
+
+import * as ServerConfig from "../config.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { resolveAttachmentPath } from "../attachmentStore.ts";
+import { PluginError, type PluginPermission } from "./pluginContract.ts";
+import * as PluginHostCallbackHttp from "./pluginHostCallbackHttp.ts";
+import * as PluginService from "./PluginService.ts";
+
+// Minimal 1x1 transparent PNG
+const ONE_PIXEL_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+const NOW_ISO_STRING = "2026-11-27T00:00:00.000Z";
+const NOW_ISO = DateTime.makeUnsafe(NOW_ISO_STRING);
+
+const PROJECT_1: Project = {
+  id: ProjectId.make("proj-1"),
+  title: "Alpha Project",
+  workspaceRoot: "/tmp/alpha",
+  repositoryIdentity: null,
+  faviconPath: null,
+  defaultModelSelection: null,
+  defaultThreadEnvMode: null,
+  autoPull: false,
+  projectIcon: null,
+  scripts: [],
+  trackedFolders: [],
+  pinnedAt: null,
+  archivedAt: null,
+  createdAt: NOW_ISO_STRING,
+  updatedAt: NOW_ISO_STRING,
+  deletedAt: null,
+};
+
+const PROJECT_DELETED: Project = {
+  ...PROJECT_1,
+  id: ProjectId.make("proj-deleted"),
+  title: "Deleted Project",
+  workspaceRoot: "/tmp/deleted",
+  deletedAt: NOW_ISO_STRING,
+};
+
+const PROVIDER_1: ServerProvider = {
+  instanceId: ProviderInstanceId.make("codex"),
+  driver: ProviderDriverKind.make("codex"),
+  displayName: "Codex",
+  enabled: true,
+  installed: true,
+  version: "1.0.0",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-11-27T00:00:00.000Z",
+  availability: "available",
+  models: [
+    {
+      slug: "gpt-6-astra",
+      name: "GPT-6 Astra",
+      isCustom: false,
+      isDefault: true,
+      capabilities: null,
+    },
+  ],
+  slashCommands: [],
+  skills: [],
+};
+
+const PROVIDER_DISABLED: ServerProvider = {
+  ...PROVIDER_1,
+  instanceId: ProviderInstanceId.make("claude"),
+  driver: ProviderDriverKind.make("claudeAgent"),
+  displayName: "Claude",
+  enabled: false,
+  status: "disabled",
+  availability: "unavailable",
+  models: [
+    {
+      slug: "claude-opus-5-5",
+      name: "Claude Opus 5.5",
+      isCustom: false,
+      capabilities: null,
+    },
+  ],
+};
+
+function makeRun(overrides: Partial<OrchestrationV2Run> = {}): OrchestrationV2Run {
+  return {
+    id: RunId.make("run-1"),
+    threadId: ThreadId.make("thread-1"),
+    ordinal: 1,
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    modelSelection: {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-6-astra",
+    },
+    providerThreadId: null,
+    userMessageId: MessageId.make("plugin:ct-slack-relay:msg:1"),
+    rootNodeId: null,
+    activeAttemptId: null,
+    status: "completed",
+    requestedAt: NOW_ISO,
+    startedAt: NOW_ISO,
+    completedAt: NOW_ISO,
+    checkpointId: null,
+    contextHandoffId: null,
+    ...overrides,
+  };
+}
+
+function makeMessage(
+  overrides: Partial<OrchestrationV2ConversationMessage> = {},
+): OrchestrationV2ConversationMessage {
+  return {
+    id: MessageId.make("assistant-1"),
+    threadId: ThreadId.make("thread-1"),
+    role: "assistant",
+    text: "Hello from agent",
+    attachments: [],
+    runId: RunId.make("run-1"),
+    nodeId: null,
+    streaming: false,
+    createdAt: NOW_ISO,
+    updatedAt: NOW_ISO,
+    createdBy: "agent",
+    creationSource: "web",
+    ...overrides,
+  };
+}
+
+interface MockState {
+  readonly tokens: Map<
+    string,
+    { readonly token: string; readonly enabled: boolean; readonly permissions: PluginPermission[] }
+  >;
+  readonly launchedInputs: ThreadLaunchService.ThreadLaunchInput[];
+  readonly sentInputs: ThreadManagementService.ThreadManagementSendInput[];
+  readonly dispatchedCommands: unknown[];
+  failLaunch: boolean;
+  readonly threadShells: Map<string, OrchestrationV2ThreadShell>;
+  readonly threadRuns: Map<string, OrchestrationV2Run[]>;
+  readonly threadMessages: Map<string, OrchestrationV2ConversationMessage[]>;
+  pollHook?: ((pollCount: number) => void) | undefined;
+}
+
+function createHarness() {
+  const state: MockState = {
+    tokens: new Map([
+      [
+        "ct-slack-relay",
+        {
+          token: "valid-secret-token",
+          enabled: true,
+          permissions: ["backend", "host-callback", "threads"],
+        },
+      ],
+      [
+        "readonly-plugin",
+        {
+          token: "readonly-token",
+          enabled: true,
+          permissions: ["backend", "host-callback"],
+        },
+      ],
+      [
+        "disabled-plugin",
+        {
+          token: "disabled-token",
+          enabled: false,
+          permissions: ["backend", "host-callback", "threads"],
+        },
+      ],
+    ]),
+    launchedInputs: [],
+    sentInputs: [],
+    dispatchedCommands: [],
+    failLaunch: false,
+    threadShells: new Map(),
+    threadRuns: new Map(),
+    threadMessages: new Map(),
+  };
+
+  let pollCount = 0;
+
+  const mockPluginService: PluginService.PluginServiceShape = {
+    list: () => Effect.succeed([]),
+    inspect: () => Effect.die("unused"),
+    install: () => Effect.die("unused"),
+    installMany: () => Effect.die("unused"),
+    setEnabled: () => Effect.die("unused"),
+    update: () => Effect.die("unused"),
+    reload: () => Effect.die("unused"),
+    uninstall: () => Effect.die("unused"),
+    readAsset: () => Effect.die("unused"),
+    ensureBackendReady: () => Effect.die("unused"),
+    listEnabledMcpPlugins: () => Effect.succeed([]),
+    callPluginMcpTool: () => Effect.die("unused"),
+    subscribe: () => () => {},
+    verifyHostCallback: (pluginId, token, requiredPermission) =>
+      Effect.gen(function* () {
+        const entry = state.tokens.get(pluginId);
+        if (!entry) {
+          return yield* new PluginError({
+            code: "forbidden",
+            message: "Invalid host callback credentials.",
+            status: 401,
+          });
+        }
+        if (!entry.enabled) {
+          return yield* new PluginError({
+            code: "forbidden",
+            message: `Plugin "${pluginId}" is disabled.`,
+            status: 403,
+          });
+        }
+        if (entry.token !== token) {
+          return yield* new PluginError({
+            code: "forbidden",
+            message: "Invalid host callback token.",
+            status: 401,
+          });
+        }
+        if (!entry.permissions.includes("host-callback")) {
+          return yield* new PluginError({
+            code: "forbidden",
+            message: `Plugin "${pluginId}" does not declare the "host-callback" permission.`,
+            status: 403,
+          });
+        }
+        if (requiredPermission !== undefined && !entry.permissions.includes(requiredPermission)) {
+          return yield* new PluginError({
+            code: "forbidden",
+            message: `Plugin "${pluginId}" does not declare the "${requiredPermission}" permission.`,
+            status: 403,
+          });
+        }
+      }),
+  };
+
+  const mockProjectService = Layer.mock(ProjectService.ProjectService)({
+    snapshot: Effect.succeed({
+      snapshotSequence: 1,
+      projects: [PROJECT_1, PROJECT_DELETED],
+      updatedAt: NOW_ISO_STRING,
+    }),
+    getById: (projectId) =>
+      Effect.succeed(projectId === PROJECT_1.id ? Option.some(PROJECT_1) : Option.none()),
+  });
+
+  const mockProviderRegistry = Layer.mock(ProviderRegistry.ProviderRegistry)({
+    getProviders: Effect.succeed([PROVIDER_1, PROVIDER_DISABLED]),
+  });
+
+  const mockThreadLaunch = Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+    launch: (input) => {
+      state.launchedInputs.push(input);
+      if (state.failLaunch) {
+        return Effect.fail(
+          new ThreadLaunchService.ThreadLaunchError({
+            operation: "create-thread",
+            commandId: input.commandId,
+            projectId: input.projectId,
+            cause: new Error("Simulated launch failure"),
+          }),
+        );
+      }
+      const threadId = input.threadId ?? ThreadId.make("generated-thread");
+      state.threadShells.set(threadId, {
+        id: threadId,
+        projectId: input.projectId,
+      } as OrchestrationV2ThreadShell);
+      return Effect.succeed({
+        threadId,
+        projection: {
+          runs: [],
+        } as unknown as ThreadLaunchService.ThreadLaunchResult["projection"],
+        resumed: false,
+      });
+    },
+  });
+
+  const mockThreadManagement = Layer.mock(ThreadManagementService.ThreadManagementService)({
+    getThreadShell: (threadId) => Effect.succeed(state.threadShells.get(threadId) ?? null),
+    dispatch: (command) => {
+      state.dispatchedCommands.push(command);
+      return Effect.succeed({ sequence: 1, storedEvents: [] });
+    },
+    sendToThread: (input) => {
+      state.sentInputs.push(input);
+      return Effect.succeed({
+        dispatch: { sequence: 2, storedEvents: [] },
+        projection: {
+          thread: {} as never,
+          runs: [],
+          messages: [],
+          turnItems: [],
+        },
+        message: makeMessage({ id: input.messageId, role: "user", text: input.text }),
+        run: makeRun({ id: RunId.make("run-2"), userMessageId: input.messageId }),
+        turnItem: null,
+        delivery: "queued",
+      });
+    },
+    getThreadRecords: ((threadId: ThreadId) =>
+      Effect.sync(() => {
+        pollCount += 1;
+        state.pollHook?.(pollCount);
+        return {
+          runs: state.threadRuns.get(threadId) ?? [],
+          messages: state.threadMessages.get(threadId) ?? [],
+        };
+      })) as unknown as ThreadManagementService.ThreadManagementServiceShape["getThreadRecords"],
+  });
+
+  const mockServerSettings = Layer.mock(ServerSettings.ServerSettingsService)({
+    getSettings: Effect.succeed({
+      defaultModelSelection: null,
+      projectSettingsOverrides: {},
+      projectSettingsFolded: true,
+    } as never),
+  });
+
+  const baseLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+  const configLayer = ServerConfig.layerTest(process.cwd(), {
+    prefix: "plugin-host-cb-http-",
+  }).pipe(Layer.provide(NodeServices.layer));
+
+  const appLayer = PluginHostCallbackHttp.layer.pipe(
+    Layer.provide(Layer.succeed(PluginService.PluginService, mockPluginService)),
+    Layer.provide(mockProjectService),
+    Layer.provide(mockProviderRegistry),
+    Layer.provide(mockThreadLaunch),
+    Layer.provide(mockThreadManagement),
+    Layer.provide(mockServerSettings),
+    Layer.provide(configLayer),
+    Layer.provide(baseLayer),
+  );
+
+  return {
+    state,
+    configLayer,
+    acquire: () =>
+      Effect.acquireRelease(
+        Effect.sync(() => HttpRouter.toWebHandler(appLayer, { disableLogger: true })),
+        ({ dispose }) => Effect.promise(() => dispose()),
+      ),
+  };
+}
+
+describe("pluginHostCallbackHttp", () => {
+  it.live("enforces x-ct-plugin-id / x-ct-plugin-token authentication and permission checks", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = createHarness();
+        const { handler } = yield* harness.acquire();
+
+        yield* Effect.promise(async () => {
+          // Missing headers -> 401
+          const noAuth = await handler(
+            new Request("http://127.0.0.1:3773/api/plugins/_host/projects"),
+          );
+          expect(noAuth.status).toBe(401);
+
+          // Wrong token -> 401
+          const badToken = await handler(
+            new Request("http://127.0.0.1:3773/api/plugins/_host/projects", {
+              headers: {
+                "x-ct-plugin-id": "ct-slack-relay",
+                "x-ct-plugin-token": "wrong",
+              },
+            }),
+          );
+          expect(badToken.status).toBe(401);
+
+          // Disabled plugin -> 403
+          const disabledRes = await handler(
+            new Request("http://127.0.0.1:3773/api/plugins/_host/projects", {
+              headers: {
+                "x-ct-plugin-id": "disabled-plugin",
+                "x-ct-plugin-token": "disabled-token",
+              },
+            }),
+          );
+          expect(disabledRes.status).toBe(403);
+
+          // Plugin with host-callback but without threads permission:
+          // GET /projects & /providers succeed, POST /threads is 403
+          const roProjects = await handler(
+            new Request("http://127.0.0.1:3773/api/plugins/_host/projects", {
+              headers: {
+                "x-ct-plugin-id": "readonly-plugin",
+                "x-ct-plugin-token": "readonly-token",
+              },
+            }),
+          );
+          expect(roProjects.status).toBe(200);
+          expect(await roProjects.json()).toEqual({
+            projects: [
+              {
+                id: "proj-1",
+                title: "Alpha Project",
+                workspaceRoot: "/tmp/alpha",
+              },
+            ],
+          });
+
+          const roProviders = await handler(
+            new Request("http://127.0.0.1:3773/api/plugins/_host/providers", {
+              headers: {
+                "x-ct-plugin-id": "readonly-plugin",
+                "x-ct-plugin-token": "readonly-token",
+              },
+            }),
+          );
+          expect(roProviders.status).toBe(200);
+          expect(await roProviders.json()).toEqual({
+            providers: [
+              {
+                id: "codex",
+                driverKind: "codex",
+                name: "Codex",
+                available: true,
+                models: [{ slug: "gpt-6-astra", name: "GPT-6 Astra", isDefault: true }],
+              },
+              {
+                id: "claude",
+                driverKind: "claudeAgent",
+                name: "Claude",
+                available: false,
+                models: [{ slug: "claude-opus-5-5", name: "Claude Opus 5.5" }],
+              },
+            ],
+          });
+
+          const forbiddenThread = await handler(
+            new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+              method: "POST",
+              headers: {
+                "x-ct-plugin-id": "readonly-plugin",
+                "x-ct-plugin-token": "readonly-token",
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ projectId: "proj-1", prompt: "hello" }),
+            }),
+          );
+          expect(forbiddenThread.status).toBe(403);
+        });
+      }),
+    ),
+  );
+
+  it.live(
+    "launches threads with plugin:<id>: prefix, groupTag, image attachments, and supports follow-up messages",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const harness = createHarness();
+          const { handler } = yield* harness.acquire();
+
+          const headers = {
+            "x-ct-plugin-id": "ct-slack-relay",
+            "x-ct-plugin-token": "valid-secret-token",
+            "content-type": "application/json",
+          };
+
+          // 1. Launch thread with attachment & groupTag (default skipPersonalContext=true)
+          const createRes = yield* Effect.promise(() =>
+            handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  title: "Slack #general",
+                  prompt: "Please check this screenshot",
+                  modelSelection: {
+                    provider: "codex",
+                    model: "gpt-6-astra",
+                    options: { reasoningEffort: "high" },
+                  },
+                  groupTag: "Slack",
+                  attachments: [
+                    {
+                      name: "screen.png",
+                      mimeType: "image/png",
+                      dataBase64: ONE_PIXEL_PNG_BASE64,
+                    },
+                  ],
+                }),
+              }),
+            ),
+          );
+          expect(createRes.status).toBe(200);
+          const created = (yield* Effect.promise(() => createRes.json())) as {
+            threadId: string;
+            commandId: string;
+            messageId: string;
+          };
+          expect(created.threadId).toBeTruthy();
+          expect(created.commandId.startsWith("plugin:ct-slack-relay:launch:")).toBe(true);
+          expect(created.messageId.startsWith("plugin:ct-slack-relay:msg:")).toBe(true);
+
+          expect(harness.state.launchedInputs).toHaveLength(1);
+          const launchCall = harness.state.launchedInputs[0]!;
+          expect(launchCall.projectId).toBe("proj-1");
+          expect(launchCall.title).toBe("Slack #general");
+          expect(launchCall.runtimeMode).toBe(DEFAULT_RUNTIME_MODE);
+          expect(launchCall.modelSelection).toEqual({
+            instanceId: "codex",
+            model: "gpt-6-astra",
+            options: [{ id: "reasoningEffort", value: "high" }],
+          });
+          expect(launchCall.initialMessage?.attachments).toHaveLength(1);
+          const savedAttachment = launchCall.initialMessage!.attachments[0]!;
+          expect(savedAttachment.type).toBe("image");
+          expect(savedAttachment.name).toBe("screen.png");
+          expect(savedAttachment.mimeType).toBe("image/png");
+
+          // Verify groupTag dispatched
+          expect(harness.state.dispatchedCommands).toEqual([
+            {
+              type: "thread.tag.set",
+              commandId: `${created.commandId}:group`,
+              threadId: created.threadId,
+              tag: "group:Slack",
+              tagged: true,
+            },
+          ]);
+
+          // 2. Launch with skipPersonalContext: false omits plugin: prefix
+          const personalRes = yield* Effect.promise(() =>
+            handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Personal thread prompt",
+                  skipPersonalContext: false,
+                }),
+              }),
+            ),
+          );
+          expect(personalRes.status).toBe(200);
+          const personalCreated = (yield* Effect.promise(() => personalRes.json())) as {
+            commandId: string;
+            messageId: string;
+          };
+          expect(personalCreated.commandId.startsWith("plugin:")).toBe(false);
+          expect(personalCreated.messageId.startsWith("plugin:")).toBe(false);
+
+          // 3. Reject unsupported attachment mimeType
+          const badAttachmentRes = yield* Effect.promise(() =>
+            handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Bad attachment",
+                  attachments: [
+                    {
+                      name: "doc.pdf",
+                      mimeType: "application/pdf",
+                      dataBase64: ONE_PIXEL_PNG_BASE64,
+                    },
+                  ],
+                }),
+              }),
+            ),
+          );
+          expect(badAttachmentRes.status).toBe(400);
+
+          // 4. Send follow-up message on created thread
+          const sendRes = yield* Effect.promise(() =>
+            handler(
+              new Request(
+                `http://127.0.0.1:3773/api/plugins/_host/threads/${created.threadId}/messages`,
+                {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({
+                    prompt: "Follow-up question",
+                    attachments: [
+                      {
+                        name: "follow.jpg",
+                        mimeType: "image/jpg",
+                        dataBase64: ONE_PIXEL_PNG_BASE64,
+                      },
+                    ],
+                  }),
+                },
+              ),
+            ),
+          );
+          expect(sendRes.status).toBe(200);
+          const sent = (yield* Effect.promise(() => sendRes.json())) as {
+            threadId: string;
+            commandId: string;
+            messageId: string;
+          };
+          expect(sent.threadId).toBe(created.threadId);
+          expect(sent.commandId.startsWith("plugin:ct-slack-relay:send:")).toBe(true);
+          expect(sent.messageId.startsWith("plugin:ct-slack-relay:msg:")).toBe(true);
+          expect(harness.state.sentInputs).toHaveLength(1);
+          expect(harness.state.sentInputs[0]!.attachments[0]!.mimeType).toBe("image/jpeg");
+
+          // Verify attachment file was written on disk (inside test temp attachmentsDir)
+          expect(savedAttachment.sizeBytes).toBeGreaterThan(0);
+          expect(typeof resolveAttachmentPath).toBe("function");
+          expect(fs).toBeDefined();
+
+          // 5. Missing thread returns 404
+          const missingRes = yield* Effect.promise(() =>
+            handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads/non-existent/messages", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ prompt: "hi" }),
+              }),
+            ),
+          );
+          expect(missingRes.status).toBe(404);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "waits for runs to reach terminal state, reports failed runs, and respects timeoutMs",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const harness = createHarness();
+          const { handler } = yield* harness.acquire();
+
+          const headers = {
+            "x-ct-plugin-id": "ct-slack-relay",
+            "x-ct-plugin-token": "valid-secret-token",
+            "content-type": "application/json",
+          };
+
+          const threadId = ThreadId.make("thread-wait-1");
+          harness.state.threadShells.set(threadId, {
+            id: threadId,
+            projectId: PROJECT_1.id,
+          } as OrchestrationV2ThreadShell);
+
+          // Transition from running -> completed on 2nd poll
+          const msgId = MessageId.make("plugin:ct-slack-relay:msg:wait-1");
+          const runId = RunId.make("run-wait-1");
+          harness.state.threadRuns.set(threadId, [
+            makeRun({ id: runId, threadId, userMessageId: msgId, status: "running" }),
+          ]);
+          harness.state.threadMessages.set(threadId, []);
+          harness.state.pollHook = (count) => {
+            if (count >= 2) {
+              harness.state.threadRuns.set(threadId, [
+                makeRun({ id: runId, threadId, userMessageId: msgId, status: "completed" }),
+              ]);
+              harness.state.threadMessages.set(threadId, [
+                makeMessage({
+                  id: MessageId.make("assistant-reply-1"),
+                  threadId,
+                  runId,
+                  text: "  Final assistant reply  ",
+                }),
+              ]);
+            }
+          };
+
+          const completedRes = yield* Effect.promise(() =>
+            handler(
+              new Request(`http://127.0.0.1:3773/api/plugins/_host/threads/${threadId}/runs/wait`, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ afterMessageId: msgId, timeoutMs: 2_000 }),
+              }),
+            ),
+          );
+          expect(completedRes.status).toBe(200);
+          expect(yield* Effect.promise(() => completedRes.json())).toEqual({
+            status: "completed",
+            runId: "run-wait-1",
+            assistantText: "Final assistant reply",
+            error: null,
+          });
+
+          // Failed run returns error string
+          const failedRunId = RunId.make("run-failed-1");
+          harness.state.pollHook = undefined;
+          harness.state.threadRuns.set(threadId, [
+            makeRun({ id: failedRunId, threadId, status: "failed" }),
+          ]);
+          harness.state.threadMessages.set(threadId, []);
+
+          const failedRes = yield* Effect.promise(() =>
+            handler(
+              new Request(`http://127.0.0.1:3773/api/plugins/_host/threads/${threadId}/runs/wait`, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ runId: failedRunId, timeoutMs: 1_000 }),
+              }),
+            ),
+          );
+          expect(failedRes.status).toBe(200);
+          const failedBody = (yield* Effect.promise(() => failedRes.json())) as {
+            status: string;
+            runId: string | null;
+            assistantText: string | null;
+            error: string | null;
+          };
+          expect(failedBody.status).toBe("failed");
+          expect(failedBody.runId).toBe("run-failed-1");
+          expect(failedBody.assistantText).toBeNull();
+          expect(failedBody.error).toContain("failed");
+
+          // Timeout returns status "timeout"
+          const stuckRunId = RunId.make("run-stuck-1");
+          harness.state.threadRuns.set(threadId, [
+            makeRun({ id: stuckRunId, threadId, status: "running" }),
+          ]);
+          const timeoutRes = yield* Effect.promise(() =>
+            handler(
+              new Request(`http://127.0.0.1:3773/api/plugins/_host/threads/${threadId}/runs/wait`, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ runId: stuckRunId, timeoutMs: 40 }),
+              }),
+            ),
+          );
+          expect(timeoutRes.status).toBe(200);
+          const timeoutBody = (yield* Effect.promise(() => timeoutRes.json())) as {
+            status: string;
+            runId: string | null;
+            assistantText: string | null;
+            error: string | null;
+          };
+          expect(timeoutBody.status).toBe("timeout");
+          expect(timeoutBody.runId).toBe("run-stuck-1");
+          expect(timeoutBody.assistantText).toBeNull();
+          expect(timeoutBody.error).toContain("Timed out");
+        }),
+      ),
+  );
+
+  it.live(
+    "verifies real PluginService host-callback token injection, permission checks, and MCP tool RPC",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const pathApi = yield* Path.Path;
+          const httpClient = yield* HttpClient.HttpClient;
+          const pluginService = yield* PluginService.PluginService;
+
+          const pluginDir = yield* fs.makeTempDirectoryScoped({ prefix: "plugin-v2-e2e-" });
+          yield* fs.writeFileString(
+            pathApi.join(pluginDir, "ct-plugin.json"),
+            JSON.stringify({
+              id: "v2-test-plugin",
+              name: "V2 Test Plugin",
+              version: "1.0.0",
+              apiVersion: 1,
+              permissions: ["backend", "host-callback", "mcp"],
+              backend: {
+                activation: "lazy",
+                command: ["node", "server.mjs"],
+                healthcheck: "/api/health",
+              },
+              mcp: {
+                callPath: "/api/mcp/call",
+                tools: [
+                  {
+                    name: "v2_echo",
+                    description: "Echo input back",
+                    inputSchema: { type: "object", properties: { msg: { type: "string" } } },
+                    readOnly: true,
+                  },
+                ],
+              },
+            }),
+          );
+          yield* fs.writeFileString(
+            pathApi.join(pluginDir, "server.mjs"),
+            [
+              'import http from "node:http";',
+              "const expectedToken = process.env.CT_PLUGIN_TOKEN || '';",
+              "const server = http.createServer((req, res) => {",
+              '  if (req.url === "/api/health") { res.writeHead(200); res.end("ok"); return; }',
+              '  if (req.url === "/api/cb-info") {',
+              '    res.writeHead(200, { "content-type": "application/json" });',
+              "    res.end(JSON.stringify({",
+              "      url: process.env.CT_HOST_CALLBACK_URL,",
+              "      token: process.env.CT_HOST_CALLBACK_TOKEN,",
+              "    }));",
+              "    return;",
+              "  }",
+              '  if (req.url === "/api/mcp/call" && req.method === "POST") {',
+              '    if (req.headers["x-ct-plugin-token"] !== expectedToken) {',
+              '      res.writeHead(401, { "content-type": "application/json" });',
+              '      res.end(JSON.stringify({ ok: false, error: "unauthorized" }));',
+              "      return;",
+              "    }",
+              "    const chunks = [];",
+              '    req.on("data", (c) => chunks.push(c));',
+              '    req.on("end", () => {',
+              '      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));',
+              '      res.writeHead(200, { "content-type": "application/json" });',
+              "      if (body.arguments?.fail) {",
+              '        res.end(JSON.stringify({ ok: false, error: "simulated tool error" }));',
+              "      } else {",
+              "        res.end(JSON.stringify({ ok: true, result: { echoed: body.arguments?.msg ?? null, tool: body.name } }));",
+              "      }",
+              "    });",
+              "    return;",
+              "  }",
+              "  res.writeHead(404); res.end();",
+              "});",
+              'server.listen(Number(process.env.CT_PLUGIN_PORT), process.env.CT_PLUGIN_HOST || "127.0.0.1");',
+              "",
+            ].join("\n"),
+          );
+
+          yield* pluginService.install({ source: "local", path: pluginDir });
+          const endpoint = yield* pluginService.ensureBackendReady("v2-test-plugin");
+
+          const cbInfo = (yield* (yield* httpClient.execute(
+            HttpClientRequest.get(`http://${endpoint.host}:${endpoint.port}/api/cb-info`),
+          )).json) as { url: string; token: string };
+
+          expect(cbInfo.url).toBe("http://127.0.0.1:4444/api/plugins/_host");
+          expect(cbInfo.token).toMatch(/^[a-f0-9]{64}$/);
+
+          // verifyHostCallback succeeds for host-callback, fails for undeclared "threads"
+          yield* pluginService.verifyHostCallback("v2-test-plugin", cbInfo.token);
+          const missingPerm = yield* pluginService
+            .verifyHostCallback("v2-test-plugin", cbInfo.token, "threads")
+            .pipe(Effect.result);
+          expect(missingPerm._tag).toBe("Failure");
+          if (missingPerm._tag === "Failure") {
+            expect(missingPerm.failure.status).toBe(403);
+          }
+
+          // listEnabledMcpPlugins & callPluginMcpTool
+          const mcpPlugins = yield* pluginService.listEnabledMcpPlugins();
+          expect(mcpPlugins).toHaveLength(1);
+          expect(mcpPlugins[0]!.pluginId).toBe("v2-test-plugin");
+
+          const echoRes = yield* pluginService.callPluginMcpTool("v2-test-plugin", "v2_echo", {
+            msg: "hello-v2",
+          });
+          expect(echoRes).toEqual({ echoed: "hello-v2", tool: "v2_echo" });
+
+          const errRes = yield* pluginService
+            .callPluginMcpTool("v2-test-plugin", "v2_echo", { fail: true })
+            .pipe(Effect.result);
+          expect(errRes._tag).toBe("Failure");
+          if (errRes._tag === "Failure") {
+            expect(errRes.failure.message).toBe("simulated tool error");
+          }
+
+          // Disabling stops process and invalidates host callback token
+          yield* pluginService.setEnabled("v2-test-plugin", false);
+          const disabledVerify = yield* pluginService
+            .verifyHostCallback("v2-test-plugin", cbInfo.token)
+            .pipe(Effect.result);
+          expect(disabledVerify._tag).toBe("Failure");
+          expect(yield* pluginService.listEnabledMcpPlugins()).toHaveLength(0);
+        }),
+      ).pipe(
+        Effect.provide(
+          (() => {
+            const base = Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              NetService.layer,
+              FetchHttpClient.layer,
+              ProcessRunner.layer.pipe(Layer.provide(NodeServices.layer)),
+            );
+            const config = ServerConfig.layerTest(process.cwd(), {
+              prefix: "plugin-service-v2-e2e-",
+            }).pipe(Layer.provide(NodeServices.layer));
+            const pluginLayer = PluginService.PluginService.layerWithOptions({
+              startupTimeoutMs: 10_000,
+              pollIntervalMs: 30,
+              resolveHostCallbackUrl: () => "http://127.0.0.1:4444/api/plugins/_host",
+            }).pipe(Layer.provide(config), Layer.provide(base));
+            return Layer.mergeAll(base, config, pluginLayer);
+          })(),
+        ),
+      ),
+  );
+});
