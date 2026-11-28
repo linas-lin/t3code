@@ -484,6 +484,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("sort projects sidebar manual created recent")],
   },
   {
+    id: "sidebar-focus-top",
+    title: msg("Show active & unread threads at top"),
+    to: "/settings/threads",
+    searchTerms: [msg("sidebar active unread attention running threads focus top mirror")],
+  },
+  {
     id: "snooze-options",
     title: msg("Snooze options"),
     to: "/settings/threads",
@@ -599,6 +605,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [
       msg("beta alpha simlock callstack simulator emulator ios android pool lease gateway"),
     ],
+  },
+  {
+    id: "personal-agent",
+    title: msg("Personal Agent"),
+    to: "/settings/labs",
+    scope: "environment",
+    searchTerms: [msg("beta personal agent memory context injection reflection guardrails mcp")],
   },
   {
     id: "worktree-fast-checkout",

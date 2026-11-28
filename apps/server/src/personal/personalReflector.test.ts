@@ -581,6 +581,9 @@ describe("personalReflector pure functions", () => {
     assert.isAtMost((convMatch?.[1] ?? "").length, MAX_REFLECTION_SLICES_CHARS);
     assert.include(promptResult.prompt, '{"transcription":');
     assert.include(promptResult.prompt, "<profile_replace>");
+    assert.include(promptResult.prompt, "<lesson_replace");
+    assert.include(promptResult.prompt, "冲突对账");
+    assert.include(promptResult.prompt, "近期校准");
     assert.include(promptResult.prompt, "<working_upsert");
     assert.include(promptResult.prompt, "<working_close");
     assert.isFalse(promptResult.truncatedProfile);

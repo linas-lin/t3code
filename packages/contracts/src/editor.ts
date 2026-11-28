@@ -62,6 +62,12 @@ export const EDITORS = [
     launchStyle: "goto",
   },
   {
+    id: "openidea",
+    label: "OpenIDEA",
+    commands: ["openidea"],
+    launchStyle: "direct-path",
+  },
+  {
     id: "idea",
     label: "IntelliJ IDEA",
     commands: ["idea"],

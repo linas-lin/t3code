@@ -118,10 +118,12 @@ export const resolveEditorCommand = Effect.fn("editor.resolveEditorCommand")(fun
         candidates.push(
           ...(jetbrains || editor.id === "zed"
             ? [path.join(contents, "MacOS", editor.id === "zed" ? "cli" : command)]
-            : [
-                path.join(contents, "Resources/app/bin", command),
-                path.join(contents, "Resources/app/bin/code"),
-              ]),
+            : editor.id === "openidea"
+              ? [path.join(contents, "Resources/bin", command)]
+              : [
+                  path.join(contents, "Resources/app/bin", command),
+                  path.join(contents, "Resources/app/bin/code"),
+                ]),
         );
       }
     }

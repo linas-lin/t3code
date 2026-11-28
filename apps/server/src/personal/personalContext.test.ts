@@ -2,7 +2,9 @@ import { assert, describe, it } from "@effect/vitest";
 
 import {
   DEFAULT_PERSONAL_CONTEXT_MAX_BYTES,
+  buildLessonsIndex,
   buildPersonalContextBlock,
+  parseProactivePauseRules,
   selectActiveWorkingItems,
 } from "./personalContext.ts";
 import type { WorkingItem } from "./personalTypes.ts";
@@ -158,7 +160,7 @@ describe("personalContext", () => {
     assert.notInclude(withoutProject, "w-proj-b");
   });
 
-  it("strictly enforces the UTF-8 byte ceiling (default 3200B and custom tight budgets)", () => {
+  it("strictly enforces the UTF-8 byte ceiling (default 5600B and custom tight budgets)", () => {
     const hugeGuardrails = Array.from(
       { length: 80 },
       (_, idx) => `- 红线规则 #${idx + 1}：严禁在未确认情况下执行外部可见变更或泄露敏感凭据。`,
@@ -364,5 +366,121 @@ describe("personalContext", () => {
     assert.isTrue(tightBlock.endsWith("\n</personal_context>"));
     assert.include(tightBlock, "[红线 Guardrails]");
     assert.notInclude(tightBlock, "[偏好 Profile]");
+  });
+
+  it("enforces runtime proactive Pause directives (all, scoped, date expiry) and strips expired lines", () => {
+    const items: ReadonlyArray<WorkingItem> = [
+      makeWorkingItem({
+        id: "w-proj",
+        priority: "high",
+        scope: "blueapron-project",
+        summary: "跟进 BLUE-10420 收尾",
+      }),
+      makeWorkingItem({
+        id: "w-global",
+        priority: "high",
+        scope: "global",
+        summary: "全局高优事项",
+      }),
+    ];
+
+    const scopedGuardrails = [
+      "# Guardrails",
+      '- Pause: blueapron-project until 2026-12-01 (said 2026-11-27: "这周先别提醒 BA 票")',
+      "- Pause: invalid-date until 2026-02-30",
+    ].join("\n");
+
+    const activeRules = parseProactivePauseRules(scopedGuardrails, "2026-11-28T10:00:00.000Z");
+    assert.isFalse(activeRules.pauseAll);
+    assert.isTrue(activeRules.pausedScopes.has("blueapron-project"));
+    assert.isFalse(activeRules.pausedScopes.has("invalid-date"));
+
+    const duringScopedPause = buildPersonalContextBlock({
+      input: {
+        threadId: "t-pause-scoped",
+        projectSlug: "blueapron-project",
+        nowIso: "2026-12-01T23:59:00.000Z",
+      },
+      isOptOut: false,
+      guardrails: scopedGuardrails,
+      profile: "- 简洁回答",
+      workingItems: items,
+    });
+    assert.notInclude(duringScopedPause, "w-proj");
+    assert.include(duringScopedPause, "w-global");
+    assert.include(duringScopedPause, "Pause: blueapron-project until 2026-12-01");
+
+    const afterScopedPause = buildPersonalContextBlock({
+      input: {
+        threadId: "t-pause-expired",
+        projectSlug: "blueapron-project",
+        nowIso: "2026-12-02T00:00:01.000Z",
+      },
+      isOptOut: false,
+      guardrails: scopedGuardrails,
+      profile: "- 简洁回答",
+      workingItems: items,
+    });
+    assert.include(afterScopedPause, "w-proj");
+    assert.include(afterScopedPause, "w-global");
+    assert.notInclude(afterScopedPause, "Pause: blueapron-project until 2026-12-01");
+
+    const pauseAllGuardrails = "- Pause: all until 2026-12-05";
+    const duringPauseAll = buildPersonalContextBlock({
+      input: {
+        threadId: "t-pause-all",
+        projectSlug: "blueapron-project",
+        nowIso: "2026-12-01T12:00:00.000Z",
+      },
+      isOptOut: false,
+      guardrails: pauseAllGuardrails,
+      profile: "- 简洁回答",
+      workingItems: items,
+    });
+    assert.notInclude(duringPauseAll, "[待跟进 Working]");
+    assert.notInclude(duringPauseAll, "w-proj");
+    assert.notInclude(duringPauseAll, "w-global");
+  });
+
+  it("builds a compact lessons index prioritizing project scope then global without leaking other scopes", () => {
+    const lessons = {
+      t3code: [
+        "# 项目经验：t3code",
+        "- **桌面端 CORS**：仅放行 GET, POST, OPTIONS，自研前端接口应使用 POST 而非 PUT。",
+        "- pre-commit 全仓 `knip:check` 会扫描未跟踪文件，多余 export 会阻塞无关提交；提交前务必跑检查。",
+      ].join("\n"),
+      global: [
+        "# Global Lessons",
+        "- 排查 prod 数据前先确认 Docker 与 VPN 就绪；查询大表前先 EXPLAIN 确认走索引。",
+      ].join("\n"),
+      "other-project": "# Other\n- 不应泄露给 t3code 会话的私有经验",
+    };
+
+    const index = buildLessonsIndex(lessons, "t3code");
+    const lines = index.split("\n");
+    assert.strictEqual(lines.length, 3);
+    assert.isTrue(lines[0]!.startsWith("- [t3code] 桌面端 CORS"));
+    assert.isTrue(lines[1]!.startsWith("- [t3code] pre-commit"));
+    assert.isTrue(lines[2]!.startsWith("- [global] 排查 prod"));
+    assert.notInclude(index, "other-project");
+    assert.notInclude(index, "**");
+
+    const block = buildPersonalContextBlock({
+      input: {
+        threadId: "t-lessons-idx",
+        projectSlug: "t3code",
+        nowIso: "2026-11-27T10:00:00.000Z",
+      },
+      isOptOut: false,
+      guardrails: "- 禁止擅自 git push",
+      profile: "- 直给结论",
+      workingItems: [],
+      lessons,
+    });
+    assert.include(block, "[经验索引 Lessons]");
+    assert.include(block, "[t3code] 桌面端 CORS");
+    assert.include(block, "[global] 排查 prod");
+    assert.notInclude(block, "不应泄露给 t3code");
+    assert.isAtMost(Buffer.byteLength(block, "utf8"), DEFAULT_PERSONAL_CONTEXT_MAX_BYTES);
   });
 });

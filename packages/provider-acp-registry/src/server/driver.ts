@@ -812,45 +812,59 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         modelsFromModelSelect: boolean,
       ) => Effect.Effect<void>,
     ) {
-      const modelsFromSelectRef = yield* Ref.make(false);
-      const provider = yield* checkAcpRegistryProviderStatus(
-        {
-          ...readinessInput,
-          cwd: host.paths.cwd,
-          modelDiscovery: {
-            // Publish what the probe found first; discovery only adds options to it.
-            onProbed: (provider) =>
-              modelsToDiscover(provider).pipe(
-                Effect.tap((modelIds) =>
-                  modelIds.length === 0
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const modelsFromSelectRef = yield* Ref.make(false);
+          // Background probes have no project context; passing host.paths.cwd ($HOME in
+          // packaged desktop builds) lets ACP CLIs such as github-copilot-cli scan
+          // macOS TCC-protected directories (Desktop, Documents, Downloads, Music, ...).
+          const probeCwd = yield* fileSystem
+            .makeTempDirectoryScoped({ prefix: "t3-acp-probe-" })
+            .pipe(Effect.orElseSucceed(() => host.paths.cwd));
+          const provider = yield* checkAcpRegistryProviderStatus(
+            {
+              ...readinessInput,
+              cwd: probeCwd,
+              modelDiscovery: {
+                // Publish what the probe found first; discovery only adds options to it.
+                onProbed: (provider) =>
+                  modelsToDiscover(provider).pipe(
+                    Effect.tap((modelIds) =>
+                      modelIds.length === 0
+                        ? Effect.void
+                        : Ref.get(modelsFromSelectRef).pipe(
+                            Effect.flatMap((fromSelect) => publishProbed(provider, fromSelect)),
+                          ),
+                    ),
+                  ),
+                onDiscovered: (configuration) => {
+                  const discovered = acpRegistryCurrentModelOptions(configuration);
+                  return discovered === undefined
                     ? Effect.void
-                    : Ref.get(modelsFromSelectRef).pipe(
-                        Effect.flatMap((fromSelect) => publishProbed(provider, fromSelect)),
-                      ),
+                    : learnedModelOptions.learn(
+                        discovered.modelId,
+                        discovered.options,
+                        "discovered",
+                      );
+                },
+              },
+            },
+            (input) =>
+              probeAcpRegistryConfiguration(input).pipe(
+                Effect.tap((result) =>
+                  Ref.set(modelsFromSelectRef, result.modelsFromModelSelect === true),
                 ),
               ),
-            onDiscovered: (configuration) => {
-              const discovered = acpRegistryCurrentModelOptions(configuration);
-              return discovered === undefined
-                ? Effect.void
-                : learnedModelOptions.learn(discovered.modelId, discovered.options, "discovered");
-            },
-          },
-        },
-        (input) =>
-          probeAcpRegistryConfiguration(input).pipe(
-            Effect.tap((result) =>
-              Ref.set(modelsFromSelectRef, result.modelsFromModelSelect === true),
-            ),
-          ),
-      ).pipe(
-        Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-        Effect.provideService(SecureRandom.SecureRandom, random),
+          ).pipe(
+            Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.provideService(SecureRandom.SecureRandom, random),
+          );
+          return { provider, modelsFromModelSelect: yield* Ref.get(modelsFromSelectRef) };
+        }),
       );
-      return { provider, modelsFromModelSelect: yield* Ref.get(modelsFromSelectRef) };
     });
     const hasRegistryAgent =
       effectiveConfig.enabled &&
@@ -1196,10 +1210,14 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         : provided;
     };
 
+    // Auth discovery/login also runs without a project workspace; isolate its cwd from $HOME.
+    const authCwd = yield* fileSystem
+      .makeTempDirectoryScoped({ prefix: "t3-acp-auth-" })
+      .pipe(Effect.orElseSucceed(() => host.paths.cwd));
     const controller = yield* AcpRegistryAuth.makeAcpRegistryAuth({
       instanceId,
       settings: effectiveConfig,
-      cwd: host.paths.cwd,
+      cwd: authCwd,
       environment: processEnvironment,
       onChanged: (authenticated) =>
         confirmedAuthentication

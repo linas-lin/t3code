@@ -465,6 +465,23 @@ export const AntigravityIcon: Icon = (props) => (
   </svg>
 );
 
+export const OpenIdeaIcon: Icon = (props) => (
+  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+    <rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="#EAE7DF" />
+    <rect x="3.2" y="3.8" width="17.6" height="17" rx="4.5" fill="#D65A28" />
+    <rect x="4.8" y="3.8" width="14.4" height="14.2" rx="3.6" fill="#1A1B1A" />
+    <circle cx="9.6" cy="11.6" r="2.2" stroke="#EAE7DF" strokeWidth="1.45" />
+    <circle cx="14.7" cy="7.9" r="0.9" fill="#EAE7DF" />
+    <path
+      d="M13.5 9.8h1.5v3.7M13.2 13.5h3.1"
+      stroke="#EAE7DF"
+      strokeWidth="1.4"
+      strokeLinecap="square"
+      strokeLinejoin="miter"
+    />
+  </svg>
+);
+
 export const ACPRegistryIcon: Icon = ({ className, ...props }) => (
   <svg
     {...props}

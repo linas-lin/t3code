@@ -10,7 +10,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { buildPersonalContextBlock } from "./personalContext.ts";
-import { derivePersonalPaths } from "./personalPaths.ts";
+import { GLOBAL_MEMORY_SCOPE, derivePersonalPaths, toProjectSlug } from "./personalPaths.ts";
 import { createPersonalStore } from "./personalStore.ts";
 import type {
   AddNoteInput,
@@ -111,16 +111,41 @@ const make = Effect.gen(function* () {
       if (state.optOutThreadIds.includes(input.threadId)) {
         return "";
       }
-      const [guardrails, profile, workingItems] = yield* Effect.all(
-        [store.readGuardrails(), store.readProfile(), store.readWorkingItems()],
+      const normalizedProjectSlug =
+        input.projectSlug !== undefined &&
+        input.projectSlug !== null &&
+        input.projectSlug.trim().length > 0
+          ? toProjectSlug(input.projectSlug)
+          : null;
+      const shouldReadProjectLesson =
+        normalizedProjectSlug !== null && normalizedProjectSlug !== GLOBAL_MEMORY_SCOPE;
+
+      const [guardrails, profile, workingItems, globalLesson, projectLesson] = yield* Effect.all(
+        [
+          store.readGuardrails(),
+          store.readProfile(),
+          store.readWorkingItems(),
+          store.readLesson(GLOBAL_MEMORY_SCOPE),
+          shouldReadProjectLesson ? store.readLesson(normalizedProjectSlug) : Effect.succeed(""),
+        ],
         { concurrency: "unbounded" },
       );
+
+      const lessons: Record<string, string> = {};
+      if (globalLesson.trim().length > 0) {
+        lessons[GLOBAL_MEMORY_SCOPE] = globalLesson;
+      }
+      if (shouldReadProjectLesson && projectLesson.trim().length > 0) {
+        lessons[normalizedProjectSlug] = projectLesson;
+      }
+
       return buildPersonalContextBlock({
         input,
         isOptOut: false,
         guardrails,
         profile,
         workingItems,
+        ...(Object.keys(lessons).length > 0 ? { lessons } : {}),
       });
     }).pipe(
       Effect.catch((cause) =>

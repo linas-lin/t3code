@@ -43,6 +43,10 @@ import {
   DEFAULT_IDE_DIFF_ENABLED,
   useIdeDiffEnabled,
 } from "../ctStudio/ideDiff/ideDiffPreferences";
+import {
+  useSidebarFocusTopEnabled,
+  writeSidebarFocusTopEnabled,
+} from "../ctStudio/sidebarFocusSection";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
 import {
   canCheckForUpdate,
@@ -1964,6 +1968,7 @@ export function ThreadsSettingsPanel() {
   const gt = useGT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const sidebarFocusTopEnabled = useSidebarFocusTopEnabled();
   const navigate = useNavigate();
   const { environment, connectedEnvironments, target, scope } = useSettingsScope();
   const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
@@ -2082,6 +2087,31 @@ export function ThreadsSettingsPanel() {
       </SettingsSection>
 
       <ProjectDefaultsSettings category="general" />
+
+      <SettingsSection id="sidebar" title={gt("Sidebar")}>
+        <SettingsRow
+          devicePreference
+          {...setting("sidebar-focus-top")}
+          description={gt(
+            "Mirror threads needing attention, unread completions, and running tasks at the top of the sidebar across all projects while keeping them in their original lists.",
+          )}
+          resetAction={
+            !sidebarFocusTopEnabled ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset active & unread threads at top to default")}
+                onClick={() => writeSidebarFocusTopEnabled(true)}
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={sidebarFocusTopEnabled}
+              onCheckedChange={(checked) => writeSidebarFocusTopEnabled(Boolean(checked))}
+              aria-label={gt("Show active & unread threads at top")}
+            />
+          }
+        />
+      </SettingsSection>
 
       {!isProjectScope ? (
         <SettingsSection id="snooze" title={gt("Snooze")}>

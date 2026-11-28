@@ -1277,6 +1277,44 @@ it.effect("keeps the macOS VS Code Insiders bundle out of stable VS Code", () =>
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("discovers and launches the macOS OpenIDEA bundle CLI", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-editor-openidea-" });
+    const cli = path.join(home, "Applications/OpenIDEA.app/Contents/Resources/bin/openidea");
+    yield* fs.makeDirectory(path.dirname(cli), { recursive: true });
+    yield* fs.writeFileString(cli, "#!/bin/sh\n");
+    yield* fs.chmod(cli, 0o755);
+
+    let spawned: ChildProcess.StandardCommand | undefined;
+    const editors = yield* Effect.gen(function* () {
+      const launcher = yield* ExternalLauncher.ExternalLauncher;
+      const available = yield* launcher.resolveAvailableEditors();
+      yield* launcher.launchEditor({
+        editor: "openidea",
+        cwd: "/workspace/file.ts",
+        position: { line: 12, column: 4 },
+      });
+      return available;
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          platform: "darwin",
+          env: { HOME: home, PATH: path.join(home, "empty") },
+          onSpawn: (command) => {
+            spawned = command;
+          },
+        }),
+      ),
+    );
+
+    assert.include(editors, "openidea");
+    assert.equal(spawned?.command, cli);
+    assert.deepEqual(spawned?.args, ["/workspace/file.ts:12:4"]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect.each([
   {
     platform: "darwin",

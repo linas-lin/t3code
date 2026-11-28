@@ -9,6 +9,7 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import { toCustomModelSetting } from "@t3tools/shared/model";
 import { AcpRegistrySettings } from "../settings.ts";
@@ -1735,4 +1736,63 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
       ),
     ).toBe(false);
   });
+
+  it.effect("isolates background probe and auth cwd from host.paths.cwd", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const host = yield* ProviderHost.ProviderHost;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-driver-cwd-" });
+      const agentPath = path.join(directory, "agent.mjs");
+      const modelsPath = path.join(directory, "models.json");
+      yield* fileSystem.writeFileString(agentPath, fakeAgentSource);
+      yield* fileSystem.writeFileString(modelsPath, JSON.stringify(["m1", "m2"]));
+
+      const resolvedCwds: Array<string> = [];
+      const instance = yield* AcpRegistryDriver.create({
+        instanceId: ProviderInstanceId.make("acpRegistry_isolated_cwd"),
+        displayName: identity.displayName,
+        enabled: true,
+        environment: [],
+        config: decodeSettings({ agentId: "test-agent" }),
+      }).pipe(
+        Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, {
+          ...catalogWithInspection({
+            status: "ready",
+            agentId: "test-agent",
+            version: "1.0.0",
+            distribution: "npx",
+          }),
+          resolve: (_settings, cwd) => {
+            resolvedCwds.push(cwd);
+            return Effect.succeed({
+              distribution: "npx" as const,
+              spawn: { command: process.execPath, args: [agentPath, modelsPath] },
+            });
+          },
+        }),
+      );
+
+      const probed = yield* instance.snapshot.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.models.some((model) => model.slug === "m1")),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+
+      yield* instance.snapshot.refresh;
+      expect(Option.isSome(yield* Fiber.join(probed))).toBe(true);
+
+      const probeCwd = resolvedCwds.find((cwd) => path.basename(cwd).startsWith("t3-acp-probe-"));
+      expect(probeCwd).toBeDefined();
+      expect(probeCwd).not.toBe(host.paths.cwd);
+      expect(yield* fileSystem.exists(probeCwd!)).toBe(false);
+
+      if (instance.auth?.refreshMethods) {
+        yield* instance.auth.refreshMethods.pipe(Effect.ignore);
+        const authCwd = resolvedCwds.find((cwd) => path.basename(cwd).startsWith("t3-acp-auth-"));
+        expect(authCwd).toBeDefined();
+        expect(authCwd).not.toBe(host.paths.cwd);
+      }
+    }),
+  );
 });

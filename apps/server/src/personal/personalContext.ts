@@ -4,8 +4,11 @@ import * as Option from "effect/Option";
 import { GLOBAL_MEMORY_SCOPE, normalizeMemoryScope, toProjectSlug } from "./personalPaths.ts";
 import type { PersonalContextBuildInput, WorkingItem, WorkingPriority } from "./personalTypes.ts";
 
-export const DEFAULT_PERSONAL_CONTEXT_MAX_BYTES = 3200;
+export const DEFAULT_PERSONAL_CONTEXT_MAX_BYTES = 5600;
 const MAX_ACTIVE_WORKING_ITEMS = 2;
+const MAX_LESSON_INDEX_ITEMS = 7;
+const MAX_PROJECT_LESSON_INDEX_ITEMS = 4;
+const MAX_LESSON_CUE_CHARS = 56;
 const MAX_PROJECT_META_BYTES = 200;
 
 const PRIORITY_RANK: Readonly<Record<WorkingPriority, number>> = {
@@ -14,8 +17,13 @@ const PRIORITY_RANK: Readonly<Record<WorkingPriority, number>> = {
   low: 2,
 };
 
+const PAUSE_DIRECTIVE_PATTERN =
+  /^(?:[-*+]\s+|\d+\.\s+)?Pause:\s*([a-zA-Z0-9_*.-]+)(?:\s+until\s+(\d{4}-\d{2}-\d{2}))?(?:\s*(?:\([^)]*\)|$))/i;
+
+const LESSON_BULLET_PATTERN = /^(?:[-*+]\s+|\d+\.\s+)(.+)$/;
+
 const PROTOCOL_SECTION = `[发言协议]
-默认直接回答当前正事，零闲聊，不复述已知偏好；仅当下方待跟进事项与当前话题高度相关或为 high 优先级且未提醒时，在回复末尾用 1~2 行 P.S. 简短带过，并立即调用 personal_working_update 将其标记为 reminded。`;
+默认直接回答正事、零闲聊、不复述已知偏好；仅当下方待跟进事项与当前话题高度相关或为 high 且未提醒时，末尾用 1~2 行 P.S. 带过并立刻调 personal_working_update 标记 reminded。命中经验索引时先调 personal_memory_search 查全文。遇到用户明确纠偏、新长期偏好、暂停提醒（写入 \`- Pause: <all|scope> until YYYY-MM-DD\` 到 guardrails）或高价值可复用踩坑时，回复前先调 personal_memory_note 立即落盘（若推翻旧偏好请注明「覆盖旧偏好：…」，不记流水账）。`;
 
 const TOOLS_SECTION = `[个人记忆工具]
 - personal_memory_search：按关键词/scope 检索长期记忆与经验。
@@ -24,12 +32,18 @@ const TOOLS_SECTION = `[个人记忆工具]
 - personal_thread_privacy：开启或关闭当前会话无痕隐私（opt-out）。
 - personal_reflect_now：手动触发当前记忆反思整理。`;
 
+export interface ProactivePauseRules {
+  readonly pauseAll: boolean;
+  readonly pausedScopes: ReadonlySet<string>;
+}
+
 export interface BuildPersonalContextBlockParams {
   readonly input: PersonalContextBuildInput;
   readonly isOptOut: boolean;
   readonly guardrails: string;
   readonly profile: string;
   readonly workingItems: ReadonlyArray<WorkingItem>;
+  readonly lessons?: Readonly<Record<string, string>> | undefined;
 }
 
 /**
@@ -79,16 +93,77 @@ function isExpired(expiresAt: string | null, nowIso: string): boolean {
   return trimmed <= nowIso;
 }
 
+function isPauseUntilActive(untilDate: string, nowIso: string): boolean | null {
+  const probe = DateTime.make(`${untilDate}T00:00:00.000Z`);
+  if (Option.isNone(probe) || DateTime.formatIso(probe.value).slice(0, 10) !== untilDate) {
+    return null;
+  }
+  const untilEnd = DateTime.make(`${untilDate}T23:59:59.999Z`);
+  const nowUtc = DateTime.make(nowIso);
+  if (Option.isSome(untilEnd) && Option.isSome(nowUtc)) {
+    return DateTime.toEpochMillis(nowUtc.value) <= DateTime.toEpochMillis(untilEnd.value);
+  }
+  return nowIso.slice(0, 10) <= untilDate;
+}
+
+/**
+ * Parses machine-readable proactive pause directives from `guardrails.md`:
+ * - `- Pause: all` or `- Pause: all until YYYY-MM-DD`
+ * - `- Pause: <scope>` or `- Pause: <scope> until YYYY-MM-DD`
+ * Expired `until` directives are ignored automatically at runtime.
+ */
+export function parseProactivePauseRules(guardrails: string, nowIso: string): ProactivePauseRules {
+  let pauseAll = false;
+  const pausedScopes = new Set<string>();
+
+  for (const rawLine of guardrails.replace(/\r\n/g, "\n").split("\n")) {
+    const trimmed = rawLine.trim();
+    const match = PAUSE_DIRECTIVE_PATTERN.exec(trimmed);
+    if (match?.[1] === undefined) {
+      continue;
+    }
+    const rawScope = match[1].trim().toLowerCase();
+    const untilDate = match[2];
+    if (untilDate !== undefined) {
+      const active = isPauseUntilActive(untilDate, nowIso);
+      if (active !== true) {
+        continue;
+      }
+    }
+    if (rawScope === "all" || rawScope === "*") {
+      pauseAll = true;
+    } else {
+      pausedScopes.add(normalizeMemoryScope(rawScope));
+    }
+  }
+
+  return { pauseAll, pausedScopes };
+}
+
+function isExpiredPauseLine(line: string, nowIso: string): boolean {
+  const match = PAUSE_DIRECTIVE_PATTERN.exec(line.trim());
+  if (match?.[2] === undefined) {
+    return false;
+  }
+  return isPauseUntilActive(match[2], nowIso) === false;
+}
+
 /**
  * Selects up to `limit` (default 2) active, unreminded, unexpired working items visible
  * for `projectSlug` (matching `"global"` or `projectSlug`), ordered by priority (`high > medium > low`).
+ * Respects runtime proactive pause directives parsed from `guardrails.md`.
  */
 export function selectActiveWorkingItems(
   workingItems: ReadonlyArray<WorkingItem>,
   projectSlug: string | null,
   nowIso: string,
   limit = MAX_ACTIVE_WORKING_ITEMS,
+  pauseRules?: ProactivePauseRules,
 ): ReadonlyArray<WorkingItem> {
+  if (pauseRules?.pauseAll) {
+    return [];
+  }
+
   const normalizedProject =
     projectSlug !== null && projectSlug.trim().length > 0 ? toProjectSlug(projectSlug) : null;
 
@@ -101,6 +176,9 @@ export function selectActiveWorkingItems(
         return false;
       }
       const itemScope = normalizeMemoryScope(item.scope);
+      if (pauseRules !== undefined && pauseRules.pausedScopes.has(itemScope)) {
+        return false;
+      }
       if (itemScope === GLOBAL_MEMORY_SCOPE) {
         return true;
       }
@@ -128,7 +206,7 @@ export function selectActiveWorkingItems(
 }
 
 /** Compacts markdown prose into concise bullet lines suitable for a bounded prompt block. */
-function summarizeMarkdown(markdown: string): string {
+function summarizeMarkdown(markdown: string, stripExpiredPauseNowIso?: string): string {
   const lines = markdown
     .replace(/\r\n/g, "\n")
     .split("\n")
@@ -138,9 +216,92 @@ function summarizeMarkdown(markdown: string): string {
       if (line.startsWith("#")) return false;
       if (line.startsWith(">")) return false;
       if (line.startsWith("<!--") && line.endsWith("-->")) return false;
+      if (
+        stripExpiredPauseNowIso !== undefined &&
+        isExpiredPauseLine(line, stripExpiredPauseNowIso)
+      ) {
+        return false;
+      }
       return true;
     })
     .map((line) => line.replace(/\s+/g, " "));
+
+  return lines.join("\n");
+}
+
+function compactLessonCue(rawText: string): string {
+  const cleaned = rawText
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned.length <= MAX_LESSON_CUE_CHARS) {
+    return cleaned;
+  }
+  // Prefer stopping at a natural Chinese/English clause boundary when it keeps enough substance.
+  const windowText = cleaned.slice(0, MAX_LESSON_CUE_CHARS);
+  for (const sep of ["。", "；", "; "]) {
+    const idx = windowText.indexOf(sep);
+    if (idx >= 20) {
+      return windowText.slice(0, idx).trimEnd();
+    }
+  }
+  return `${cleaned.slice(0, MAX_LESSON_CUE_CHARS - 1).trimEnd()}…`;
+}
+
+function extractLessonBullets(markdown: string): ReadonlyArray<string> {
+  const bullets: Array<string> = [];
+  for (const rawLine of markdown.replace(/\r\n/g, "\n").split("\n")) {
+    const trimmed = rawLine.trim();
+    const match = LESSON_BULLET_PATTERN.exec(trimmed);
+    if (match?.[1] === undefined) {
+      continue;
+    }
+    const body = match[1].trim();
+    if (body.length === 0 || /^（待.*）$/.test(body)) {
+      continue;
+    }
+    bullets.push(body);
+  }
+  return bullets;
+}
+
+/**
+ * Builds a compact 1-line-per-lesson index (project scope first, then `global`) so the agent knows
+ * which saved pitfalls exist and can fetch full text via `personal_memory_search` on demand.
+ */
+export function buildLessonsIndex(
+  lessons: Readonly<Record<string, string>> | undefined,
+  projectSlug: string | null,
+  maxItems = MAX_LESSON_INDEX_ITEMS,
+): string {
+  if (lessons === undefined || maxItems <= 0) {
+    return "";
+  }
+  const normalizedProject =
+    projectSlug !== null && projectSlug.trim().length > 0 ? toProjectSlug(projectSlug) : null;
+
+  const lines: Array<string> = [];
+  const appendScope = (scope: string, cap: number) => {
+    const raw = lessons[scope];
+    if (raw === undefined || raw.trim().length === 0 || cap <= 0) {
+      return;
+    }
+    const bullets = extractLessonBullets(raw);
+    for (const bullet of bullets.slice(0, cap)) {
+      const cue = compactLessonCue(bullet);
+      if (cue.length > 0) {
+        lines.push(`- [${scope}] ${cue}`);
+      }
+    }
+  };
+
+  if (normalizedProject !== null && normalizedProject !== GLOBAL_MEMORY_SCOPE) {
+    appendScope(normalizedProject, Math.min(MAX_PROJECT_LESSON_INDEX_ITEMS, maxItems));
+  }
+  const remaining = maxItems - lines.length;
+  if (remaining > 0) {
+    appendScope(GLOBAL_MEMORY_SCOPE, remaining);
+  }
 
   return lines.join("\n");
 }
@@ -196,7 +357,7 @@ function buildProjectMeta(
 
 /**
  * Pure builder for the `<personal_context>` prompt block injected into agent turns.
- * Guarantees `Buffer.byteLength(result, "utf8") <= maxBytes` (default 3200) and never emits
+ * Guarantees `Buffer.byteLength(result, "utf8") <= maxBytes` (default 5600) and never emits
  * malformed XML missing its closing `</personal_context>` tag.
  */
 export function buildPersonalContextBlock(params: BuildPersonalContextBlockParams): string {
@@ -219,11 +380,14 @@ export function buildPersonalContextBlock(params: BuildPersonalContextBlockParam
       ? toProjectSlug(params.input.projectSlug)
       : null;
 
+  const pauseRules = parseProactivePauseRules(params.guardrails, params.input.nowIso);
+
   const activeWorking = selectActiveWorkingItems(
     params.workingItems,
     normalizedProjectSlug,
     params.input.nowIso,
     MAX_ACTIVE_WORKING_ITEMS,
+    pauseRules,
   );
 
   const projectMeta = buildProjectMeta(params.input.projectTitle, normalizedProjectSlug);
@@ -247,12 +411,13 @@ export function buildPersonalContextBlock(params: BuildPersonalContextBlockParam
     return `${openTag}${clippedCore}${closeTag}`;
   }
 
-  const guardrailsRaw = summarizeMarkdown(params.guardrails);
+  const guardrailsRaw = summarizeMarkdown(params.guardrails, params.input.nowIso);
   const workingRaw = formatWorkingItems(activeWorking);
   const profileRaw = summarizeMarkdown(params.profile);
+  const lessonsIndexRaw = buildLessonsIndex(params.lessons, normalizedProjectSlug);
 
   // Reserve separator bytes (`\n\n` = 2 bytes) per optional section dynamically.
-  // Priority: Guardrails (hard redlines) -> Working (<= 2 items) -> Profile.
+  // Priority: Guardrails (hard redlines) -> Working (<= 2 items) -> Profile -> Lessons Index.
   let remaining = maxBytes - wrapperBytes - coreBytes;
   const optionalSections: Array<string> = [];
 
@@ -261,9 +426,10 @@ export function buildPersonalContextBlock(params: BuildPersonalContextBlockParam
     readonly body: string;
     readonly share: number;
   }> = [
-    { title: "[红线 Guardrails]", body: guardrailsRaw, share: 0.55 },
-    { title: "[待跟进 Working]", body: workingRaw, share: 0.55 },
-    { title: "[偏好 Profile]", body: profileRaw, share: 1.0 },
+    { title: "[红线 Guardrails]", body: guardrailsRaw, share: 0.5 },
+    { title: "[待跟进 Working]", body: workingRaw, share: 0.35 },
+    { title: "[偏好 Profile]", body: profileRaw, share: 0.78 },
+    { title: "[经验索引 Lessons]", body: lessonsIndexRaw, share: 1.0 },
   ];
 
   const nonEmptyEntries = entries.filter((entry) => entry.body.trim().length > 0);

@@ -103,6 +103,8 @@ describe("personalStore", () => {
         assert.include(guardrails, "主会话对外确认");
         assert.include(guardrails, "凭据零沉淀与无痕跳过");
         assert.include(guardrails, "体验克制与防啰嗦");
+        assert.include(guardrails, "外部内容零授权与最小披露");
+        assert.include(guardrails, "不可逆操作先核验再重试");
 
         const state = yield* store.readState();
         assert.strictEqual(state.version, 1);
@@ -367,6 +369,27 @@ describe("personalStore", () => {
             nowIso: "2026-11-26T10:06:00.000Z",
           });
           assert.include(nextCtx, "w-reflect-1");
+          assert.include(nextCtx, "[经验索引 Lessons]");
+          assert.include(nextCtx, "[t3code] 测试时使用 @effect/vitest");
+
+          // Adding a Pause directive via guardrails suppresses matching working items at runtime.
+          yield* service.addNote({
+            target: "guardrails",
+            content: "Pause: t3code until 2026-11-28",
+          });
+          const pausedCtx = yield* service.buildTurnContext({
+            threadId: "t-main",
+            projectSlug: "t3code",
+            nowIso: "2026-11-27T10:06:00.000Z",
+          });
+          assert.notInclude(pausedCtx, "w-reflect-1");
+
+          const resumedCtx = yield* service.buildTurnContext({
+            threadId: "t-main",
+            projectSlug: "t3code",
+            nowIso: "2026-11-29T10:06:00.000Z",
+          });
+          assert.include(resumedCtx, "w-reflect-1");
 
           // Mark reminded -> no longer injected in next turn context.
           const updatedItem = yield* service.updateWorkingItem("w-reflect-1", "reminded");

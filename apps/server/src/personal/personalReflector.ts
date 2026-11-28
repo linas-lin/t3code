@@ -734,13 +734,16 @@ export function buildIncrementalReflectionPrompt(params: {
 2. 在 \`transcription\` 字符串内部，使用下列 XML 标签分节表达更新；若无任何值得记录的变化，输出 \`{"transcription": ""}\`。
 3. 叙述统一使用中文，业务专有名词、产品名称、技术框架、代码标识符与配置名保留英文原词。
 4. **绝对禁止**写入任何密码、Token、API Key、Cookie、私钥或敏感业务凭据。
-5. 宁缺毋滥：不记录一次性闲聊、临时调试流水账或已存在于当前记忆中的重复内容。
+5. 宁缺毋滥（记忆不是工作日志）：只沉淀跨会话持久认知、明确偏好纠偏、踩坑根因与未闭环事项；不记录一次性闲聊、单次执行流水账或已存在的重复内容。
+6. **冲突对账（Reconcile）**：若新对话推翻或更新了已有偏好/经验，优先直接替换修正旧条目（使用 \`<profile_replace>\` 或对未截断 scope 使用 \`<lesson_replace>\`），不要保留相互矛盾的新旧版本。
 
 ## 支持的 XML 标签（写在 transcription 字段内）
 - \`<profile_replace>...</profile_replace>\`
-  - 仅当对话中出现**新的长期稳定偏好、协作习惯或明确纠偏**时输出；输出更新后的完整 \`profile.md\` Markdown（保留原有有效内容与用户手写偏好，总计控制在 1500 字以内）。无变化时请完全省略此标签。
+  - 仅当对话中出现**新的长期稳定偏好、明确纠偏或当前主线重心变化**时输出；输出更新后的完整 \`profile.md\` Markdown（保留原有有效内容与用户手写偏好，**总计控制在 700 字以内**以保证每轮完整注入不截断）。可在文末保留 \`## 近期校准\`（最多 3 条、记录近 7 天高频纠偏或当前活跃重心，过期即删）。无变化时请完全省略此标签。
 - \`<lesson scope="global|project-slug">...</lesson>\`
-  - 可输出多条；仅记录真正有复用价值的踩坑、根因定位、架构/决策取舍。每条简洁精炼（1~3 句）；跨项目通用用 \`scope="global"\`，项目专属用对应 \`project-slug\`。
+  - 可输出多条；仅记录真正有复用价值的踩坑、根因定位、架构/决策取舍。每条简洁精炼（1~2 句），**首句先给出清晰主题词**（便于按需索引触发），末尾可附 \`[YYYY-MM-DD]\` 日期便于溯源；跨项目通用用 \`scope="global"\`，项目专属用对应 \`project-slug\`。
+- \`<lesson_replace scope="global|project-slug">...</lesson_replace>\`
+  - 仅当新对话明确推翻或更新了对应 scope 已有经验（且该 scope 在快照中未被截断）时使用，输出对账去重后的完整 Markdown（保留标题）。无冲突无需使用。
 - \`<working_upsert id="optional" priority="high|medium|low" scope="global|project-slug" expires="YYYY-MM-DD|none" threads="id1,id2">...</working_upsert>\`
   - 仅记录明确的未闭环跟进事项或跨 Thread 暗线。更新已有项时填写对应 \`id\`，新建时省略 \`id\` 或填 \`optional\`；\`expires\` 默认建议 7 天后（${defaultExpiry}），长期项可填 \`none\`。
 - \`<working_close id="W-xxx" status="done|dismissed" />\`
@@ -810,13 +813,13 @@ export function buildDailyCompactPrompt(params: {
 1. **只能输出一个合法的 JSON 对象**：\`{"transcription": "<你的标签化内容>"}\`。不要输出 Markdown 代码块（如 \`\`\`json）、不要输出任何 JSON 以外的前后缀说明。
 2. 在 \`transcription\` 字符串内部，使用下列 XML 标签分节表达整理结果；如果当前记忆已经很精炼无需任何改动，输出 \`{"transcription": ""}\`。
 3. 叙述统一使用中文，专有名词与代码标识符保留英文原词；严禁写入任何敏感凭据。
-4. 保留用户明确手写的稳定偏好与重要结论，不要随意删掉有效信息，只合并重复、去除过时噪音。
+4. 保留用户明确手写的稳定偏好与重要结论，不要随意删掉有效信息，只合并重复、消除相互矛盾的旧结论（以更新或更具体的为准）并去除过时噪音。
 
 ## 支持的 XML 标签（写在 transcription 字段内）
 - \`<profile_replace>...</profile_replace>\`
-  - 当 \`profile.md\` 存在重复条目、冗长表述或超过 1500 字时，输出压缩整理后的完整 \`profile.md\`（<= 1500 字）。无需调整则省略。
+  - 当 \`profile.md\` 存在重复条目、冗长表述或超过 700 字时，输出压缩整理后的完整 \`profile.md\`（**<= 700 字**以保证每轮完整注入不截断）。同步梳理文末 \`## 近期校准\`（最多 3 条；已沉淀为长期偏好的并入正文，过时的清理）。无需调整则省略。
 - \`<lesson_replace scope="global|project-slug">...</lesson_replace>\`
-  - 可输出多个（按 scope）；当某个 scope 的 lessons 存在重复、碎片化或可归并条目时，输出整理后的完整 Markdown（保留标题）。无需调整的 scope 必须省略。
+  - 可输出多个（按 scope）；当某个 scope 的 lessons 存在重复、碎片化、相互冲突或可归并条目时，输出整理后的完整 Markdown（保留标题；每条首句带清晰主题词便于索引提取，有日期标记的尽量保留）。无需调整的 scope 必须省略。
 - \`<working_close id="W-xxx" status="done|dismissed" />\`
   - 对明显已过期、重复或已闭环的 \`open\` working 项输出关闭标签（已完成用 \`done\`，过期或冗余用 \`dismissed\`）。
 
