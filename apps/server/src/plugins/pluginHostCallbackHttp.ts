@@ -1,6 +1,7 @@
 import {
   ChatAttachmentId,
   CommandId,
+  DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
   isProviderSendTurnSupportedImageMimeType,
   MessageId,
@@ -8,6 +9,7 @@ import {
   ProjectId,
   PROVIDER_DISPLAY_NAMES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  ProviderInteractionMode,
   RuntimeMode,
   ThreadId,
   toThreadGroupTag,
@@ -53,6 +55,7 @@ const TERMINAL_RUN_STATUSES = new Set<OrchestrationV2Run["status"]>([
 
 const decodeModelSelection = Schema.decodeUnknownOption(ModelSelection);
 const decodeRuntimeMode = Schema.decodeUnknownOption(RuntimeMode);
+const decodeInteractionMode = Schema.decodeUnknownOption(ProviderInteractionMode);
 const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotFoundError);
 
 const jsonNoStore = (body: unknown, status = 200) =>
@@ -75,6 +78,101 @@ const pluginErrorResponse = (error: PluginError) =>
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseWorkspaceStrategy(
+  raw: unknown,
+):
+  | { readonly ok: true; readonly value: ThreadLaunchService.ThreadLaunchWorkspaceStrategy }
+  | { readonly ok: false; readonly error: string } {
+  if (raw === undefined) {
+    return { ok: true, value: { type: "root" } };
+  }
+  if (!isRecord(raw)) {
+    return { ok: false, error: "Field 'workspaceStrategy' must be an object." };
+  }
+  if (raw.type === "root") {
+    if (
+      raw.branch !== undefined &&
+      (typeof raw.branch !== "string" || raw.branch.trim().length === 0)
+    ) {
+      return {
+        ok: false,
+        error: "Field 'workspaceStrategy.branch' must be a non-empty string.",
+      };
+    }
+    return {
+      ok: true,
+      value: {
+        type: "root",
+        ...(raw.branch !== undefined ? { branch: raw.branch.trim() } : {}),
+      },
+    };
+  }
+  if (raw.type === "existing_worktree") {
+    if (typeof raw.worktreePath !== "string" || raw.worktreePath.trim().length === 0) {
+      return {
+        ok: false,
+        error: "Field 'workspaceStrategy.worktreePath' must be a non-empty string.",
+      };
+    }
+    if (
+      raw.branch !== undefined &&
+      (typeof raw.branch !== "string" || raw.branch.trim().length === 0)
+    ) {
+      return {
+        ok: false,
+        error: "Field 'workspaceStrategy.branch' must be a non-empty string.",
+      };
+    }
+    return {
+      ok: true,
+      value: {
+        type: "existing_worktree",
+        worktreePath: raw.worktreePath.trim(),
+        ...(raw.branch !== undefined ? { branch: raw.branch.trim() } : {}),
+      },
+    };
+  }
+  if (raw.type === "worktree") {
+    if (
+      raw.baseRef !== undefined &&
+      (typeof raw.baseRef !== "string" || raw.baseRef.trim().length === 0)
+    ) {
+      return {
+        ok: false,
+        error: "Field 'workspaceStrategy.baseRef' must be a non-empty string.",
+      };
+    }
+    if (
+      raw.branch !== undefined &&
+      (typeof raw.branch !== "string" || raw.branch.trim().length === 0)
+    ) {
+      return {
+        ok: false,
+        error: "Field 'workspaceStrategy.branch' must be a non-empty string.",
+      };
+    }
+    if (raw.startFromOrigin !== undefined && typeof raw.startFromOrigin !== "boolean") {
+      return {
+        ok: false,
+        error: "Field 'workspaceStrategy.startFromOrigin' must be a boolean.",
+      };
+    }
+    return {
+      ok: true,
+      value: {
+        type: "worktree",
+        baseRef: raw.baseRef !== undefined ? raw.baseRef.trim() : "HEAD",
+        ...(raw.branch !== undefined ? { branch: raw.branch.trim() } : {}),
+        ...(raw.startFromOrigin !== undefined ? { startFromOrigin: raw.startFromOrigin } : {}),
+      },
+    };
+  }
+  return {
+    ok: false,
+    error: "Field 'workspaceStrategy.type' must be 'root', 'worktree', or 'existing_worktree'.",
+  };
 }
 
 interface RawAttachmentInput {
@@ -490,6 +588,27 @@ export const layer = Layer.unwrap(
           runtimeMode = decodedMode.value;
         }
 
+        let interactionMode = DEFAULT_PROVIDER_INTERACTION_MODE;
+        if (body.interactionMode !== undefined) {
+          const decodedInteractionMode = decodeInteractionMode(body.interactionMode);
+          if (Option.isNone(decodedInteractionMode)) {
+            return jsonNoStore(
+              { error: "Field 'interactionMode' is invalid.", code: "invalid_request" },
+              400,
+            );
+          }
+          interactionMode = decodedInteractionMode.value;
+        }
+
+        const parsedWorkspaceStrategy = parseWorkspaceStrategy(body.workspaceStrategy);
+        if (!parsedWorkspaceStrategy.ok) {
+          return jsonNoStore(
+            { error: parsedWorkspaceStrategy.error, code: "invalid_request" },
+            400,
+          );
+        }
+        const workspaceStrategy = parsedWorkspaceStrategy.value;
+
         const parsedAttachments = parseAttachmentsInput(body.attachments);
         if (!parsedAttachments.ok) {
           return jsonNoStore({ error: parsedAttachments.error, code: "invalid_request" }, 400);
@@ -591,8 +710,8 @@ export const layer = Layer.unwrap(
             titleRenamed: trimmedTitle.length > 0,
             modelSelection,
             runtimeMode,
-            interactionMode: "default",
-            workspaceStrategy: { type: "root" },
+            interactionMode,
+            workspaceStrategy,
             initialMessage: {
               messageId,
               text: body.prompt,
@@ -634,10 +753,29 @@ export const layer = Layer.unwrap(
           }
         }
 
+        const launchedShell = yield* threadManagement
+          .getThreadShell(launchedThreadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        const projectedThread = launchResult.success.projection?.thread;
+        const worktreePath =
+          typeof launchedShell?.worktreePath === "string"
+            ? launchedShell.worktreePath
+            : typeof projectedThread?.worktreePath === "string"
+              ? projectedThread.worktreePath
+              : null;
+        const branch =
+          typeof launchedShell?.branch === "string"
+            ? launchedShell.branch
+            : typeof projectedThread?.branch === "string"
+              ? projectedThread.branch
+              : null;
+
         return jsonNoStore({
           threadId: launchedThreadId,
           commandId,
           messageId,
+          worktreePath,
+          branch,
         });
       }),
     );
@@ -895,11 +1033,16 @@ export const layer = Layer.unwrap(
                   resolved.finalRun.status === "completed"
                     ? null
                     : `Run ended with status "${resolved.finalRun.status}".`;
+                const latestShell = yield* threadManagement
+                  .getThreadShell(threadId)
+                  .pipe(Effect.orElseSucceed(() => shellResult.success));
                 return jsonNoStore({
                   status: resolved.finalRun.status,
                   runId: resolved.finalRun.id,
                   assistantText,
                   error,
+                  worktreePath: latestShell?.worktreePath ?? null,
+                  branch: latestShell?.branch ?? null,
                 });
               }
             }
@@ -915,11 +1058,16 @@ export const layer = Layer.unwrap(
 
           const nowMs = yield* Clock.currentTimeMillis;
           if (nowMs >= deadlineMs) {
+            const latestShell = yield* threadManagement
+              .getThreadShell(threadId)
+              .pipe(Effect.orElseSucceed(() => shellResult.success));
             return jsonNoStore({
               status: "timeout",
               runId: lastSeenRun?.id ?? requestedRunId ?? null,
               assistantText: null,
               error: "Timed out waiting for run completion.",
+              worktreePath: latestShell?.worktreePath ?? null,
+              branch: latestShell?.branch ?? null,
             });
           }
 
@@ -929,10 +1077,58 @@ export const layer = Layer.unwrap(
       }),
     );
 
+    const getThreadRoute = HttpRouter.add(
+      "GET",
+      `${ROUTE_PREFIX}/threads/:threadId`,
+      Effect.gen(function* () {
+        const auth = yield* authenticateHostCallback("threads").pipe(Effect.result);
+        if (auth._tag === "Failure") {
+          return pluginErrorResponse(auth.failure);
+        }
+
+        const params = yield* HttpRouter.params;
+        const rawThreadId = params.threadId?.trim() ?? "";
+        if (rawThreadId.length === 0) {
+          return jsonNoStore(
+            { error: "Missing threadId parameter.", code: "invalid_request" },
+            400,
+          );
+        }
+        const threadId = ThreadId.make(rawThreadId);
+
+        const shellResult = yield* threadManagement.getThreadShell(threadId).pipe(Effect.result);
+        if (shellResult._tag === "Failure") {
+          return jsonNoStore(
+            {
+              error: `Failed to look up thread: ${shellResult.failure.message}`,
+              code: "internal_error",
+            },
+            500,
+          );
+        }
+        const shell = shellResult.success;
+        if (shell === null) {
+          return jsonNoStore(
+            { error: `Thread "${threadId}" was not found.`, code: "not_found" },
+            404,
+          );
+        }
+
+        return jsonNoStore({
+          threadId: shell.id,
+          projectId: shell.projectId,
+          title: shell.title,
+          worktreePath: shell.worktreePath ?? null,
+          branch: shell.branch ?? null,
+        });
+      }),
+    );
+
     return Layer.mergeAll(
       projectsRoute,
       providersRoute,
       createThreadRoute,
+      getThreadRoute,
       sendMessageRoute,
       waitForRunRoute,
     );

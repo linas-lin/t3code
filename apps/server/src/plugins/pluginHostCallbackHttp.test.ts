@@ -294,13 +294,30 @@ function createHarness() {
         );
       }
       const threadId = input.threadId ?? ThreadId.make("generated-thread");
+      const worktreePath =
+        input.workspaceStrategy.type === "existing_worktree"
+          ? input.workspaceStrategy.worktreePath
+          : input.workspaceStrategy.type === "worktree"
+            ? `/tmp/worktrees/${threadId}`
+            : null;
+      const branch =
+        input.workspaceStrategy.branch ??
+        (input.workspaceStrategy.type === "worktree" ? `t3/${threadId}` : null);
       state.threadShells.set(threadId, {
         id: threadId,
         projectId: input.projectId,
+        worktreePath,
+        branch,
       } as OrchestrationV2ThreadShell);
       return Effect.succeed({
         threadId,
         projection: {
+          thread: {
+            id: threadId,
+            projectId: input.projectId,
+            worktreePath,
+            branch,
+          },
           runs: [],
         } as unknown as ThreadLaunchService.ThreadLaunchResult["projection"],
         resumed: false,
@@ -525,16 +542,22 @@ describe("pluginHostCallbackHttp", () => {
             threadId: string;
             commandId: string;
             messageId: string;
+            worktreePath: string | null;
+            branch: string | null;
           };
           expect(created.threadId).toBeTruthy();
           expect(created.commandId.startsWith("plugin:ct-slack-relay:launch:")).toBe(true);
           expect(created.messageId.startsWith("plugin:ct-slack-relay:msg:")).toBe(true);
+          expect(created.worktreePath).toBeNull();
+          expect(created.branch).toBeNull();
 
           expect(harness.state.launchedInputs).toHaveLength(1);
           const launchCall = harness.state.launchedInputs[0]!;
           expect(launchCall.projectId).toBe("proj-1");
           expect(launchCall.title).toBe("Slack #general");
           expect(launchCall.runtimeMode).toBe(DEFAULT_RUNTIME_MODE);
+          expect(launchCall.interactionMode).toBe("default");
+          expect(launchCall.workspaceStrategy).toEqual({ type: "root" });
           expect(launchCall.modelSelection).toEqual({
             instanceId: "codex",
             model: "gpt-6-astra",
@@ -656,6 +679,190 @@ describe("pluginHostCallbackHttp", () => {
   );
 
   it.live(
+    "validates and forwards workspaceStrategy and interactionMode and returns worktreePath and branch",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const harness = createHarness();
+          const { handler } = yield* harness.acquire();
+
+          const headers = {
+            "x-ct-plugin-id": "ct-slack-relay",
+            "x-ct-plugin-token": "valid-secret-token",
+            "content-type": "application/json",
+          };
+
+          const postThread = (payload: Record<string, unknown>) =>
+            Effect.promise(() =>
+              handler(
+                new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify(payload),
+                }),
+              ),
+            );
+
+          // 1. Defaults: workspaceStrategy -> { type: "root" }, interactionMode -> "default"
+          const defaultRes = yield* postThread({
+            projectId: "proj-1",
+            prompt: "Default launch",
+          });
+          expect(defaultRes.status).toBe(200);
+          const defaultBody = (yield* Effect.promise(() => defaultRes.json())) as {
+            threadId: string;
+            worktreePath: string | null;
+            branch: string | null;
+          };
+          expect(defaultBody.worktreePath).toBeNull();
+          expect(defaultBody.branch).toBeNull();
+          expect(harness.state.launchedInputs[0]!.workspaceStrategy).toEqual({ type: "root" });
+          expect(harness.state.launchedInputs[0]!.interactionMode).toBe("default");
+
+          // 2. Explicit worktree strategy with baseRef, branch, startFromOrigin + interactionMode: "plan"
+          const worktreeRes = yield* postThread({
+            projectId: "proj-1",
+            prompt: "Plan in new worktree",
+            interactionMode: "plan",
+            workspaceStrategy: {
+              type: "worktree",
+              baseRef: " origin/main ",
+              branch: " feat/demo ",
+              startFromOrigin: true,
+            },
+          });
+          expect(worktreeRes.status).toBe(200);
+          const worktreeBody = (yield* Effect.promise(() => worktreeRes.json())) as {
+            threadId: string;
+            worktreePath: string | null;
+            branch: string | null;
+          };
+          expect(worktreeBody.worktreePath).toBe(`/tmp/worktrees/${worktreeBody.threadId}`);
+          expect(worktreeBody.branch).toBe("feat/demo");
+          expect(harness.state.launchedInputs[1]!.interactionMode).toBe("plan");
+          expect(harness.state.launchedInputs[1]!.workspaceStrategy).toEqual({
+            type: "worktree",
+            baseRef: "origin/main",
+            branch: "feat/demo",
+            startFromOrigin: true,
+          });
+
+          // 3. Worktree strategy without baseRef defaults baseRef to "HEAD"
+          const worktreeDefaultBaseRes = yield* postThread({
+            projectId: "proj-1",
+            prompt: "Worktree with default baseRef",
+            workspaceStrategy: { type: "worktree" },
+          });
+          expect(worktreeDefaultBaseRes.status).toBe(200);
+          const worktreeDefaultBaseBody = (yield* Effect.promise(() =>
+            worktreeDefaultBaseRes.json(),
+          )) as {
+            threadId: string;
+            worktreePath: string | null;
+            branch: string | null;
+          };
+          expect(worktreeDefaultBaseBody.worktreePath).toBe(
+            `/tmp/worktrees/${worktreeDefaultBaseBody.threadId}`,
+          );
+          expect(worktreeDefaultBaseBody.branch).toBe(`t3/${worktreeDefaultBaseBody.threadId}`);
+          expect(harness.state.launchedInputs[2]!.workspaceStrategy).toEqual({
+            type: "worktree",
+            baseRef: "HEAD",
+          });
+
+          // 4. Existing worktree strategy with worktreePath and branch
+          const existingWtRes = yield* postThread({
+            projectId: "proj-1",
+            prompt: "Reuse existing worktree",
+            workspaceStrategy: {
+              type: "existing_worktree",
+              worktreePath: " /tmp/wt-existing ",
+              branch: " feat/existing ",
+            },
+          });
+          expect(existingWtRes.status).toBe(200);
+          const existingWtBody = (yield* Effect.promise(() => existingWtRes.json())) as {
+            threadId: string;
+            worktreePath: string | null;
+            branch: string | null;
+          };
+          expect(existingWtBody.worktreePath).toBe("/tmp/wt-existing");
+          expect(existingWtBody.branch).toBe("feat/existing");
+          expect(harness.state.launchedInputs[3]!.workspaceStrategy).toEqual({
+            type: "existing_worktree",
+            worktreePath: "/tmp/wt-existing",
+            branch: "feat/existing",
+          });
+
+          // 5. Explicit root strategy with optional branch
+          const rootBranchRes = yield* postThread({
+            projectId: "proj-1",
+            prompt: "Root with branch",
+            workspaceStrategy: { type: "root", branch: "main" },
+          });
+          expect(rootBranchRes.status).toBe(200);
+          const rootBranchBody = (yield* Effect.promise(() => rootBranchRes.json())) as {
+            worktreePath: string | null;
+            branch: string | null;
+          };
+          expect(rootBranchBody.worktreePath).toBeNull();
+          expect(rootBranchBody.branch).toBe("main");
+          expect(harness.state.launchedInputs[4]!.workspaceStrategy).toEqual({
+            type: "root",
+            branch: "main",
+          });
+
+          // 6. Invalid workspaceStrategy and interactionMode payloads -> 400 invalid_request
+          const invalidPayloads: ReadonlyArray<Record<string, unknown>> = [
+            { projectId: "proj-1", prompt: "bad", workspaceStrategy: null },
+            { projectId: "proj-1", prompt: "bad", workspaceStrategy: "root" },
+            { projectId: "proj-1", prompt: "bad", workspaceStrategy: { type: "unknown" } },
+            {
+              projectId: "proj-1",
+              prompt: "bad",
+              workspaceStrategy: { type: "root", branch: " " },
+            },
+            {
+              projectId: "proj-1",
+              prompt: "bad",
+              workspaceStrategy: { type: "existing_worktree" },
+            },
+            {
+              projectId: "proj-1",
+              prompt: "bad",
+              workspaceStrategy: { type: "existing_worktree", worktreePath: "   " },
+            },
+            {
+              projectId: "proj-1",
+              prompt: "bad",
+              workspaceStrategy: { type: "worktree", baseRef: "" },
+            },
+            {
+              projectId: "proj-1",
+              prompt: "bad",
+              workspaceStrategy: { type: "worktree", branch: "  " },
+            },
+            {
+              projectId: "proj-1",
+              prompt: "bad",
+              workspaceStrategy: { type: "worktree", startFromOrigin: "yes" },
+            },
+            { projectId: "proj-1", prompt: "bad", interactionMode: "invalid" },
+            { projectId: "proj-1", prompt: "bad", interactionMode: null },
+          ];
+
+          for (const payload of invalidPayloads) {
+            const res = yield* postThread(payload);
+            expect(res.status).toBe(400);
+            const errBody = (yield* Effect.promise(() => res.json())) as { code: string };
+            expect(errBody.code).toBe("invalid_request");
+          }
+          expect(harness.state.launchedInputs).toHaveLength(5);
+        }),
+      ),
+  );
+
+  it.live(
     "waits for runs to reach terminal state, reports failed runs, and respects timeoutMs",
     () =>
       Effect.scoped(
@@ -673,9 +880,12 @@ describe("pluginHostCallbackHttp", () => {
           harness.state.threadShells.set(threadId, {
             id: threadId,
             projectId: PROJECT_1.id,
+            title: "Wait Thread",
+            worktreePath: null,
+            branch: null,
           } as OrchestrationV2ThreadShell);
 
-          // Transition from running -> completed on 2nd poll
+          // Transition from running -> completed on 2nd poll (simulating async worktree preparation)
           const msgId = MessageId.make("plugin:ct-slack-relay:msg:wait-1");
           const runId = RunId.make("run-wait-1");
           harness.state.threadRuns.set(threadId, [
@@ -684,6 +894,13 @@ describe("pluginHostCallbackHttp", () => {
           harness.state.threadMessages.set(threadId, []);
           harness.state.pollHook = (count) => {
             if (count >= 2) {
+              harness.state.threadShells.set(threadId, {
+                id: threadId,
+                projectId: PROJECT_1.id,
+                title: "Wait Thread",
+                worktreePath: "/tmp/alpha/.worktrees/wt-wait",
+                branch: "feat/wait",
+              } as OrchestrationV2ThreadShell);
               harness.state.threadRuns.set(threadId, [
                 makeRun({ id: runId, threadId, userMessageId: msgId, status: "completed" }),
               ]);
@@ -713,7 +930,37 @@ describe("pluginHostCallbackHttp", () => {
             runId: "run-wait-1",
             assistantText: "Final assistant reply",
             error: null,
+            worktreePath: "/tmp/alpha/.worktrees/wt-wait",
+            branch: "feat/wait",
           });
+
+          // Read thread metadata via GET /api/plugins/_host/threads/:threadId
+          const getThreadRes = yield* Effect.promise(() =>
+            handler(
+              new Request(`http://127.0.0.1:3773/api/plugins/_host/threads/${threadId}`, {
+                method: "GET",
+                headers,
+              }),
+            ),
+          );
+          expect(getThreadRes.status).toBe(200);
+          expect(yield* Effect.promise(() => getThreadRes.json())).toEqual({
+            threadId: "thread-wait-1",
+            projectId: "proj-1",
+            title: "Wait Thread",
+            worktreePath: "/tmp/alpha/.worktrees/wt-wait",
+            branch: "feat/wait",
+          });
+
+          const missingThreadRes = yield* Effect.promise(() =>
+            handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads/thread-missing", {
+                method: "GET",
+                headers,
+              }),
+            ),
+          );
+          expect(missingThreadRes.status).toBe(404);
 
           // Failed run returns error string
           const failedRunId = RunId.make("run-failed-1");
