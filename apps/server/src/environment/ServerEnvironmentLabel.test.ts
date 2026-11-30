@@ -115,25 +115,29 @@ it.effect(
       );
 
       const suffixed = yield* resolveServerEnvironmentLabel({ cwdBaseName: "project" }).pipe(
-        Effect.provide(baseLayer),
         Effect.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromEnv({ env: { T3CODE_ENVIRONMENT_LABEL_SUFFIX: "CT" } }),
+          Layer.merge(
+            baseLayer,
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({ env: { T3CODE_ENVIRONMENT_LABEL_SUFFIX: "CT" } }),
+            ),
           ),
         ),
       );
       assert.equal(suffixed, "yihuier-mac (CT)");
 
       const overridden = yield* resolveServerEnvironmentLabel({ cwdBaseName: "project" }).pipe(
-        Effect.provide(baseLayer),
         Effect.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromEnv({
-              env: {
-                T3CODE_ENVIRONMENT_LABEL: "My Custom Mac",
-                T3CODE_ENVIRONMENT_LABEL_SUFFIX: "CT",
-              },
-            }),
+          Layer.merge(
+            baseLayer,
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({
+                env: {
+                  T3CODE_ENVIRONMENT_LABEL: "My Custom Mac",
+                  T3CODE_ENVIRONMENT_LABEL_SUFFIX: "CT",
+                },
+              }),
+            ),
           ),
         ),
       );

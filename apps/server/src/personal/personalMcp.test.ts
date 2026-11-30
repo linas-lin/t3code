@@ -638,6 +638,17 @@ describe("personalMcp", () => {
         expect(created?.remindAt).toBe("2026-12-01T10:30:00.000Z");
         expect(created?.sourceThreadIds).toEqual([callerThreadId]);
 
+        const reminded = yield* callTool("personal_working_update", {
+          id: reminderData.workingId,
+          action: "reminded",
+        });
+        expect(reminded.result.isError).not.toBe(true);
+        expect(reminded.payload).toEqual({
+          found: true,
+          item: { ...created, reminded: true, updatedAt: expect.any(String) },
+        });
+        expect((yield* memory.readSnapshotForReflection()).workingItems).toEqual([]);
+
         const invalidCall = yield* callTool("personal_memory_note", {
           target: "working",
           remindAt: "not-a-timestamp",

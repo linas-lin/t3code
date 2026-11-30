@@ -9,6 +9,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import { PersonalMemoryService, layer as personalMemoryLayer } from "./PersonalMemoryService.ts";
@@ -123,6 +124,8 @@ describe("personalStore", () => {
   it.effect("round-trips structured working items and handles status transitions", () =>
     withTempStore((store) =>
       Effect.gen(function* () {
+        const closedAt = "2026-11-26T12:00:00.000Z";
+        yield* TestClock.setTime(Date.parse(closedAt));
         const sampleItems: ReadonlyArray<WorkingItem> = [
           {
             id: "w-alpha",
@@ -170,8 +173,50 @@ describe("personalStore", () => {
         assert.strictEqual(dismissed.status, "dismissed");
         assert.isTrue(dismissed.reminded);
 
+        yield* store.upsertWorkingItem({ id: "w-gamma", summary: "完成发布检查" });
+        const done = yield* store.updateWorkingItemStatus("w-gamma", "done");
+        assert.isNotNull(done);
+        assert.strictEqual(done.status, "done");
+        assert.isTrue(done.reminded);
+        assert.deepStrictEqual(yield* store.readWorkingItems(), [dismissed, sampleItems[1]!, done]);
+
+        yield* store.applyReflectionUpdates({
+          reason: "prune before the retention cutoff",
+          pruneExpiredNowIso: "2026-11-27T11:59:59.999Z",
+        });
+        assert.deepStrictEqual(yield* store.readWorkingItems(), [dismissed, done]);
+
+        yield* store.applyReflectionUpdates({
+          reason: "prune at the retention cutoff",
+          pruneExpiredNowIso: "2026-11-27T12:00:00.000Z",
+        });
+        assert.deepStrictEqual(yield* store.readWorkingItems(), []);
+
         const missing = yield* store.updateWorkingItemStatus("does-not-exist", "done");
         assert.isNull(missing);
+      }),
+    ),
+  );
+
+  it.effect("removes scheduled reminders on update and returns the updated item", () =>
+    withTempStore((store) =>
+      Effect.gen(function* () {
+        const updatedAt = "2026-11-30T10:00:00.000Z";
+        yield* TestClock.setTime(Date.parse(updatedAt));
+        const actions = [
+          ["done", "done"],
+          ["dismiss", "dismissed"],
+          ["reminded", "open"],
+        ] as const;
+        for (const [action, status] of actions) {
+          const { item } = yield* store.upsertWorkingItem({
+            remindAt: "2026-11-30T09:30:00.000Z",
+            summary: "查看发布单",
+          });
+          const updated = yield* store.updateWorkingItemStatus(item.id, action);
+          assert.deepStrictEqual(updated, { ...item, status, reminded: true, updatedAt });
+          assert.deepStrictEqual(yield* store.readWorkingItems(), []);
+        }
       }),
     ),
   );
@@ -695,6 +740,14 @@ describe("personalStore", () => {
           );
           yield* store.upsertWorkingItem(
             {
+              id: "w-reminder-to-close",
+              remindAt: "2026-11-26T11:00:00.000Z",
+              summary: "等待反思关闭的定时提醒",
+            },
+            "seed reminder",
+          );
+          yield* store.upsertWorkingItem(
+            {
               id: "w-expired",
               priority: "low",
               scope: "global",
@@ -740,7 +793,10 @@ describe("personalStore", () => {
               t3code: ["无冲突的 t3code 追加也应保留在最新内容之后"],
             },
             pruneExpiredNowIso: "2026-11-26T12:00:00.000Z",
-            workingClosures: [{ id: "w-to-close", status: "done" }],
+            workingClosures: [
+              { id: "w-to-close", status: "done" },
+              { id: "w-reminder-to-close", status: "dismissed" },
+            ],
             workingItemsUpsert: [
               {
                 id: "w-reflected-new",
@@ -774,11 +830,14 @@ describe("personalStore", () => {
           assert.isTrue(
             finalWorking.some((item) => item.summary.includes("主会话并发新增的紧急跟进项")),
           );
-          assert.strictEqual(finalWorking.find((item) => item.id === "w-to-close")?.status, "done");
-          assert.strictEqual(
-            finalWorking.find((item) => item.id === "w-expired")?.status,
-            "dismissed",
-          );
+          const closed = finalWorking.find((item) => item.id === "w-to-close");
+          assert.strictEqual(closed?.status, "done");
+          assert.isTrue(closed?.reminded);
+          assert.isUndefined(finalWorking.find((item) => item.id === "w-reminder-to-close"));
+          const expired = finalWorking.find((item) => item.id === "w-expired");
+          assert.strictEqual(expired?.status, "dismissed");
+          assert.isTrue(expired?.reminded);
+          assert.strictEqual(expired?.updatedAt, "2026-11-26T12:00:00.000Z");
           assert.strictEqual(
             finalWorking.find((item) => item.id === "w-reflected-new")?.status,
             "open",
@@ -876,8 +935,11 @@ describe("personalStore", () => {
           });
           assert.strictEqual(created.item.remindAt, "2026-11-30T09:30:00.000Z");
 
-          // Mark reminded=true, then upsert with a future remindAt -> must reset reminded=false
-          yield* store.updateWorkingItemStatus("w-rem-1", "reminded");
+          // A future upsert resets the reminded flag on a legacy row.
+          yield* store.writeWorkingItems(
+            [{ ...created.item, reminded: true }],
+            "seed legacy reminder",
+          );
           const rescheduled = yield* store.upsertWorkingItem({
             id: "w-rem-1",
             remindAt: "2099-01-01T10:00:00.000Z",
@@ -886,13 +948,12 @@ describe("personalStore", () => {
           assert.strictEqual(rescheduled.item.remindAt, "2099-01-01T10:00:00.000Z");
           assert.isFalse(rescheduled.item.reminded);
 
-          // Snooze reopens a dismissed/done reminder and clears reminded
-          yield* store.updateWorkingItemStatus("w-rem-1", "done");
           const snoozed = yield* store.snoozeWorkingItem("w-rem-1", "2026-11-30T09:45:00.000Z");
           assert.isNotNull(snoozed);
           assert.strictEqual(snoozed.status, "open");
           assert.isFalse(snoozed.reminded);
           assert.strictEqual(snoozed.remindAt, "2026-11-30T09:45:00.000Z");
+          assert.deepStrictEqual(yield* store.readWorkingItems(), [snoozed]);
 
           // Add more reminders to verify sorting, expiration, future filtering, and Pause rules
           yield* store.upsertWorkingItem({
@@ -953,6 +1014,15 @@ describe("personalStore", () => {
             "2026-11-30T10:00:00.000Z",
           );
           assert.deepStrictEqual(pausedAll, []);
+
+          yield* store.applyReflectionUpdates({
+            reason: "prune expired reminders",
+            pruneExpiredNowIso: "2026-11-30T10:00:00.000Z",
+          });
+          assert.deepStrictEqual(
+            yield* store.readWorkingItems(),
+            allItems.filter((item) => item.id !== "w-rem-expired"),
+          );
         }),
       ),
   );

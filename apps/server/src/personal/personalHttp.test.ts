@@ -251,9 +251,9 @@ describe("personalHttp", () => {
         const doneBody = (yield* Effect.promise(() => doneRes.json())) as {
           readonly item: WorkingItem;
         };
-        expect(doneBody.item.status).toBe("done");
+        expect(doneBody.item).toMatchObject({ id: seeded.id2, status: "done", reminded: true });
 
-        // Dismiss first item -> transitions to dismissed
+        // Dismiss the snoozed item.
         const dismissRes = yield* Effect.promise(() =>
           webHandler.handler(
             new Request(`http://127.0.0.1:3773/api/personal/reminders/${seeded.id1}`, {
@@ -267,7 +267,17 @@ describe("personalHttp", () => {
         const dismissBody = (yield* Effect.promise(() => dismissRes.json())) as {
           readonly item: WorkingItem;
         };
-        expect(dismissBody.item.status).toBe("dismissed");
+        expect(dismissBody.item).toEqual({
+          ...snoozeBody.item,
+          status: "dismissed",
+          reminded: true,
+          updatedAt: expect.any(String),
+        });
+
+        const snapshot = yield* PersonalMemoryService.PersonalMemoryService.use((memory) =>
+          memory.readSnapshotForReflection(),
+        ).pipe(Effect.provide(memoryLayer));
+        expect(snapshot.workingItems.map((item) => item.summary)).toEqual(["未来的提醒"]);
 
         // Invalid action & missing id
         const invalidRes = yield* Effect.promise(() =>

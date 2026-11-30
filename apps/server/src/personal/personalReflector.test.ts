@@ -533,7 +533,19 @@ describe("personalReflector pure functions", () => {
     const snapshot: ReflectionSnapshot = {
       guardrails: "# Guardrails\n- 禁止对外操作\n",
       profile: "# Profile\n- 偏好简洁中文结论\n",
-      workingItems: [],
+      workingItems: (["open", "done", "dismissed"] as const).map((status) => ({
+        id: `w-${status}`,
+        status,
+        priority: "medium",
+        scope: "global",
+        reminded: status !== "open",
+        expiresAt: null,
+        remindAt: null,
+        sourceThreadIds: [],
+        createdAt: "2026-11-25T10:00:00.000Z",
+        updatedAt: "2026-11-26T09:00:00.000Z",
+        summary: `Working item: ${status}`,
+      })),
       lessons: { global: "# Global Lessons\n- 经验 1\n" },
       state: {
         version: 1,
@@ -602,6 +614,9 @@ describe("personalReflector pure functions", () => {
     });
     assert.include(compactPromptResult.prompt, "<lesson_replace");
     assert.include(compactPromptResult.prompt, "<working_close");
+    assert.include(compactPromptResult.prompt, "id=w-open");
+    assert.notInclude(compactPromptResult.prompt, "id=w-done");
+    assert.notInclude(compactPromptResult.prompt, "id=w-dismissed");
     assert.isFalse(compactPromptResult.truncatedProfile);
     assert.strictEqual(compactPromptResult.truncatedLessonScopes.size, 0);
   });
@@ -1060,6 +1075,29 @@ describe("PersonalReflectionService integration", () => {
           assert.isTrue(emptyCompact.skipped);
           assert.strictEqual(emptyCompact.reason, "empty_memory");
           assert.strictEqual(harness.generateCalls.length, 0);
+
+          yield* TestClock.setTime(fixedNowMs - 24 * 60 * 60 * 1000);
+          yield* memory.applyReflectionUpdates({
+            reason: "seed closed working items",
+            workingItemsUpsert: [
+              { id: "w-closed", summary: "已完成的普通待办", status: "done", reminded: true },
+              {
+                id: "w-legacy-reminder",
+                summary: "已关闭的历史定时提醒",
+                status: "dismissed",
+                reminded: true,
+                remindAt: "2026-11-25T11:00:00.000Z",
+              },
+            ],
+          });
+          yield* TestClock.setTime(fixedNowMs);
+
+          const pruneOnly = yield* reflection.reflectNow({ mode: "daily_compact" });
+          assert.strictEqual(pruneOnly.reason, "empty_memory");
+          assert.strictEqual(harness.generateCalls.length, 0);
+          const pruned = yield* memory.readSnapshotForReflection();
+          assert.deepStrictEqual(pruned.workingItems, []);
+          assert.strictEqual(pruned.state.lastDailyCompactAt, "2026-11-26T12:00:00.000Z");
 
           // 2. Seed substantive memory + one expired open working item + one stale open item.
           yield* memory.applyReflectionUpdates({
@@ -1835,7 +1873,7 @@ describe("PersonalReflectionService integration", () => {
     },
   );
 
-  it("isDailyCompactDue triggers for expired open items and closed working items older than 14 days, and renderConversationSlicesBounded handles partial/excluded threads cleanly", () => {
+  it("isDailyCompactDue schedules prune-only runs for closed todos and legacy reminders", () => {
     const nowIso = "2026-11-26T12:00:00.000Z";
     const nowMs = Date.parse(nowIso);
 
@@ -1854,8 +1892,8 @@ describe("PersonalReflectionService integration", () => {
           remindAt: null,
           sourceThreadIds: [],
           createdAt: "2026-11-01T00:00:00.000Z",
-          updatedAt: "2026-11-05T00:00:00.000Z",
-          summary: "超过 14 天的已完成事项",
+          updatedAt: "2026-11-25T12:00:00.000Z",
+          summary: "已完成事项",
         },
       ],
       state: {
@@ -1869,19 +1907,25 @@ describe("PersonalReflectionService integration", () => {
     };
     assert.isTrue(isDailyCompactDue(baseSnapshot, nowMs, nowIso, 24 * 60 * 60 * 1000));
 
-    // Recent closed item (< 14 days) with empty template memory should NOT trigger daily compact.
     const recentClosedSnapshot: ReflectionSnapshot = {
       ...baseSnapshot,
       workingItems: [
         {
           ...baseSnapshot.workingItems[0]!,
-          updatedAt: "2026-11-25T00:00:00.000Z",
+          updatedAt: "2026-11-25T12:00:00.001Z",
         },
       ],
     };
     assert.isFalse(isDailyCompactDue(recentClosedSnapshot, nowMs, nowIso, 24 * 60 * 60 * 1000));
+    const legacyReminderSnapshot: ReflectionSnapshot = {
+      ...baseSnapshot,
+      workingItems: [{ ...baseSnapshot.workingItems[0]!, updatedAt: nowIso, remindAt: nowIso }],
+    };
+    assert.isTrue(isDailyCompactDue(legacyReminderSnapshot, nowMs, nowIso, 24 * 60 * 60 * 1000));
+  });
 
-    // Direct unit check on renderConversationSlicesBounded partial boundary.
+  it("renderConversationSlicesBounded tracks partially included and excluded threads", () => {
+    const nowIso = "2026-11-26T12:00:00.000Z";
     const bounded = renderConversationSlicesBounded(
       [
         {

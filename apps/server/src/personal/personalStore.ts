@@ -46,7 +46,7 @@ const WORKING_END_MARKER = "<!-- working-items:end -->";
 const GIT_TIMEOUT = "10 seconds";
 const DEFAULT_SEARCH_LIMIT = 10;
 const MAX_SNIPPET_CHARS = 240;
-const CLOSED_WORKING_RETENTION_DAYS = 14;
+const CLOSED_WORKING_RETENTION_DAYS = 1;
 const PERSONAL_GITIGNORE_ENTRIES = ["state.json", ".tmp-*"] as const;
 
 export function sha256Text(text: string): string {
@@ -199,29 +199,36 @@ function applyWorkingClosures(
   }
   const closureMap = new Map(closures.map((directive) => [directive.id, directive.status]));
   let changed = false;
-  const nextItems = existingItems.map((item) => {
+  const nextItems: Array<WorkingItem> = [];
+  for (const item of existingItems) {
     const nextStatus = closureMap.get(item.id);
     if (nextStatus === undefined) {
-      return item;
+      nextItems.push(item);
+      continue;
+    }
+    if (item.remindAt !== null) {
+      changed = true;
+      continue;
     }
     if (item.status === nextStatus && item.reminded) {
-      return item;
+      nextItems.push(item);
+      continue;
     }
     changed = true;
-    return {
+    nextItems.push({
       ...item,
       status: nextStatus,
       reminded: true,
       updatedAt: nowIso,
-    } satisfies WorkingItem;
-  });
+    });
+  }
   return { items: nextItems, changed };
 }
 
 /**
  * Deterministically prunes working items for daily compaction:
- * - Marks expired `open` items as `dismissed` (and `reminded: true`).
- * - Drops already-closed (`done` / `dismissed`) items older than 14 days (history stays in git).
+ * - Drops expired or closed scheduled reminders.
+ * - Dismisses expired open todos and drops closed todos after 1 day (history stays in git).
  */
 export function pruneExpiredWorkingItems(
   items: ReadonlyArray<WorkingItem>,
@@ -238,7 +245,13 @@ export function pruneExpiredWorkingItems(
   const nextItems: Array<WorkingItem> = [];
 
   for (const item of items) {
-    if (item.status === "open" && isWorkingItemExpired(item.expiresAt, nowIso)) {
+    const expired = item.status === "open" && isWorkingItemExpired(item.expiresAt, nowIso);
+    if (item.remindAt !== null && (expired || item.status !== "open")) {
+      changed = true;
+      continue;
+    }
+
+    if (expired) {
       changed = true;
       nextItems.push({
         ...item,
@@ -1328,7 +1341,10 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
             : action === "done"
               ? { ...existing, status: "done", reminded: true, updatedAt: nowIso }
               : { ...existing, status: "dismissed", reminded: true, updatedAt: nowIso };
-        const nextItems = current.map((item, idx) => (idx === index ? updated : item));
+        const nextItems =
+          existing.remindAt === null
+            ? current.map((item, idx) => (idx === index ? updated : item))
+            : current.toSpliced(index, 1);
         yield* writeWorkingItemsRaw(nextItems);
         return updated;
       }),

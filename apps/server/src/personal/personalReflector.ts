@@ -803,7 +803,8 @@ export function buildDailyCompactPrompt(params: {
   const sanitizedProfile = sanitizePersonalText(snapshot.profile.trim());
   const truncatedProfile = sanitizedProfile.text.length > profileBudget;
   const renderedLessons = renderLessonsForPrompt(snapshot.lessons, true);
-  const renderedWorking = renderWorkingItemsForPrompt(snapshot.workingItems);
+  const openWorking = snapshot.workingItems.filter((item) => item.status === "open");
+  const renderedWorking = renderWorkingItemsForPrompt(openWorking);
 
   const prompt = `你是一个克制、严谨的个人记忆整理与瘦身助手（Personal Agent Daily Compactor）。
 当前时间（UTC ISO）：${nowIso}
