@@ -40,6 +40,13 @@ export interface PersonalMemoryServiceShape {
     id: string,
     action: WorkingUpdateAction,
   ) => Effect.Effect<WorkingItem | null, PersonalStoreError>;
+  readonly snoozeWorkingItem: (
+    id: string,
+    remindAt: string,
+  ) => Effect.Effect<WorkingItem | null, PersonalStoreError>;
+  readonly listDueReminders: (
+    nowIso?: string,
+  ) => Effect.Effect<ReadonlyArray<WorkingItem>, PersonalStoreError>;
   readonly setThreadOptOut: (
     threadId: string,
     optOut: boolean,
@@ -187,6 +194,28 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const snoozeWorkingItem = Effect.fn("PersonalMemoryService.snoozeWorkingItem")(function* (
+    id: string,
+    remindAt: string,
+  ) {
+    return yield* writeLock.withPermit(
+      Effect.gen(function* () {
+        const result = yield* store.snoozeWorkingItem(id, remindAt);
+        initialized = true;
+        return result;
+      }),
+    );
+  });
+
+  const listDueReminders = Effect.fn("PersonalMemoryService.listDueReminders")(function* (
+    nowIso?: string,
+  ) {
+    if (!(yield* isEnabled())) {
+      return [] as ReadonlyArray<WorkingItem>;
+    }
+    return yield* store.listDueReminders(nowIso);
+  });
+
   const setThreadOptOut = Effect.fn("PersonalMemoryService.setThreadOptOut")(function* (
     threadId: string,
     optOut: boolean,
@@ -256,6 +285,8 @@ const make = Effect.gen(function* () {
     searchMemory,
     addNote,
     updateWorkingItem,
+    snoozeWorkingItem,
+    listDueReminders,
     setThreadOptOut,
     isThreadOptOut,
     readState,

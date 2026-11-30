@@ -13395,5 +13395,12 @@
   "d8782dd810739dbd": "Failed to update thread group",
   "2dde592d739be542": "Rename group",
   "acb52f20dc284dce": "Settle all in group",
-  "bfff12c3e88c4a07": "Move to group ({count})"
+  "bfff12c3e88c4a07": "Move to group ({count})",
+  "a82fe23c2599a5e2": "Recordatorio personal",
+  "f8704b9116701aa2": "Recordatorio",
+  "b9e26711fed248ff": "Siguiente recordatorio ({remaining} más)",
+  "f850801e40256cb1": "Atender",
+  "ec0c5b8c019d3ed4": "Posponer 30 minutos",
+  "4bc9b65068566ccd": "Marcar recordatorio como hecho",
+  "d852f7c11dbbd7e1": "Descartar recordatorio"
 }

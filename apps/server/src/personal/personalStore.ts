@@ -13,6 +13,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { parseProactivePauseRules } from "./personalContext.ts";
 import {
   GLOBAL_MEMORY_SCOPE,
   lessonFilePath,
@@ -64,6 +65,12 @@ function parseTimestampMillis(value: string | DateTime.Utc): number | null {
   return Option.isSome(parsed) ? DateTime.toEpochMillis(parsed.value) : null;
 }
 
+const REMINDER_PRIORITY_RANK: Readonly<Record<WorkingPriority, number>> = {
+  high: 0,
+  medium: 1,
+  low: 2,
+};
+
 function isWorkingItemExpired(expiresAt: string | null, nowIso: string): boolean {
   if (expiresAt === null) {
     return false;
@@ -78,6 +85,104 @@ function isWorkingItemExpired(expiresAt: string | null, nowIso: string): boolean
     return expiresMs <= nowMs;
   }
   return trimmed <= nowIso;
+}
+
+function isTimestampDue(targetIso: string, nowIso: string): boolean {
+  const trimmed = targetIso.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+  const targetMs = parseTimestampMillis(trimmed);
+  const nowMs = parseTimestampMillis(nowIso);
+  if (targetMs !== null && nowMs !== null) {
+    return targetMs <= nowMs;
+  }
+  return trimmed <= nowIso;
+}
+
+function isTimestampAfter(targetIso: string, referenceIso: string): boolean {
+  const trimmed = targetIso.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+  const targetMs = parseTimestampMillis(trimmed);
+  const referenceMs = parseTimestampMillis(referenceIso);
+  if (targetMs !== null && referenceMs !== null) {
+    return targetMs > referenceMs;
+  }
+  return trimmed > referenceIso;
+}
+
+function normalizeOptionalTimestamp(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (value === null) {
+    return null;
+  }
+  const trimmed = value.trim().replace(/[|\r\n]+/g, "");
+  return trimmed.length === 0 ? null : trimmed;
+}
+
+function compareTimestampAsc(left: string, right: string): number {
+  const leftMs = parseTimestampMillis(left);
+  const rightMs = parseTimestampMillis(right);
+  if (leftMs !== null && rightMs !== null && leftMs !== rightMs) {
+    return leftMs - rightMs;
+  }
+  return left.localeCompare(right);
+}
+
+/**
+ * Selects open, unexpired reminders whose `remindAt` is due (`<= nowIso`),
+ * respecting `guardrails.md` `Pause` directives, stably sorted by urgency (`high > medium > low`)
+ * and earliest `remindAt`.
+ */
+export function selectDueReminders(
+  workingItems: ReadonlyArray<WorkingItem>,
+  guardrails: string,
+  nowIso: string,
+): ReadonlyArray<WorkingItem> {
+  if (workingItems.length === 0) {
+    return [];
+  }
+  const pauseRules = parseProactivePauseRules(guardrails, nowIso);
+  if (pauseRules.pauseAll) {
+    return [];
+  }
+  return workingItems
+    .filter((item) => {
+      if (item.status !== "open") {
+        return false;
+      }
+      if (item.remindAt === null || !isTimestampDue(item.remindAt, nowIso)) {
+        return false;
+      }
+      if (isWorkingItemExpired(item.expiresAt, nowIso)) {
+        return false;
+      }
+      const itemScope = normalizeMemoryScope(item.scope);
+      if (pauseRules.pausedScopes.has(itemScope)) {
+        return false;
+      }
+      return true;
+    })
+    .toSorted((left, right) => {
+      const priorityDiff =
+        REMINDER_PRIORITY_RANK[left.priority] - REMINDER_PRIORITY_RANK[right.priority];
+      if (priorityDiff !== 0) {
+        return priorityDiff;
+      }
+      const remindDiff = compareTimestampAsc(left.remindAt ?? "", right.remindAt ?? "");
+      if (remindDiff !== 0) {
+        return remindDiff;
+      }
+      const createdDiff = compareTimestampAsc(left.createdAt, right.createdAt);
+      if (createdDiff !== 0) {
+        return createdDiff;
+      }
+      return left.id.localeCompare(right.id);
+    });
 }
 
 /**
@@ -246,6 +351,7 @@ function sanitizeWorkingItem(item: WorkingItem): {
       ...item,
       id: item.id.trim().replace(/[|\r\n\s]+/g, "-"),
       scope: normalizeMemoryScope(item.scope),
+      remindAt: normalizeOptionalTimestamp(item.remindAt) ?? null,
       sourceThreadIds: dedupeStrings(item.sourceThreadIds),
       summary: sanitizedSummary.text,
     },
@@ -277,6 +383,7 @@ export function parseWorkingMarkdown(markdown: string): ReadonlyArray<WorkingIte
     reminded: boolean;
     status: WorkingStatus;
     expiresAt: string | null;
+    remindAt: string | null;
     sourceThreadIds: ReadonlyArray<string>;
     createdAt: string;
     updatedAt: string;
@@ -300,6 +407,7 @@ export function parseWorkingMarkdown(markdown: string): ReadonlyArray<WorkingIte
       reminded: current.reminded,
       status: current.status,
       expiresAt: current.expiresAt,
+      remindAt: current.remindAt,
       sourceThreadIds: current.sourceThreadIds,
       createdAt: current.createdAt,
       updatedAt: current.updatedAt,
@@ -344,6 +452,8 @@ export function parseWorkingMarkdown(markdown: string): ReadonlyArray<WorkingIte
         const reminded = fields.get("reminded") === "true";
         const rawExpires = fields.get("expires") ?? "none";
         const expiresAt = rawExpires === "" || rawExpires === "none" ? null : rawExpires;
+        const rawRemindAt = fields.get("remindAt") ?? fields.get("remind") ?? "none";
+        const remindAt = rawRemindAt === "" || rawRemindAt === "none" ? null : rawRemindAt;
         const rawThreads = fields.get("threads") ?? "none";
         const sourceThreadIds =
           rawThreads === "" || rawThreads === "none" ? [] : dedupeStrings(rawThreads.split(","));
@@ -357,6 +467,7 @@ export function parseWorkingMarkdown(markdown: string): ReadonlyArray<WorkingIte
           reminded,
           status,
           expiresAt,
+          remindAt,
           sourceThreadIds,
           createdAt,
           updatedAt,
@@ -395,8 +506,12 @@ export function serializeWorkingMarkdown(
     .map((item) => {
       const box = checkboxForStatus(item.status);
       const expires = item.expiresAt ?? "none";
+      const remindSegment =
+        item.remindAt !== null && item.remindAt.trim().length > 0
+          ? ` | remindAt=${item.remindAt.trim()}`
+          : "";
       const threads = item.sourceThreadIds.length > 0 ? item.sourceThreadIds.join(",") : "none";
-      const header = `- [${box}] id=${item.id} | priority=${item.priority} | scope=${normalizeMemoryScope(item.scope)} | reminded=${item.reminded ? "true" : "false"} | status=${item.status} | expires=${expires} | threads=${threads} | created=${item.createdAt} | updated=${item.updatedAt}`;
+      const header = `- [${box}] id=${item.id} | priority=${item.priority} | scope=${normalizeMemoryScope(item.scope)} | reminded=${item.reminded ? "true" : "false"} | status=${item.status} | expires=${expires}${remindSegment} | threads=${threads} | created=${item.createdAt} | updated=${item.updatedAt}`;
       const bodyLines = item.summary
         .replace(/\r\n/g, "\n")
         .split("\n")
@@ -609,6 +724,14 @@ export interface PersonalStore {
     action: WorkingUpdateAction,
     reason?: string,
   ) => Effect.Effect<WorkingItem | null, PersonalStoreError>;
+  readonly snoozeWorkingItem: (
+    id: string,
+    remindAt: string,
+    reason?: string,
+  ) => Effect.Effect<WorkingItem | null, PersonalStoreError>;
+  readonly listDueReminders: (
+    nowIso?: string,
+  ) => Effect.Effect<ReadonlyArray<WorkingItem>, PersonalStoreError>;
   readonly readState: () => Effect.Effect<PersonalState, PersonalStoreError>;
   readonly updateState: (
     updater: (current: PersonalState) => PersonalState,
@@ -1098,15 +1221,30 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
         ? items.findIndex((item) => item.id === targetId)
         : -1;
 
+    const normalizedRemindAt = normalizeOptionalTimestamp(input.remindAt);
+
     if (existingIndex >= 0) {
       const existing = items[existingIndex]!;
+      const nextRemindAt =
+        normalizedRemindAt !== undefined ? normalizedRemindAt : existing.remindAt;
+      const shouldResetReminded =
+        normalizedRemindAt !== undefined &&
+        normalizedRemindAt !== null &&
+        isTimestampAfter(normalizedRemindAt, nowIso);
+      const nextReminded =
+        input.reminded !== undefined
+          ? input.reminded
+          : shouldResetReminded
+            ? false
+            : existing.reminded;
       const updated: WorkingItem = {
         id: existing.id,
         priority: input.priority ?? existing.priority,
         scope: input.scope !== undefined ? normalizeMemoryScope(input.scope) : existing.scope,
-        reminded: input.reminded ?? existing.reminded,
+        reminded: nextReminded,
         status: input.status ?? existing.status,
         expiresAt: input.expiresAt !== undefined ? input.expiresAt : existing.expiresAt,
+        remindAt: nextRemindAt,
         sourceThreadIds: dedupeStrings([
           ...existing.sourceThreadIds,
           ...(input.sourceThreadIds ?? []),
@@ -1132,6 +1270,7 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
       reminded: input.reminded ?? false,
       status: input.status ?? "open",
       expiresAt: input.expiresAt ?? null,
+      remindAt: normalizedRemindAt ?? null,
       sourceThreadIds: dedupeStrings(input.sourceThreadIds ?? []),
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -1194,6 +1333,57 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
         return updated;
       }),
     );
+  });
+
+  const snoozeWorkingItem = Effect.fn("personalStore.snoozeWorkingItem")(function* (
+    id: string,
+    remindAt: string,
+    reason?: string,
+  ) {
+    yield* ensureInitialized();
+    const preview = yield* readWorkingItemsRaw();
+    if (!preview.some((item) => item.id === id)) {
+      return null;
+    }
+
+    const normalizedRemindAt = normalizeOptionalTimestamp(remindAt) ?? null;
+
+    return yield* withGitSnapshot(
+      reason ?? `snooze working item ${id}`,
+      Effect.gen(function* () {
+        const current = yield* readWorkingItemsRaw();
+        const index = current.findIndex((item) => item.id === id);
+        if (index < 0) {
+          return null;
+        }
+        const nowIso = yield* nowIsoString();
+        const existing = current[index]!;
+        const updated: WorkingItem = {
+          ...existing,
+          remindAt: normalizedRemindAt,
+          status: "open",
+          reminded: false,
+          updatedAt: nowIso,
+        };
+        const nextItems = current.map((item, idx) => (idx === index ? updated : item));
+        yield* writeWorkingItemsRaw(nextItems);
+        return updated;
+      }),
+    );
+  });
+
+  const listDueReminders = Effect.fn("personalStore.listDueReminders")(function* (nowIso?: string) {
+    const workingRaw = yield* readTextFileIfExists(paths.workingPath, "readWorkingItems");
+    if (workingRaw.trim().length === 0) {
+      return [] as ReadonlyArray<WorkingItem>;
+    }
+    const items = parseWorkingMarkdown(workingRaw);
+    if (items.length === 0) {
+      return [] as ReadonlyArray<WorkingItem>;
+    }
+    const resolvedNowIso = nowIso ?? (yield* nowIsoString());
+    const guardrails = yield* readTextFileIfExists(paths.guardrailsPath, "readGuardrails");
+    return selectDueReminders(items, guardrails, resolvedNowIso);
   });
 
   const readStateRaw = Effect.fn("personalStore.readStateRaw")(function* () {
@@ -1428,6 +1618,7 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
             scope: normalizedScope,
             ...(input.priority === undefined ? {} : { priority: input.priority }),
             ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
+            ...(input.remindAt === undefined ? {} : { remindAt: input.remindAt }),
             ...(input.sourceThreadId !== undefined && input.sourceThreadId !== null
               ? { sourceThreadIds: [input.sourceThreadId] }
               : {}),
@@ -1755,6 +1946,8 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     writeWorkingItems,
     upsertWorkingItem,
     updateWorkingItemStatus,
+    snoozeWorkingItem,
+    listDueReminders,
     readState,
     updateState,
     setThreadOptOut,

@@ -17,6 +17,7 @@ export const WorkingItem = Schema.Struct({
   reminded: Schema.Boolean,
   status: WorkingStatus,
   expiresAt: Schema.NullOr(Schema.String),
+  remindAt: Schema.NullOr(Schema.String),
   sourceThreadIds: Schema.Array(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
@@ -97,6 +98,7 @@ export interface AddNoteInput {
   readonly scope?: string | null | undefined;
   readonly priority?: WorkingPriority | undefined;
   readonly expiresAt?: string | null | undefined;
+  readonly remindAt?: string | null | undefined;
   readonly sourceThreadId?: string | null | undefined;
 }
 
@@ -115,6 +117,7 @@ export interface WorkingItemUpsertInput {
   readonly reminded?: boolean | undefined;
   readonly status?: WorkingStatus | undefined;
   readonly expiresAt?: string | null | undefined;
+  readonly remindAt?: string | null | undefined;
   readonly sourceThreadIds?: ReadonlyArray<string> | undefined;
   readonly summary: string;
 }

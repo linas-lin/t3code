@@ -1,4 +1,5 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -60,6 +61,12 @@ const PersonalMemoryNoteTool = Tool.make("personal_memory_note", {
     priority: Schema.optionalKey(WorkingPriority),
     expiresAt: Schema.optionalKey(
       Schema.String.annotate({ description: "ISO expiry for working items." }),
+    ),
+    remindAt: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "Optional ISO 8601 reminder timestamp for working items; stays silent until due.",
+      }),
     ),
   }),
   success: Schema.Struct({
@@ -199,53 +206,71 @@ export const layerPersonalHandlers = McpToolAccess.toLayer(PersonalToolkit, {
       };
     }),
   ),
-  personal_memory_note: McpToolAccess.writes(({ target, content, scope, priority, expiresAt }) =>
-    Effect.gen(function* () {
-      if (content.trim().length === 0) {
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "content must not be empty.",
-        });
-      }
-      const memory = yield* requirePersonalMemory;
-      const invocation = yield* McpInvocationContext.McpInvocationContext;
-      const sourceThreadId = invocation.thread?.threadId;
-      if (sourceThreadId !== undefined) {
-        const isOptOut = yield* memory
-          .isThreadOptOut(sourceThreadId)
-          .pipe(Effect.mapError(toServiceFailure));
-        if (isOptOut) {
+  personal_memory_note: McpToolAccess.writes(
+    ({ target, content, scope, priority, expiresAt, remindAt }) =>
+      Effect.gen(function* () {
+        if (content.trim().length === 0) {
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
-            message:
-              "Current thread is marked private (opt-out); personal memory notes are disabled for this thread.",
+            message: "content must not be empty.",
           });
         }
-      }
-      const normalizedExpiresAt =
-        expiresAt === undefined
-          ? undefined
-          : expiresAt.trim().length === 0
-            ? null
-            : expiresAt.trim();
-      const result = yield* memory
-        .addNote({
-          target,
-          content,
-          ...(scope === undefined ? {} : { scope }),
-          ...(priority === undefined ? {} : { priority }),
-          ...(normalizedExpiresAt === undefined ? {} : { expiresAt: normalizedExpiresAt }),
-          ...(sourceThreadId === undefined ? {} : { sourceThreadId }),
-        })
-        .pipe(Effect.mapError(toServiceFailure));
-      return {
-        target: result.target,
-        path: result.path,
-        scope: result.scope,
-        redactedCount: result.redactedCount,
-        workingId: result.workingItem?.id ?? null,
-      };
-    }),
+        let normalizedRemindAt: string | null | undefined;
+        if (remindAt !== undefined) {
+          const trimmedRemindAt = remindAt.trim();
+          if (trimmedRemindAt.length === 0) {
+            normalizedRemindAt = null;
+          } else {
+            const parsedRemindAt = DateTime.make(trimmedRemindAt);
+            if (Option.isNone(parsedRemindAt)) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "remindAt must be a valid ISO 8601 timestamp.",
+              });
+            }
+            normalizedRemindAt = DateTime.formatIso(parsedRemindAt.value);
+          }
+        }
+        const memory = yield* requirePersonalMemory;
+        const invocation = yield* McpInvocationContext.McpInvocationContext;
+        const sourceThreadId = invocation.thread?.threadId;
+        if (sourceThreadId !== undefined) {
+          const isOptOut = yield* memory
+            .isThreadOptOut(sourceThreadId)
+            .pipe(Effect.mapError(toServiceFailure));
+          if (isOptOut) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message:
+                "Current thread is marked private (opt-out); personal memory notes are disabled for this thread.",
+            });
+          }
+        }
+        const normalizedExpiresAt =
+          expiresAt === undefined
+            ? undefined
+            : expiresAt.trim().length === 0
+              ? null
+              : expiresAt.trim();
+        const result = yield* memory
+          .addNote({
+            target,
+            content,
+            ...(scope === undefined ? {} : { scope }),
+            ...(priority === undefined ? {} : { priority }),
+            ...(normalizedExpiresAt === undefined ? {} : { expiresAt: normalizedExpiresAt }),
+            ...(normalizedRemindAt === undefined ? {} : { remindAt: normalizedRemindAt }),
+            ...(sourceThreadId === undefined ? {} : { sourceThreadId }),
+          })
+          .pipe(Effect.mapError(toServiceFailure));
+        return {
+          target: result.target,
+          path: result.path,
+          scope: result.scope,
+          redactedCount: result.redactedCount,
+          workingId: result.workingItem?.id ?? null,
+        };
+      }),
   ),
   personal_working_update: McpToolAccess.writes(({ id, action }) =>
     Effect.gen(function* () {

@@ -102,6 +102,7 @@ import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
 import * as PluginHostCallbackHttp from "./plugins/pluginHostCallbackHttp.ts";
 import * as PluginHttp from "./plugins/pluginHttp.ts";
 import * as PluginService from "./plugins/PluginService.ts";
+import * as PersonalHttp from "./personal/personalHttp.ts";
 import * as PersonalMemoryService from "./personal/PersonalMemoryService.ts";
 import * as PersonalReflectionService from "./personal/PersonalReflectionService.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
@@ -931,6 +932,7 @@ const layerMakeRoutes = Layer.mergeAll(
     LinkThreadHttp.layer,
     PluginHttp.layer,
     PluginHostCallbackHttp.layer,
+    PersonalHttp.layer,
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,

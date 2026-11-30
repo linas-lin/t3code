@@ -16,6 +16,7 @@ const makeWorkingItem = (overrides: Partial<WorkingItem> = {}): WorkingItem => (
   reminded: false,
   status: "open",
   expiresAt: null,
+  remindAt: null,
   sourceThreadIds: ["t-1"],
   createdAt: "2026-11-26T08:00:00.000Z",
   updatedAt: "2026-11-26T09:00:00.000Z",
@@ -511,5 +512,50 @@ describe("personalContext", () => {
     assert.include(block, "[global] 排查 prod");
     assert.notInclude(block, "不应泄露给 t3code");
     assert.isAtMost(Buffer.byteLength(block, "utf8"), DEFAULT_PERSONAL_CONTEXT_MAX_BYTES);
+  });
+
+  it("excludes future remindAt items from active working injection without consuming the 2-item quota", () => {
+    const items: ReadonlyArray<WorkingItem> = [
+      makeWorkingItem({
+        id: "w-future-high",
+        priority: "high",
+        remindAt: "2026-11-26T11:00:00.000Z",
+        summary: "一小时后提醒我发版",
+      }),
+      makeWorkingItem({
+        id: "w-due-medium",
+        priority: "medium",
+        remindAt: "2026-11-26T09:55:00.000Z",
+        summary: "已到点的提醒",
+      }),
+      makeWorkingItem({
+        id: "w-normal-low",
+        priority: "low",
+        remindAt: null,
+        summary: "普通待跟进",
+      }),
+    ];
+
+    const selected = selectActiveWorkingItems(items, "t3code", "2026-11-26T10:00:00.000Z");
+    assert.deepStrictEqual(
+      selected.map((item) => item.id),
+      ["w-due-medium", "w-normal-low"],
+    );
+
+    const block = buildPersonalContextBlock({
+      input: {
+        threadId: "t-remind",
+        projectSlug: "t3code",
+        nowIso: "2026-11-26T10:00:00.000Z",
+      },
+      isOptOut: false,
+      guardrails: "- 禁止擅自 git push",
+      profile: "- 直接给结论",
+      workingItems: items,
+    });
+    assert.notInclude(block, "一小时后提醒我发版");
+    assert.include(block, "已到点的提醒");
+    assert.include(block, "普通待跟进");
+    assert.include(block, 'personal_memory_note(target="working", remindAt="<ISO>", ...)');
   });
 });

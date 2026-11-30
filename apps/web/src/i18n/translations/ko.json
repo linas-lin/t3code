@@ -13333,5 +13333,12 @@
   "d8782dd810739dbd": "Failed to update thread group",
   "2dde592d739be542": "Rename group",
   "acb52f20dc284dce": "Settle all in group",
-  "bfff12c3e88c4a07": "Move to group ({count})"
+  "bfff12c3e88c4a07": "Move to group ({count})",
+  "a82fe23c2599a5e2": "개인 알림",
+  "f8704b9116701aa2": "알림",
+  "b9e26711fed248ff": "다음 알림 ({remaining}개 더 있음)",
+  "f850801e40256cb1": "처리하기",
+  "ec0c5b8c019d3ed4": "30분 미루기",
+  "4bc9b65068566ccd": "알림 완료로 표시",
+  "d852f7c11dbbd7e1": "알림 닫기"
 }

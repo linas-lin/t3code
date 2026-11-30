@@ -2,6 +2,7 @@ import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
+import { PersonalReminderBanner } from "./personal/PersonalReminderBanner";
 import { PluginThreadBannerSlots } from "./plugins/PluginThreadSlots";
 import {
   draftRuntimeModeLimitsInstance,
@@ -3827,6 +3828,13 @@ export default function ChatView(props: ChatViewProps) {
                         : undefined
                     }
                   >
+                    {!embedded && !backgroundThread ? (
+                      <PersonalReminderBanner
+                        activeThreadRef={activeThreadRef}
+                        composerRef={composerRef}
+                        composerDraftTarget={composerDraftTarget}
+                      />
+                    ) : null}
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <PluginThreadBannerSlots threadRef={activeThreadRef} />
                     <div className="relative">

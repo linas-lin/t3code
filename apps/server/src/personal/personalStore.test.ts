@@ -17,6 +17,7 @@ import { REDACTED_VALUE } from "./personalSanitizer.ts";
 import {
   createPersonalStore,
   parseWorkingMarkdown,
+  selectDueReminders,
   serializeWorkingMarkdown,
   sha256Text,
   type PersonalStore,
@@ -130,6 +131,7 @@ describe("personalStore", () => {
             reminded: false,
             status: "open",
             expiresAt: "2026-12-31T23:59:59.000Z",
+            remindAt: null,
             sourceThreadIds: ["thread-1", "thread-2"],
             createdAt: "2026-11-26T08:00:00.000Z",
             updatedAt: "2026-11-26T09:00:00.000Z",
@@ -142,6 +144,7 @@ describe("personalStore", () => {
             reminded: true,
             status: "done",
             expiresAt: null,
+            remindAt: "2026-11-26T15:00:00.000Z",
             sourceThreadIds: [],
             createdAt: "2026-11-25T10:00:00.000Z",
             updatedAt: "2026-11-25T12:00:00.000Z",
@@ -838,6 +841,118 @@ describe("personalStore", () => {
           assert.isUndefined(state.threadCursors["t-opted-out-midflight"]);
           assert.isUndefined(state.threadCursors["t-normal"]);
           assert.deepStrictEqual(yield* runGitSubjects(store.paths.personalDir), beforeCommits);
+        }),
+      ),
+  );
+
+  it.effect(
+    "maintains backward-compatible remindAt parsing, upsert reset, snooze, and due reminder filtering",
+    () =>
+      withTempStore((store) =>
+        Effect.gen(function* () {
+          // Legacy working.md without remindAt field parses cleanly to remindAt: null
+          const legacyMarkdown = [
+            "<!-- working-items:start -->",
+            "- [ ] id=w-legacy | priority=medium | scope=global | reminded=false | status=open | expires=none | threads=t-1 | created=2026-11-26T08:00:00.000Z | updated=2026-11-26T08:00:00.000Z",
+            "  旧格式待办条目",
+            "<!-- working-items:end -->",
+          ].join("\n");
+          const parsedLegacy = parseWorkingMarkdown(legacyMarkdown);
+          assert.strictEqual(parsedLegacy.length, 1);
+          assert.isNull(parsedLegacy[0]!.remindAt);
+
+          // listDueReminders returns empty without creating files when personal dir is uninitialized
+          const emptyDue = yield* store.listDueReminders("2026-11-30T10:00:00.000Z");
+          assert.deepStrictEqual(emptyDue, []);
+
+          // Create items with and without remindAt
+          const created = yield* store.upsertWorkingItem({
+            id: "w-rem-1",
+            priority: "medium",
+            scope: "t3code",
+            remindAt: "2026-11-30T09:30:00.000Z",
+            sourceThreadIds: ["t-100"],
+            summary: "提醒查看发布单",
+          });
+          assert.strictEqual(created.item.remindAt, "2026-11-30T09:30:00.000Z");
+
+          // Mark reminded=true, then upsert with a future remindAt -> must reset reminded=false
+          yield* store.updateWorkingItemStatus("w-rem-1", "reminded");
+          const rescheduled = yield* store.upsertWorkingItem({
+            id: "w-rem-1",
+            remindAt: "2099-01-01T10:00:00.000Z",
+            summary: "提醒查看发布单（已延后）",
+          });
+          assert.strictEqual(rescheduled.item.remindAt, "2099-01-01T10:00:00.000Z");
+          assert.isFalse(rescheduled.item.reminded);
+
+          // Snooze reopens a dismissed/done reminder and clears reminded
+          yield* store.updateWorkingItemStatus("w-rem-1", "done");
+          const snoozed = yield* store.snoozeWorkingItem("w-rem-1", "2026-11-30T09:45:00.000Z");
+          assert.isNotNull(snoozed);
+          assert.strictEqual(snoozed.status, "open");
+          assert.isFalse(snoozed.reminded);
+          assert.strictEqual(snoozed.remindAt, "2026-11-30T09:45:00.000Z");
+
+          // Add more reminders to verify sorting, expiration, future filtering, and Pause rules
+          yield* store.upsertWorkingItem({
+            id: "w-rem-high-late",
+            priority: "high",
+            scope: "global",
+            remindAt: "2026-11-30T09:50:00.000Z",
+            summary: "高优提醒",
+          });
+          yield* store.upsertWorkingItem({
+            id: "w-rem-med-early",
+            priority: "medium",
+            scope: "global",
+            remindAt: "2026-11-30T09:10:00.000Z",
+            summary: "更早到期的中优提醒",
+          });
+          yield* store.upsertWorkingItem({
+            id: "w-rem-future",
+            priority: "high",
+            scope: "global",
+            remindAt: "2026-11-30T10:30:00.000Z",
+            summary: "未到点提醒",
+          });
+          yield* store.upsertWorkingItem({
+            id: "w-rem-expired",
+            priority: "high",
+            scope: "global",
+            remindAt: "2026-11-30T09:00:00.000Z",
+            expiresAt: "2026-11-30T09:59:00.000Z",
+            summary: "已过期提醒",
+          });
+          yield* store.upsertWorkingItem({
+            id: "w-no-remind",
+            priority: "high",
+            scope: "global",
+            summary: "无提醒时间的普通待办",
+          });
+
+          const dueBeforePause = yield* store.listDueReminders("2026-11-30T10:00:00.000Z");
+          assert.deepStrictEqual(
+            dueBeforePause.map((item) => item.id),
+            ["w-rem-high-late", "w-rem-med-early", "w-rem-1"],
+          );
+
+          // Scoped Pause in guardrails hides t3code reminder while keeping global ones
+          yield* store.appendGuardrail("- Pause: t3code until 2026-12-01");
+          const dueAfterScopePause = yield* store.listDueReminders("2026-11-30T10:00:00.000Z");
+          assert.deepStrictEqual(
+            dueAfterScopePause.map((item) => item.id),
+            ["w-rem-high-late", "w-rem-med-early"],
+          );
+
+          // Global Pause hides all reminders
+          const allItems = yield* store.readWorkingItems();
+          const pausedAll = selectDueReminders(
+            allItems,
+            "- Pause: all until 2026-12-01",
+            "2026-11-30T10:00:00.000Z",
+          );
+          assert.deepStrictEqual(pausedAll, []);
         }),
       ),
   );

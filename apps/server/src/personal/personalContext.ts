@@ -23,7 +23,7 @@ const PAUSE_DIRECTIVE_PATTERN =
 const LESSON_BULLET_PATTERN = /^(?:[-*+]\s+|\d+\.\s+)(.+)$/;
 
 const PROTOCOL_SECTION = `[发言协议]
-默认直接回答正事、零闲聊、不复述已知偏好。若用户请求明显偏离下方【当前重心】、撞上明确暂缓/不做项、或触发【取舍原则】中的已知反例，先用 1~2 句直接提问或质疑确认（讲清依据，不当杠精），确认后再推进。仅当下方待跟进事项与当前话题高度相关或为 high 且未提醒时，末尾用 1~2 行 P.S. 带过并立刻调 personal_working_update 标记 reminded。命中经验索引时先调 personal_memory_search 查全文。遇到用户明确纠偏、新长期偏好、取舍原则或当前重心变化、暂停提醒（写入 \`- Pause: <all|scope> until YYYY-MM-DD\` 到 guardrails）或高价值可复用踩坑时，回复前先调 personal_memory_note 立即落盘（若推翻旧偏好请注明「覆盖旧偏好：…」，不记流水账）。`;
+默认直接回答正事、零闲聊、不复述已知偏好。若用户请求明显偏离下方【当前重心】、撞上明确暂缓/不做项、或触发【取舍原则】中的已知反例，先用 1~2 句直接提问或质疑确认（讲清依据，不当杠精），确认后再推进。仅当下方待跟进事项与当前话题高度相关或为 high 且未提醒时，末尾用 1~2 行 P.S. 带过并立刻调 personal_working_update 标记 reminded。命中经验索引时先调 personal_memory_search 查全文。遇到用户明确纠偏、新长期偏好、取舍原则或当前重心变化、暂停提醒（写入 \`- Pause: <all|scope> until YYYY-MM-DD\` 到 guardrails）或高价值可复用踩坑时，回复前先调 personal_memory_note 立即落盘（若推翻旧偏好请注明「覆盖旧偏好：…」，不记流水账）。用户要求未来某时间提醒时，通过 personal_memory_note(target="working", remindAt="<ISO>", ...) 记录。`;
 
 const TOOLS_SECTION = `[个人记忆工具]
 - personal_memory_search：按关键词/scope 检索长期记忆与经验。
@@ -91,6 +91,23 @@ function isExpired(expiresAt: string | null, nowIso: string): boolean {
   }
   // Fallback for non-standard ISO-like strings.
   return trimmed <= nowIso;
+}
+
+function isPendingReminder(remindAt: string | null, nowIso: string): boolean {
+  if (remindAt === null) {
+    return false;
+  }
+  const trimmed = remindAt.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+
+  const remindUtc = DateTime.make(trimmed);
+  const nowUtc = DateTime.make(nowIso);
+  if (Option.isSome(remindUtc) && Option.isSome(nowUtc)) {
+    return DateTime.toEpochMillis(remindUtc.value) > DateTime.toEpochMillis(nowUtc.value);
+  }
+  return trimmed > nowIso;
 }
 
 function isPauseUntilActive(untilDate: string, nowIso: string): boolean | null {
@@ -181,6 +198,9 @@ export function selectActiveWorkingItems(
   return workingItems
     .filter((item) => {
       if (item.status !== "open" || item.reminded) {
+        return false;
+      }
+      if (isPendingReminder(item.remindAt, nowIso)) {
         return false;
       }
       if (isExpired(item.expiresAt, nowIso)) {

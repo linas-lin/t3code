@@ -613,4 +613,41 @@ describe("personalMcp", () => {
       expect(byName.get("personal_memory_search")?.annotations?.readOnlyHint).toBe(true);
     }).pipe(Effect.provide(makeUnavailablePersonalTestLayer())),
   );
+
+  it.effect(
+    "personal_memory_note persists remindAt for working items and validates ISO format",
+    () =>
+      Effect.gen(function* () {
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+
+        const reminderCall = yield* callTool("personal_memory_note", {
+          target: "working",
+          scope: "ct-studio",
+          priority: "high",
+          remindAt: "2026-12-01T18:30:00+08:00",
+          content: "一小时后提醒我发版",
+        });
+        expect(reminderCall.result.isError).not.toBe(true);
+        const reminderData = reminderCall.payload as {
+          readonly workingId: string | null;
+        };
+        expect(reminderData.workingId).toBeTruthy();
+
+        const snapshot = yield* memory.readSnapshotForReflection();
+        const created = snapshot.workingItems.find((item) => item.id === reminderData.workingId);
+        expect(created?.remindAt).toBe("2026-12-01T10:30:00.000Z");
+        expect(created?.sourceThreadIds).toEqual([callerThreadId]);
+
+        const invalidCall = yield* callTool("personal_memory_note", {
+          target: "working",
+          remindAt: "not-a-timestamp",
+          content: "非法时间格式",
+        });
+        expect(invalidCall.result.isError).toBe(true);
+        expect(invalidCall.payload).toMatchObject({
+          _tag: "OrchestratorMcpFailure",
+          code: "invalid_request",
+        });
+      }).pipe(Effect.provide(makePersonalTestLayer())),
+  );
 });

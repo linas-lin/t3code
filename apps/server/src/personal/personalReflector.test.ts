@@ -1851,6 +1851,7 @@ describe("PersonalReflectionService integration", () => {
           reminded: true,
           status: "done",
           expiresAt: null,
+          remindAt: null,
           sourceThreadIds: [],
           createdAt: "2026-11-01T00:00:00.000Z",
           updatedAt: "2026-11-05T00:00:00.000Z",
