@@ -23,7 +23,7 @@ const PAUSE_DIRECTIVE_PATTERN =
 const LESSON_BULLET_PATTERN = /^(?:[-*+]\s+|\d+\.\s+)(.+)$/;
 
 const PROTOCOL_SECTION = `[发言协议]
-默认直接回答正事、零闲聊、不复述已知偏好；仅当下方待跟进事项与当前话题高度相关或为 high 且未提醒时，末尾用 1~2 行 P.S. 带过并立刻调 personal_working_update 标记 reminded。命中经验索引时先调 personal_memory_search 查全文。遇到用户明确纠偏、新长期偏好、暂停提醒（写入 \`- Pause: <all|scope> until YYYY-MM-DD\` 到 guardrails）或高价值可复用踩坑时，回复前先调 personal_memory_note 立即落盘（若推翻旧偏好请注明「覆盖旧偏好：…」，不记流水账）。`;
+默认直接回答正事、零闲聊、不复述已知偏好。若用户请求明显偏离下方【当前重心】、撞上明确暂缓/不做项、或触发【取舍原则】中的已知反例，先用 1~2 句直接提问或质疑确认（讲清依据，不当杠精），确认后再推进。仅当下方待跟进事项与当前话题高度相关或为 high 且未提醒时，末尾用 1~2 行 P.S. 带过并立刻调 personal_working_update 标记 reminded。命中经验索引时先调 personal_memory_search 查全文。遇到用户明确纠偏、新长期偏好、取舍原则或当前重心变化、暂停提醒（写入 \`- Pause: <all|scope> until YYYY-MM-DD\` 到 guardrails）或高价值可复用踩坑时，回复前先调 personal_memory_note 立即落盘（若推翻旧偏好请注明「覆盖旧偏好：…」，不记流水账）。`;
 
 const TOOLS_SECTION = `[个人记忆工具]
 - personal_memory_search：按关键词/scope 检索长期记忆与经验。
@@ -150,7 +150,8 @@ function isExpiredPauseLine(line: string, nowIso: string): boolean {
 
 /**
  * Selects up to `limit` (default 2) active, unreminded, unexpired working items visible
- * for `projectSlug` (matching `"global"` or `projectSlug`), ordered by priority (`high > medium > low`).
+ * for `projectSlug` (matching `"global"`, `projectSlug`, or cross-project `high` priority items),
+ * ordered by priority (`high > medium > low`) and scope proximity (`project > global > other`).
  * Respects runtime proactive pause directives parsed from `guardrails.md`.
  */
 export function selectActiveWorkingItems(
@@ -167,6 +168,16 @@ export function selectActiveWorkingItems(
   const normalizedProject =
     projectSlug !== null && projectSlug.trim().length > 0 ? toProjectSlug(projectSlug) : null;
 
+  const scopeRank = (scope: string): number => {
+    if (normalizedProject !== null && scope === normalizedProject) {
+      return 0;
+    }
+    if (scope === GLOBAL_MEMORY_SCOPE) {
+      return 1;
+    }
+    return 2;
+  };
+
   return workingItems
     .filter((item) => {
       if (item.status !== "open" || item.reminded) {
@@ -182,19 +193,20 @@ export function selectActiveWorkingItems(
       if (itemScope === GLOBAL_MEMORY_SCOPE) {
         return true;
       }
-      return normalizedProject !== null && itemScope === normalizedProject;
+      if (normalizedProject !== null && itemScope === normalizedProject) {
+        return true;
+      }
+      return item.priority === "high";
     })
     .toSorted((a, b) => {
       const rankDiff = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
       if (rankDiff !== 0) {
         return rankDiff;
       }
-      if (normalizedProject !== null) {
-        const aExact = normalizeMemoryScope(a.scope) === normalizedProject ? 0 : 1;
-        const bExact = normalizeMemoryScope(b.scope) === normalizedProject ? 0 : 1;
-        if (aExact !== bExact) {
-          return aExact - bExact;
-        }
+      const scopeDiff =
+        scopeRank(normalizeMemoryScope(a.scope)) - scopeRank(normalizeMemoryScope(b.scope));
+      if (scopeDiff !== 0) {
+        return scopeDiff;
       }
       const updatedDiff = b.updatedAt.localeCompare(a.updatedAt);
       if (updatedDiff !== 0) {
@@ -206,14 +218,20 @@ export function selectActiveWorkingItems(
 }
 
 /** Compacts markdown prose into concise bullet lines suitable for a bounded prompt block. */
-function summarizeMarkdown(markdown: string, stripExpiredPauseNowIso?: string): string {
+function summarizeMarkdown(
+  markdown: string,
+  stripExpiredPauseNowIso?: string,
+  preserveSubheadings = false,
+): string {
   const lines = markdown
     .replace(/\r\n/g, "\n")
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => {
       if (line.length === 0) return false;
-      if (line.startsWith("#")) return false;
+      if (line.startsWith("#")) {
+        return preserveSubheadings && /^##\s+\S/.test(line);
+      }
       if (line.startsWith(">")) return false;
       if (line.startsWith("<!--") && line.endsWith("-->")) return false;
       if (
@@ -224,13 +242,19 @@ function summarizeMarkdown(markdown: string, stripExpiredPauseNowIso?: string): 
       }
       return true;
     })
-    .map((line) => line.replace(/\s+/g, " "));
+    .map((line) => {
+      if (preserveSubheadings && /^##\s+\S/.test(line)) {
+        return `【${line.slice(2).trim().replace(/\s+/g, " ")}】`;
+      }
+      return line.replace(/\s+/g, " ");
+    });
 
   return lines.join("\n");
 }
 
 function compactLessonCue(rawText: string): string {
   const cleaned = rawText
+    .replace(/^#+\s*/, "")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
@@ -287,7 +311,7 @@ export function buildLessonsIndex(
       return;
     }
     const bullets = extractLessonBullets(raw);
-    for (const bullet of bullets.slice(0, cap)) {
+    for (const bullet of bullets.slice(-cap).toReversed()) {
       const cue = compactLessonCue(bullet);
       if (cue.length > 0) {
         lines.push(`- [${scope}] ${cue}`);
@@ -413,7 +437,7 @@ export function buildPersonalContextBlock(params: BuildPersonalContextBlockParam
 
   const guardrailsRaw = summarizeMarkdown(params.guardrails, params.input.nowIso);
   const workingRaw = formatWorkingItems(activeWorking);
-  const profileRaw = summarizeMarkdown(params.profile);
+  const profileRaw = summarizeMarkdown(params.profile, undefined, true);
   const lessonsIndexRaw = buildLessonsIndex(params.lessons, normalizedProjectSlug);
 
   // Reserve separator bytes (`\n\n` = 2 bytes) per optional section dynamically.

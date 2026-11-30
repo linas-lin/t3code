@@ -583,6 +583,8 @@ describe("personalReflector pure functions", () => {
     assert.include(promptResult.prompt, "<profile_replace>");
     assert.include(promptResult.prompt, "<lesson_replace");
     assert.include(promptResult.prompt, "冲突对账");
+    assert.include(promptResult.prompt, "当前重心");
+    assert.include(promptResult.prompt, "取舍原则");
     assert.include(promptResult.prompt, "近期校准");
     assert.include(promptResult.prompt, "<working_upsert");
     assert.include(promptResult.prompt, "<working_close");

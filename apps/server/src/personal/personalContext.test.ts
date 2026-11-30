@@ -91,6 +91,7 @@ describe("personalContext", () => {
     assert.isTrue(block.startsWith("<personal_context>\n"));
     assert.isTrue(block.endsWith("\n</personal_context>"));
     assert.include(block, "P.S.");
+    assert.include(block, "质疑确认");
     assert.include(block, "回复前先调 personal_memory_note");
     assert.include(block, "覆盖旧偏好");
     assert.include(block, "personal_memory_search");
@@ -107,19 +108,25 @@ describe("personalContext", () => {
     assert.isAtMost(Buffer.byteLength(block, "utf8"), DEFAULT_PERSONAL_CONTEXT_MAX_BYTES);
   });
 
-  it("enforces strict scope isolation between projects", () => {
+  it("isolates medium/low items by project while surfacing cross-project high-priority items", () => {
     const items: ReadonlyArray<WorkingItem> = [
       makeWorkingItem({
-        id: "w-proj-a",
-        priority: "high",
+        id: "w-proj-a-med",
+        priority: "medium",
         scope: "project-a",
-        summary: "仅属于 project-a 的事项",
+        summary: "仅属于 project-a 的中优事项",
       }),
       makeWorkingItem({
-        id: "w-proj-b",
+        id: "w-proj-b-med",
+        priority: "medium",
+        scope: "project-b",
+        summary: "仅属于 project-b 的中优事项",
+      }),
+      makeWorkingItem({
+        id: "w-proj-b-high",
         priority: "high",
         scope: "project-b",
-        summary: "仅属于 project-b 的事项",
+        summary: "跨仓可见的 project-b 高优事项",
       }),
       makeWorkingItem({
         id: "w-global",
@@ -140,9 +147,24 @@ describe("personalContext", () => {
       profile: "",
       workingItems: items,
     });
-    assert.include(forA, "w-proj-a");
-    assert.include(forA, "w-global");
-    assert.notInclude(forA, "w-proj-b");
+    assert.include(forA, "w-proj-b-high");
+    assert.include(forA, "w-proj-a-med");
+    assert.notInclude(forA, "w-proj-b-med");
+
+    const pausedB = buildPersonalContextBlock({
+      input: {
+        threadId: "t-a-paused-b",
+        projectSlug: "project-a",
+        nowIso: "2026-11-26T10:00:00.000Z",
+      },
+      isOptOut: false,
+      guardrails: "- Pause: project-b until 2026-12-01",
+      profile: "",
+      workingItems: items,
+    });
+    assert.notInclude(pausedB, "w-proj-b-high");
+    assert.include(pausedB, "w-proj-a-med");
+    assert.include(pausedB, "w-global");
 
     const withoutProject = buildPersonalContextBlock({
       input: {
@@ -155,9 +177,10 @@ describe("personalContext", () => {
       profile: "",
       workingItems: items,
     });
+    assert.include(withoutProject, "w-proj-b-high");
     assert.include(withoutProject, "w-global");
-    assert.notInclude(withoutProject, "w-proj-a");
-    assert.notInclude(withoutProject, "w-proj-b");
+    assert.notInclude(withoutProject, "w-proj-a-med");
+    assert.notInclude(withoutProject, "w-proj-b-med");
   });
 
   it("strictly enforces the UTF-8 byte ceiling (default 5600B and custom tight budgets)", () => {
@@ -442,12 +465,13 @@ describe("personalContext", () => {
     assert.notInclude(duringPauseAll, "w-global");
   });
 
-  it("builds a compact lessons index prioritizing project scope then global without leaking other scopes", () => {
+  it("builds a compact lessons index prioritizing latest entries in project scope then global without leaking other scopes", () => {
     const lessons = {
       t3code: [
         "# 项目经验：t3code",
+        "- 最早旧经验：应排在更新的条目之后。",
         "- **桌面端 CORS**：仅放行 GET, POST, OPTIONS，自研前端接口应使用 POST 而非 PUT。",
-        "- pre-commit 全仓 `knip:check` 会扫描未跟踪文件，多余 export 会阻塞无关提交；提交前务必跑检查。",
+        "- # pre-commit 全仓 `knip:check` 会扫描未跟踪文件，多余 export 会阻塞无关提交；提交前务必跑检查。",
       ].join("\n"),
       global: [
         "# Global Lessons",
@@ -458,12 +482,14 @@ describe("personalContext", () => {
 
     const index = buildLessonsIndex(lessons, "t3code");
     const lines = index.split("\n");
-    assert.strictEqual(lines.length, 3);
-    assert.isTrue(lines[0]!.startsWith("- [t3code] 桌面端 CORS"));
-    assert.isTrue(lines[1]!.startsWith("- [t3code] pre-commit"));
-    assert.isTrue(lines[2]!.startsWith("- [global] 排查 prod"));
+    assert.strictEqual(lines.length, 4);
+    assert.isTrue(lines[0]!.startsWith("- [t3code] pre-commit"));
+    assert.isTrue(lines[1]!.startsWith("- [t3code] 桌面端 CORS"));
+    assert.isTrue(lines[2]!.startsWith("- [t3code] 最早旧经验"));
+    assert.isTrue(lines[3]!.startsWith("- [global] 排查 prod"));
     assert.notInclude(index, "other-project");
     assert.notInclude(index, "**");
+    assert.notInclude(index, "- [t3code] #");
 
     const block = buildPersonalContextBlock({
       input: {
@@ -473,11 +499,14 @@ describe("personalContext", () => {
       },
       isOptOut: false,
       guardrails: "- 禁止擅自 git push",
-      profile: "- 直给结论",
+      profile: "# Profile\n## 当前重心\n- 先跑通真实 Ticket\n## 取舍原则\n- 交付优先于框架优雅",
       workingItems: [],
       lessons,
     });
+    assert.include(block, "【当前重心】");
+    assert.include(block, "【取舍原则】");
     assert.include(block, "[经验索引 Lessons]");
+    assert.include(block, "[t3code] pre-commit");
     assert.include(block, "[t3code] 桌面端 CORS");
     assert.include(block, "[global] 排查 prod");
     assert.notInclude(block, "不应泄露给 t3code");
