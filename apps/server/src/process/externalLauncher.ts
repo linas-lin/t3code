@@ -31,6 +31,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { makeStaleWhileRevalidate } from "../environment/staleWhileRevalidate.ts";
+import { resolveJetBrainsLaunchTarget } from "./jetbrainsProjectRoot.ts";
 import { WindowsVerbatimSpawn } from "./windowsVerbatimSpawn.ts";
 export {
   ExternalLauncherError,
@@ -573,13 +574,27 @@ const resolveEditorLaunch = Effect.fn("resolveEditorLaunch")(function* (
         Effect.map((info) => info.type === "Directory"),
         Effect.orElseSucceed(() => false),
       ));
+    const jetBrainsTarget =
+      editorDef.launchStyle === "line-column"
+        ? yield* resolveJetBrainsLaunchTarget({
+            target,
+            projectRoot: input.projectRoot,
+            position,
+          })
+        : { targetPath: target, projectRoot: input.projectRoot };
     return {
       editor: editorDef.id,
       target: input.cwd,
       command,
       args: [
         ...baseArgs,
-        ...resolveCommandEditorArgs(editorDef, target, isDirectory, input.projectRoot, position),
+        ...resolveCommandEditorArgs(
+          editorDef,
+          jetBrainsTarget.targetPath,
+          isDirectory,
+          jetBrainsTarget.projectRoot,
+          position,
+        ),
       ],
     };
   }
