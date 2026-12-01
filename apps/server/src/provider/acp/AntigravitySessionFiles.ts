@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- node:sqlite reads the native session database read-only.
+// @effect-diagnostics nodeBuiltinImport:off -- node:sqlite reads the native session database read-only; node:module loads Electron's original-fs fallback.
+import * as NodeModule from "node:module";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
@@ -167,6 +168,57 @@ export const removeAntigravitySessionFiles = Effect.fn("removeAntigravitySession
   Effect.catch(() => Effect.logWarning("Could not remove temporary Antigravity session files.")),
 );
 
+const ORIGINAL_FS_MODULE = "original-fs";
+
+export interface ElectronOriginalFsModule {
+  readonly promises?: {
+    readonly rm?: (
+      target: string,
+      options: { readonly recursive: boolean; readonly force: boolean },
+    ) => Promise<void>;
+  };
+}
+
+let cachedElectronOriginalFs: ElectronOriginalFsModule | null | undefined;
+
+function loadElectronOriginalFs(): ElectronOriginalFsModule | undefined {
+  if (cachedElectronOriginalFs !== undefined) {
+    return cachedElectronOriginalFs ?? undefined;
+  }
+  if (!process.versions.electron) {
+    cachedElectronOriginalFs = null;
+    return undefined;
+  }
+  try {
+    const loaded = NodeModule.createRequire(import.meta.url)(ORIGINAL_FS_MODULE) as
+      | ElectronOriginalFsModule
+      | undefined;
+    cachedElectronOriginalFs = loaded ?? null;
+    return loaded;
+  } catch {
+    cachedElectronOriginalFs = null;
+    return undefined;
+  }
+}
+
+const removeRuntimeTempDirectory = (
+  fs: FileSystem.FileSystem,
+  target: string,
+  loadOriginalFs: () => ElectronOriginalFsModule | undefined = loadElectronOriginalFs,
+) =>
+  fs.remove(target, { recursive: true, force: true }).pipe(
+    Effect.catch((error) => {
+      const rm = loadOriginalFs()?.promises?.rm;
+      if (rm === undefined) {
+        return Effect.fail(error);
+      }
+      return Effect.tryPromise({
+        try: () => rm(target, { recursive: true, force: true }),
+        catch: () => error,
+      });
+    }),
+  );
+
 const warnRuntimeTempLeftovers = Effect.logWarning(
   "Could not remove leftover Antigravity runtime temp files.",
 );
@@ -176,7 +228,12 @@ const warnRuntimeTempLeftovers = Effect.logWarning(
  * Moves leftovers aside and returns their slow deletion (seconds on Windows) to run off the startup path.
  */
 export const retireAntigravityRuntimeTempDirs = Effect.fn("retireAntigravityRuntimeTempDirs")(
-  function* (tempDirectory: string) {
+  function* (
+    tempDirectory: string,
+    options?: {
+      readonly loadOriginalFs?: () => ElectronOriginalFsModule | undefined;
+    },
+  ) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const parent = path.dirname(tempDirectory);
@@ -184,16 +241,16 @@ export const retireAntigravityRuntimeTempDirs = Effect.fn("retireAntigravityRunt
     if (yield* fs.exists(tempDirectory)) {
       yield* fs.makeTempDirectory({ directory: parent, prefix }).pipe(
         Effect.flatMap((retired) => fs.rename(tempDirectory, path.join(retired, "runtime"))),
-        Effect.catch(() => fs.remove(tempDirectory, { recursive: true, force: true })),
+        Effect.catch(() => removeRuntimeTempDirectory(fs, tempDirectory, options?.loadOriginalFs)),
       );
     }
     const entries = yield* fs.readDirectory(parent).pipe(Effect.orElseSucceed(() => []));
     return Effect.forEach(
       entries.filter((entry) => entry.startsWith(prefix)),
       (entry) =>
-        fs
-          .remove(path.join(parent, entry), { recursive: true, force: true })
-          .pipe(Effect.catch(() => warnRuntimeTempLeftovers)),
+        removeRuntimeTempDirectory(fs, path.join(parent, entry), options?.loadOriginalFs).pipe(
+          Effect.catch(() => warnRuntimeTempLeftovers),
+        ),
       { discard: true },
     );
   },

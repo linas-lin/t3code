@@ -1,3 +1,4 @@
+import * as NodeModule from "node:module";
 import {
   ACP_REGISTRY_MAX_AGENTS,
   AcpRegistryOperationError,
@@ -566,12 +567,47 @@ export const layerFromHost = Layer.merge(
   AcpRegistryRuntimeCoordinator.layer,
 );
 
+const ORIGINAL_FS_MODULE = "original-fs";
+
+export interface ElectronOriginalFsModule {
+  readonly promises?: {
+    readonly rm?: (
+      target: string,
+      options: { readonly recursive: boolean; readonly force: boolean },
+    ) => Promise<void>;
+  };
+}
+
+let cachedElectronOriginalFs: ElectronOriginalFsModule | null | undefined;
+
+function loadElectronOriginalFs(): ElectronOriginalFsModule | undefined {
+  if (cachedElectronOriginalFs !== undefined) {
+    return cachedElectronOriginalFs ?? undefined;
+  }
+  if (!process.versions.electron) {
+    cachedElectronOriginalFs = null;
+    return undefined;
+  }
+  try {
+    const loaded = NodeModule.createRequire(import.meta.url)(ORIGINAL_FS_MODULE) as
+      | ElectronOriginalFsModule
+      | undefined;
+    cachedElectronOriginalFs = loaded ?? null;
+    return loaded;
+  } catch {
+    cachedElectronOriginalFs = null;
+    return undefined;
+  }
+}
+
 export interface AcpRegistryCatalogOptions {
   readonly cacheDir: string;
   readonly toolsDir: string;
   /** Owns the temp files of agents whose unpacker cannot clean up after a kill. */
   readonly runtimeTempDir?: string;
   readonly registryUrl?: string;
+  /** @internal Test hook for simulating Electron's original-fs fallback. */
+  readonly loadOriginalFs?: () => ElectronOriginalFsModule | undefined;
 }
 
 // Unpacks about 140 MB into TEMP on every launch and cannot remove it when the process is killed.
@@ -768,7 +804,23 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
     installPermits.set(agentId, permit);
     return permit.withPermits(1);
   };
-  const preparedBinaryReservations = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+  const preparedBinaryReservations = yield* Ref.make<
+    ReadonlyMap<string, { readonly expiresAt: number; readonly versionDir: string }>
+  >(new Map());
+  const loadOriginalFs = input.loadOriginalFs ?? loadElectronOriginalFs;
+  const removeRuntimeTempDirectory = (target: string) =>
+    fileSystem.remove(target, { recursive: true, force: true }).pipe(
+      Effect.catch((error) => {
+        const rm = loadOriginalFs()?.promises?.rm;
+        if (rm === undefined) {
+          return Effect.fail(error);
+        }
+        return Effect.tryPromise({
+          try: () => rm(target, { recursive: true, force: true }),
+          catch: () => error,
+        });
+      }),
+    );
 
   const runtimeTempDir = input.runtimeTempDir;
   if (runtimeTempDir !== undefined) {
@@ -781,7 +833,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
           Effect.flatMap((retired) =>
             fileSystem.rename(runtimeTempDir, path.join(retired, "runtime")),
           ),
-          Effect.catch(() => fileSystem.remove(runtimeTempDir, { recursive: true, force: true })),
+          Effect.catch(() => removeRuntimeTempDirectory(runtimeTempDir)),
         );
       }
       return yield* fileSystem.readDirectory(parent);
@@ -791,13 +843,11 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       Effect.forEach(
         retired,
         (entry) =>
-          fileSystem
-            .remove(path.join(parent, entry), { recursive: true, force: true })
-            .pipe(
-              Effect.catch(() =>
-                Effect.logWarning("Could not remove leftover ACP agent temp files."),
-              ),
+          removeRuntimeTempDirectory(path.join(parent, entry)).pipe(
+            Effect.catch(() =>
+              Effect.logWarning("Could not remove leftover ACP agent temp files."),
             ),
+          ),
         { discard: true },
       ),
     );
@@ -819,7 +869,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
           ),
         ),
         (directory) => {
-          const remove = fileSystem.remove(directory, { recursive: true, force: true });
+          const remove = removeRuntimeTempDirectory(directory);
           // Windows keeps a killed process's files locked for a few seconds after it exits.
           const retry = remove.pipe(
             Effect.retry({ schedule: Schedule.spaced("2 seconds"), times: 30 }),
@@ -853,11 +903,14 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
 
   const reservePreparedBinary = Effect.fn("AcpRegistryCatalog.reservePreparedBinary")(function* (
     agentId: string,
+    versionDir: string,
   ) {
     const now = yield* Clock.currentTimeMillis;
     yield* Ref.update(preparedBinaryReservations, (current) => {
-      const next = new Map(Array.from(current).filter(([, expiresAt]) => expiresAt > now));
-      next.set(agentId, now + PREPARED_BINARY_RESERVATION_MS);
+      const next = new Map(
+        Array.from(current).filter(([, reservation]) => reservation.expiresAt > now),
+      );
+      next.set(agentId, { expiresAt: now + PREPARED_BINARY_RESERVATION_MS, versionDir });
       return next;
     });
   });
@@ -870,19 +923,57 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       return next;
     });
 
-  const hasPreparedBinaryReservation = Effect.fn("AcpRegistryCatalog.hasPreparedBinaryReservation")(
+  const reservedBinaryVersionDir = Effect.fn("AcpRegistryCatalog.reservedBinaryVersionDir")(
     function* (agentId: string) {
       const now = yield* Clock.currentTimeMillis;
       return yield* Ref.modify(preparedBinaryReservations, (current) => {
-        const expiresAt = current.get(agentId);
-        if (expiresAt === undefined || expiresAt <= now) {
-          if (expiresAt === undefined) return [false, current] as const;
+        const reservation = current.get(agentId);
+        if (reservation === undefined || reservation.expiresAt <= now) {
+          if (reservation === undefined) return [undefined, current] as const;
           const next = new Map(current);
           next.delete(agentId);
-          return [false, next] as const;
+          return [undefined, next] as const;
         }
-        return [true, current] as const;
+        return [reservation.versionDir, current] as const;
       });
+    },
+  );
+
+  const hasPreparedBinaryReservation = (agentId: string) =>
+    reservedBinaryVersionDir(agentId).pipe(Effect.map((versionDir) => versionDir !== undefined));
+
+  const pruneOlderAgentVersions = Effect.fn("AcpRegistryCatalog.pruneOlderAgentVersions")(
+    function* (agent: AcpRegistryAgent) {
+      const agentRoot = path.join(installsDirectory, agent.id);
+      const currentVersionDir = encodeURIComponent(agent.version);
+      const reservedVersionDir = yield* reservedBinaryVersionDir(agent.id);
+      const entries = yield* fileSystem
+        .readDirectory(agentRoot)
+        .pipe(Effect.orElseSucceed((): Array<string> => []));
+      for (const entry of entries) {
+        if (
+          entry === currentVersionDir ||
+          entry === reservedVersionDir ||
+          entry.startsWith(".") ||
+          entry.endsWith(".lock")
+        ) {
+          continue;
+        }
+        const entryPath = path.join(agentRoot, entry);
+        const info = yield* fileSystem.stat(entryPath).pipe(Effect.option);
+        if (Option.isNone(info) || info.value.type !== "Directory") {
+          continue;
+        }
+        yield* fileSystem
+          .remove(entryPath, { recursive: true, force: true })
+          .pipe(
+            Effect.catch(() =>
+              Effect.logWarning(
+                `Could not remove older ACP Registry tool directory for ${agent.id} (${entry}).`,
+              ),
+            ),
+          );
+      }
     },
   );
 
@@ -1612,6 +1703,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
         });
       }
       yield* writePackageReceipt(installed.value);
+      yield* pruneOlderAgentVersions(agent);
       return installed.value;
     }
 
@@ -1628,6 +1720,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       });
     }
     yield* writePackageReceipt(installed.value);
+    yield* pruneOlderAgentVersions(agent);
     return installed.value;
   });
 
@@ -1908,7 +2001,9 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       yield* assertExecutableInRoot(extractionRoot, stagedExecutable, { makeExecutable: true });
       yield* fileSystem.remove(installRoot, { recursive: true, force: true });
       yield* fileSystem.rename(extractionRoot, installRoot);
-      return yield* assertExecutableInRoot(installRoot, executablePath);
+      const verified = yield* assertExecutableInRoot(installRoot, executablePath);
+      yield* pruneOlderAgentVersions(agent);
+      return verified;
     }).pipe(
       Effect.scoped,
       Effect.ensuring(fileSystem.remove(lockPath, { force: true }).pipe(Effect.ignore)),
@@ -2017,7 +2112,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
         // Only explicit command overrides may use PATH copies with different ACP capabilities.
         yield* withInstallPermit(agent.id)(
           installBinary(agent, distribution.binaryTarget!).pipe(
-            Effect.tap(() => reservePreparedBinary(agent.id)),
+            Effect.tap(() => reservePreparedBinary(agent.id, encodeURIComponent(agent.version))),
           ),
         );
       } else {
