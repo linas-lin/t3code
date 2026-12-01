@@ -2,8 +2,10 @@ import { assert, describe, it } from "@effect/vitest";
 
 import {
   DEFAULT_PERSONAL_CONTEXT_MAX_BYTES,
+  DEFAULT_READ_ONLY_PREFERENCES_MAX_BYTES,
   buildLessonsIndex,
   buildPersonalContextBlock,
+  buildReadOnlyPreferencesBlock,
   parseProactivePauseRules,
   selectActiveWorkingItems,
 } from "./personalContext.ts";
@@ -557,5 +559,90 @@ describe("personalContext", () => {
     assert.include(block, "已到点的提醒");
     assert.include(block, "普通待跟进");
     assert.include(block, 'personal_memory_note(target="working", remindAt="<ISO>", ...)');
+  });
+
+  it("buildReadOnlyPreferencesBlock returns only Guardrails and Profile without protocol/working/lessons/XML and respects UTF-8 maxBytes", () => {
+    assert.strictEqual(DEFAULT_READ_ONLY_PREFERENCES_MAX_BYTES, 2400);
+
+    // Empty, comment-only, or expired-pause-only inputs return "".
+    assert.strictEqual(
+      buildReadOnlyPreferencesBlock({
+        guardrails: "# Guardrails\n> quote\n<!-- comment -->\n- Pause: all until 2026-11-20",
+        profile: "# Profile\n> note\n",
+        nowIso: "2026-11-26T10:00:00.000Z",
+      }),
+      "",
+    );
+
+    const summary = buildReadOnlyPreferencesBlock({
+      guardrails: [
+        "# Guardrails",
+        "- 严禁未经确认执行 git push",
+        "- Pause: t3code until 2026-11-25 (expired)",
+        "- Pause: t3code until 2026-12-05 (active)",
+      ].join("\n"),
+      profile: [
+        "# Profile",
+        "## 当前重心",
+        "- 优先跑通真实工作流",
+        "## 取舍原则",
+        "- 最小入侵优先于大改架构",
+      ].join("\n"),
+      nowIso: "2026-11-26T10:00:00.000Z",
+    });
+
+    assert.include(summary, "[红线 Guardrails]");
+    assert.include(summary, "严禁未经确认执行 git push");
+    assert.notInclude(summary, "2026-11-25");
+    assert.include(summary, "2026-12-05");
+    assert.include(summary, "[偏好 Profile]");
+    assert.include(summary, "【当前重心】");
+    assert.include(summary, "【取舍原则】");
+    assert.notInclude(summary, "<personal_context>");
+    assert.notInclude(summary, "</personal_context>");
+    assert.notInclude(summary, "[发言协议]");
+    assert.notInclude(summary, "[个人记忆工具]");
+    assert.notInclude(summary, "[待跟进 Working]");
+    assert.notInclude(summary, "[经验索引 Lessons]");
+    assert.isAtMost(Buffer.byteLength(summary, "utf8"), DEFAULT_READ_ONLY_PREFERENCES_MAX_BYTES);
+
+    // Enforces UTF-8 byte cap with Guardrails priority (~45%) and remainder for Profile.
+    const hugeGuardrails = Array.from(
+      { length: 60 },
+      (_, idx) => `- 红线规则 #${idx + 1}：绝不自动执行外部写操作或泄露凭据 🚫。`,
+    ).join("\n");
+    const hugeProfile = Array.from(
+      { length: 60 },
+      (_, idx) => `- 偏好规则 #${idx + 1}：中文叙述搭配英文专有名词 🚀。`,
+    ).join("\n");
+
+    const defaultCapped = buildReadOnlyPreferencesBlock({
+      guardrails: hugeGuardrails,
+      profile: hugeProfile,
+      nowIso: "2026-11-26T10:00:00.000Z",
+    });
+    assert.isAtMost(
+      Buffer.byteLength(defaultCapped, "utf8"),
+      DEFAULT_READ_ONLY_PREFERENCES_MAX_BYTES,
+    );
+    assert.notInclude(defaultCapped, "\uFFFD");
+    assert.include(defaultCapped, "[红线 Guardrails]");
+    assert.include(defaultCapped, "[偏好 Profile]");
+    const [guardrailsSection] = defaultCapped.split("\n\n[偏好 Profile]");
+    assert.isAtMost(
+      Buffer.byteLength(guardrailsSection ?? "", "utf8"),
+      Math.floor(DEFAULT_READ_ONLY_PREFERENCES_MAX_BYTES * 0.45),
+    );
+
+    for (const budget of [600, 120, 40, 20, 0]) {
+      const tight = buildReadOnlyPreferencesBlock({
+        guardrails: hugeGuardrails,
+        profile: hugeProfile,
+        nowIso: "2026-11-26T10:00:00.000Z",
+        maxBytes: budget,
+      });
+      assert.isAtMost(Buffer.byteLength(tight, "utf8"), budget, `expected <= ${budget} bytes`);
+      assert.notInclude(tight, "\uFFFD");
+    }
   });
 });

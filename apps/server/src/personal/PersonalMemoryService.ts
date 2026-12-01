@@ -1,4 +1,5 @@
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -9,8 +10,9 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { buildPersonalContextBlock } from "./personalContext.ts";
+import { buildPersonalContextBlock, buildReadOnlyPreferencesBlock } from "./personalContext.ts";
 import { GLOBAL_MEMORY_SCOPE, derivePersonalPaths, toProjectSlug } from "./personalPaths.ts";
+import { sanitizePersonalText } from "./personalSanitizer.ts";
 import { createPersonalStore } from "./personalStore.ts";
 import type {
   AddNoteInput,
@@ -32,6 +34,11 @@ export interface PersonalMemoryServiceShape {
   readonly isEnabled: () => Effect.Effect<boolean>;
   /** Builds the bounded `<personal_context>` prompt block. Degrades to `""` on any failure. */
   readonly buildTurnContext: (input: PersonalContextBuildInput) => Effect.Effect<string>;
+  /** Reads a sanitized read-only Guardrails + Profile summary for host plugins. */
+  readonly readReadOnlyPreferences: (input?: {
+    readonly nowIso?: string | undefined;
+    readonly maxBytes?: number | undefined;
+  }) => Effect.Effect<{ readonly enabled: boolean; readonly preferences: string }>;
   readonly searchMemory: (
     input: MemorySearchInput,
   ) => Effect.Effect<ReadonlyArray<MemorySearchMatch>, PersonalStoreError>;
@@ -164,6 +171,39 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const readReadOnlyPreferences = Effect.fn("PersonalMemoryService.readReadOnlyPreferences")(
+    function* (input?: {
+      readonly nowIso?: string | undefined;
+      readonly maxBytes?: number | undefined;
+    }) {
+      if (!(yield* isEnabled())) {
+        return { enabled: false, preferences: "" };
+      }
+      return yield* Effect.gen(function* () {
+        yield* ensureReady();
+        const nowIso = input?.nowIso ?? DateTime.formatIso(yield* DateTime.now);
+        const [guardrails, profile] = yield* Effect.all(
+          [store.readGuardrails(), store.readProfile()],
+          { concurrency: "unbounded" },
+        );
+        const preferences = buildReadOnlyPreferencesBlock({
+          guardrails: sanitizePersonalText(guardrails).text,
+          profile: sanitizePersonalText(profile).text,
+          nowIso,
+          ...(input?.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
+        });
+        return { enabled: true, preferences };
+      }).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning(
+            "Failed to read read-only personal preferences; degrading to empty summary.",
+            { cause },
+          ).pipe(Effect.as({ enabled: true, preferences: "" })),
+        ),
+      );
+    },
+  );
+
   const searchMemory = Effect.fn("PersonalMemoryService.searchMemory")(function* (
     input: MemorySearchInput,
   ) {
@@ -282,6 +322,7 @@ const make = Effect.gen(function* () {
   return PersonalMemoryService.of({
     isEnabled,
     buildTurnContext,
+    readReadOnlyPreferences,
     searchMemory,
     addNote,
     updateWorkingItem,

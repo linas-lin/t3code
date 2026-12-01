@@ -383,6 +383,113 @@ describe("personalReflector pure functions", () => {
         makeMessage({ id: "plugin:ct-slack-relay:msg:1700000001" }),
       ]),
     );
+    assert.isTrue(
+      isReflectableThreadMessages({}, [makeMessage({ id: "plugin:ct-pipeline:msg:1700000001" })]),
+    );
+  });
+
+  it("extractNewMessagesForReflection skips pure ct-pipeline template turns and isolates manual human interventions across batches", () => {
+    const purePipelineMessages: ReadonlyArray<ReflectableMessageLike> = [
+      makeMessage({
+        id: "plugin:ct-pipeline:msg:step-1",
+        role: "user",
+        text: "请按 ct-pipeline 模板执行第一阶段设计分析并提交结构化输出",
+        createdAt: "2026-11-26T10:00:00.000Z",
+      }),
+      makeMessage({
+        id: "assistant-step-1",
+        role: "assistant",
+        text: "已完成第一阶段模板分析并调用 ct_pipeline_submit。",
+        createdAt: "2026-11-26T10:01:00.000Z",
+      }),
+    ];
+
+    assert.isTrue(isReflectableThreadMessages({}, purePipelineMessages));
+    assert.deepStrictEqual(extractNewMessagesForReflection(purePipelineMessages), []);
+    assert.deepStrictEqual(
+      extractNewMessagesForReflection(purePipelineMessages, { cursorLastCount: 1 }),
+      [],
+    );
+
+    const mixedPipelineMessages: ReadonlyArray<ReflectableMessageLike> = [
+      makeMessage({
+        id: "plugin:ct-pipeline:msg:step-1",
+        role: "user",
+        text: "自动触发的 ct-pipeline 第一阶段提示词模板",
+        createdAt: "2026-11-26T10:00:00.000Z",
+      }),
+      makeMessage({
+        id: "assistant-step-1",
+        role: "assistant",
+        text: "第一阶段自动回复，不应进入反思切片。",
+        createdAt: "2026-11-26T10:01:00.000Z",
+      }),
+      makeMessage({
+        id: "8b7d3c52-2c1e-4d4d-9b5a-111111111111",
+        role: "user",
+        text: "不要直接改主分支，以后这类重构优先先跑最小单测再推进",
+        createdAt: "2026-11-26T10:02:00.000Z",
+      }),
+      makeMessage({
+        id: "assistant-human-1",
+        role: "assistant",
+        text: "收到，后续先在隔离分支补最小单测验证。",
+        createdAt: "2026-11-26T10:03:00.000Z",
+      }),
+      makeMessage({
+        id: "plugin:ct-pipeline:msg:step-2",
+        role: "user",
+        text: "自动触发的 ct-pipeline 第二阶段提示词模板",
+        createdAt: "2026-11-26T10:04:00.000Z",
+      }),
+      makeMessage({
+        id: "assistant-step-2",
+        role: "assistant",
+        text: "第二阶段自动回复，不应进入反思切片。",
+        createdAt: "2026-11-26T10:05:00.000Z",
+      }),
+    ];
+
+    // Full scan extracts only the manual human intervention and its assistant reply.
+    assert.deepStrictEqual(
+      extractNewMessagesForReflection(mixedPipelineMessages).map((m) => ({
+        id: m.id,
+        originalIndex: m.originalIndex,
+      })),
+      [
+        { id: "8b7d3c52-2c1e-4d4d-9b5a-111111111111", originalIndex: 2 },
+        { id: "assistant-human-1", originalIndex: 3 },
+      ],
+    );
+
+    // Cross-batch cursor starting on an assistant reply to a template message skips that reply,
+    // while still capturing the later manual intervention and its reply.
+    assert.deepStrictEqual(
+      extractNewMessagesForReflection(mixedPipelineMessages, { cursorLastCount: 1 }).map((m) => ({
+        id: m.id,
+        originalIndex: m.originalIndex,
+      })),
+      [
+        { id: "8b7d3c52-2c1e-4d4d-9b5a-111111111111", originalIndex: 2 },
+        { id: "assistant-human-1", originalIndex: 3 },
+      ],
+    );
+
+    // Cross-batch cursor resuming right before the assistant reply to the manual human message
+    // retains that assistant reply, while excluding the subsequent template turn and its reply.
+    assert.deepStrictEqual(
+      extractNewMessagesForReflection(mixedPipelineMessages, { cursorLastCount: 3 }).map((m) => ({
+        id: m.id,
+        originalIndex: m.originalIndex,
+      })),
+      [{ id: "assistant-human-1", originalIndex: 3 }],
+    );
+
+    // Cross-batch cursor resuming on the assistant reply to the second template message yields [].
+    assert.deepStrictEqual(
+      extractNewMessagesForReflection(mixedPipelineMessages, { cursorLastCount: 5 }),
+      [],
+    );
   });
 
   it("extractNewMessagesForReflection handles incremental cursors, streaming watermark, rollback reset, lookbackDays sinceIso, slash commands, and short greetings", () => {

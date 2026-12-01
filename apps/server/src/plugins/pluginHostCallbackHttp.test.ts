@@ -28,6 +28,9 @@ import { describe, expect } from "vite-plus/test";
 import * as ServerConfig from "../config.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as PersonalMemoryService from "../personal/PersonalMemoryService.ts";
+import { derivePersonalPaths } from "../personal/personalPaths.ts";
+import { REDACTED_VALUE } from "../personal/personalSanitizer.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -172,7 +175,12 @@ interface MockState {
   pollHook?: ((pollCount: number) => void) | undefined;
 }
 
-function createHarness() {
+function createHarness(options?: {
+  readonly enablePersonalAgent?: boolean;
+  readonly providePersonalMemory?: boolean;
+  readonly baseDir?: string;
+  readonly personalMemory?: PersonalMemoryService.PersonalMemoryServiceShape;
+}) {
   const state: MockState = {
     tokens: new Map([
       [
@@ -360,6 +368,7 @@ function createHarness() {
 
   const mockServerSettings = Layer.mock(ServerSettings.ServerSettingsService)({
     getSettings: Effect.succeed({
+      enablePersonalAgent: options?.enablePersonalAgent ?? false,
       defaultModelSelection: null,
       projectSettingsOverrides: {},
       projectSettingsFolded: true,
@@ -367,9 +376,21 @@ function createHarness() {
   });
 
   const baseLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
-  const configLayer = ServerConfig.layerTest(process.cwd(), {
-    prefix: "plugin-host-cb-http-",
-  }).pipe(Layer.provide(NodeServices.layer));
+  const configLayer = ServerConfig.layerTest(
+    process.cwd(),
+    options?.baseDir ?? { prefix: "plugin-host-cb-http-" },
+  ).pipe(Layer.provide(NodeServices.layer));
+
+  const optionalPersonalMemoryLayer =
+    options?.personalMemory !== undefined
+      ? Layer.succeed(PersonalMemoryService.PersonalMemoryService, options.personalMemory)
+      : options?.providePersonalMemory === true
+        ? PersonalMemoryService.layer.pipe(
+            Layer.provide(mockServerSettings),
+            Layer.provide(configLayer),
+            Layer.provide(baseLayer),
+          )
+        : Layer.empty;
 
   const appLayer = PluginHostCallbackHttp.layer.pipe(
     Layer.provide(Layer.succeed(PluginService.PluginService, mockPluginService)),
@@ -378,6 +399,7 @@ function createHarness() {
     Layer.provide(mockThreadLaunch),
     Layer.provide(mockThreadManagement),
     Layer.provide(mockServerSettings),
+    Layer.provide(optionalPersonalMemoryLayer),
     Layer.provide(configLayer),
     Layer.provide(baseLayer),
   );
@@ -493,6 +515,135 @@ describe("pluginHostCallbackHttp", () => {
         });
       }),
     ),
+  );
+
+  it.live(
+    "serves GET /api/plugins/_host/personal/preferences with host-callback auth, safe degradation, and secret redaction",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const pathApi = yield* Path.Path;
+          const roHeaders = {
+            "x-ct-plugin-id": "readonly-plugin",
+            "x-ct-plugin-token": "readonly-token",
+          };
+
+          // 1. Without PersonalMemoryService: unauthenticated -> 401; authenticated -> { enabled: false, preferences: "" }
+          const absentHarness = createHarness();
+          const { handler: absentHandler } = yield* absentHarness.acquire();
+
+          const unauthRes = yield* Effect.promise(() =>
+            absentHandler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/preferences"),
+            ),
+          );
+          expect(unauthRes.status).toBe(401);
+
+          const absentRes = yield* Effect.promise(() =>
+            absentHandler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/preferences", {
+                headers: roHeaders,
+              }),
+            ),
+          );
+          expect(absentRes.status).toBe(200);
+          expect(yield* Effect.promise(() => absentRes.json())).toEqual({
+            enabled: false,
+            preferences: "",
+          });
+
+          // 2. PersonalMemoryService present but enablePersonalAgent=false -> { enabled: false, preferences: "" }
+          const disabledHarness = createHarness({
+            providePersonalMemory: true,
+            enablePersonalAgent: false,
+          });
+          const { handler: disabledHandler } = yield* disabledHarness.acquire();
+
+          const disabledRes = yield* Effect.promise(() =>
+            disabledHandler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/preferences", {
+                headers: roHeaders,
+              }),
+            ),
+          );
+          expect(disabledRes.status).toBe(200);
+          expect(yield* Effect.promise(() => disabledRes.json())).toEqual({
+            enabled: false,
+            preferences: "",
+          });
+
+          // 3. PersonalMemoryService enabled: returns sanitized Guardrails + Profile only
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "plugin-host-personal-" });
+          const paths = derivePersonalPaths(baseDir, pathApi);
+          const customConfig = ServerConfig.layerTest(process.cwd(), baseDir);
+          const enabledSettings = Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Effect.succeed({
+              enablePersonalAgent: true,
+              defaultModelSelection: null,
+              projectSettingsOverrides: {},
+              projectSettingsFolded: true,
+            } as never),
+          });
+          const memoryLayer = PersonalMemoryService.layer.pipe(
+            Layer.provide(enabledSettings),
+            Layer.provide(customConfig),
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          );
+
+          // Seed guardrails.md (with a raw secret) and profile.md + working item to confirm isolation
+          const memoryService = yield* PersonalMemoryService.PersonalMemoryService.pipe(
+            Effect.provide(memoryLayer),
+          );
+          yield* memoryService.addNote({
+            target: "working",
+            scope: "global",
+            priority: "high",
+            content: "仅主会话可见的待办事项不应暴露给插件",
+          });
+          const rawSecret = "ghp_1234567890abcdefABCDEF1234567890abcd";
+          yield* fs.writeFileString(
+            paths.guardrailsPath,
+            `# Guardrails\n- 严禁未经确认执行 git push\n- 误粘贴凭据：${rawSecret}\n`,
+          );
+          yield* fs.writeFileString(
+            paths.profilePath,
+            "# Profile\n## 当前重心\n- 聚焦稳定交付\n## 取舍原则\n- 最小入侵优先\n",
+          );
+
+          const enabledHarness = createHarness({
+            baseDir,
+            enablePersonalAgent: true,
+            personalMemory: memoryService,
+          });
+          const { handler: enabledHandler } = yield* enabledHarness.acquire();
+
+          const enabledRes = yield* Effect.promise(() =>
+            enabledHandler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/preferences", {
+                headers: roHeaders,
+              }),
+            ),
+          );
+          expect(enabledRes.status).toBe(200);
+          const enabledBody = (yield* Effect.promise(() => enabledRes.json())) as {
+            enabled: boolean;
+            preferences: string;
+          };
+          expect(enabledBody.enabled).toBe(true);
+          expect(enabledBody.preferences).toContain("[红线 Guardrails]");
+          expect(enabledBody.preferences).toContain("严禁未经确认执行 git push");
+          expect(enabledBody.preferences).toContain(REDACTED_VALUE);
+          expect(enabledBody.preferences).not.toContain(rawSecret);
+          expect(enabledBody.preferences).toContain("[偏好 Profile]");
+          expect(enabledBody.preferences).toContain("【当前重心】");
+          expect(enabledBody.preferences).toContain("【取舍原则】");
+          expect(enabledBody.preferences).not.toContain("<personal_context>");
+          expect(enabledBody.preferences).not.toContain("[发言协议]");
+          expect(enabledBody.preferences).not.toContain("[待跟进 Working]");
+          expect(enabledBody.preferences).not.toContain("仅主会话可见的待办事项");
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.live(

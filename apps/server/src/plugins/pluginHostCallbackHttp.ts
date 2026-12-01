@@ -33,6 +33,7 @@ import * as ServerConfig from "../config.ts";
 import { ProjectionStoreThreadNotFoundError } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as PersonalMemoryService from "../personal/PersonalMemoryService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -440,6 +441,7 @@ export const layer = Layer.unwrap(
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const serverConfig = yield* ServerConfig.ServerConfig;
     const fs = yield* FileSystem.FileSystem;
+    const personalMemory = yield* Effect.serviceOption(PersonalMemoryService.PersonalMemoryService);
 
     const authenticateHostCallback = Effect.fn("PluginHostCallbackHttp.authenticate")(function* (
       requiredPermission?: PluginPermission,
@@ -1124,9 +1126,28 @@ export const layer = Layer.unwrap(
       }),
     );
 
+    const personalPreferencesRoute = HttpRouter.add(
+      "GET",
+      `${ROUTE_PREFIX}/personal/preferences`,
+      Effect.gen(function* () {
+        const auth = yield* authenticateHostCallback().pipe(Effect.result);
+        if (auth._tag === "Failure") {
+          return pluginErrorResponse(auth.failure);
+        }
+
+        if (Option.isNone(personalMemory)) {
+          return jsonNoStore({ enabled: false, preferences: "" });
+        }
+
+        const result = yield* personalMemory.value.readReadOnlyPreferences();
+        return jsonNoStore(result);
+      }),
+    );
+
     return Layer.mergeAll(
       projectsRoute,
       providersRoute,
+      personalPreferencesRoute,
       createThreadRoute,
       getThreadRoute,
       sendMessageRoute,

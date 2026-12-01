@@ -5,6 +5,7 @@ import { GLOBAL_MEMORY_SCOPE, normalizeMemoryScope, toProjectSlug } from "./pers
 import type { PersonalContextBuildInput, WorkingItem, WorkingPriority } from "./personalTypes.ts";
 
 export const DEFAULT_PERSONAL_CONTEXT_MAX_BYTES = 5600;
+export const DEFAULT_READ_ONLY_PREFERENCES_MAX_BYTES = 2400;
 const MAX_ACTIVE_WORKING_ITEMS = 2;
 const MAX_LESSON_INDEX_ITEMS = 7;
 const MAX_PROJECT_LESSON_INDEX_ITEMS = 4;
@@ -509,4 +510,75 @@ export function buildPersonalContextBlock(params: BuildPersonalContextBlockParam
   const inner = [coreText, ...optionalSections].join("\n\n");
   const clippedInner = truncateUtf8(inner, maxBytes - wrapperBytes);
   return clippedInner.trim().length === 0 ? "" : `${openTag}${clippedInner}${closeTag}`;
+}
+
+/**
+ * Pure builder for a read-only preferences summary (Guardrails + Profile only) exposed to local
+ * workflow plugins. Excludes protocol, memory tools, working items, lessons, and wrapper XML tags.
+ * Guarantees `Buffer.byteLength(result, "utf8") <= maxBytes` (default 2400).
+ */
+export function buildReadOnlyPreferencesBlock(params: {
+  readonly guardrails: string;
+  readonly profile: string;
+  readonly nowIso: string;
+  readonly maxBytes?: number | undefined;
+}): string {
+  const maxBytes = Math.floor(params.maxBytes ?? DEFAULT_READ_ONLY_PREFERENCES_MAX_BYTES);
+  if (maxBytes <= 0) {
+    return "";
+  }
+
+  const guardrailsRaw = summarizeMarkdown(params.guardrails, params.nowIso);
+  const profileRaw = summarizeMarkdown(params.profile, undefined, true);
+
+  const entries: ReadonlyArray<{
+    readonly title: string;
+    readonly body: string;
+    readonly share: number;
+  }> = [
+    { title: "[红线 Guardrails]", body: guardrailsRaw, share: 0.45 },
+    { title: "[偏好 Profile]", body: profileRaw, share: 1.0 },
+  ];
+
+  const nonEmptyEntries = entries.filter((entry) => entry.body.trim().length > 0);
+  if (nonEmptyEntries.length === 0) {
+    return "";
+  }
+
+  let remaining = maxBytes;
+  const sections: Array<string> = [];
+
+  for (let i = 0; i < nonEmptyEntries.length; i += 1) {
+    const entry = nonEmptyEntries[i]!;
+    const sepBytes = sections.length > 0 ? 2 : 0; // "\n\n"
+    if (remaining <= sepBytes + 12) {
+      break;
+    }
+    const available = remaining - sepBytes;
+    const isLast = i === nonEmptyEntries.length - 1;
+    const headerBytes = Buffer.byteLength(`${entry.title}\n`, "utf8");
+    const minViable = headerBytes + 16;
+    const fullSection = `${entry.title}\n${entry.body}`;
+    const fullBytes = Buffer.byteLength(fullSection, "utf8");
+    const targetBudget = isLast
+      ? available
+      : Math.min(available, Math.max(Math.floor(available * entry.share), minViable));
+    const allocated = fullBytes <= targetBudget ? fullBytes : targetBudget;
+    const rendered = renderSection(entry.title, entry.body, allocated);
+    if (rendered.length > 0) {
+      sections.push(rendered);
+      remaining -= sepBytes + Buffer.byteLength(rendered, "utf8");
+    }
+  }
+
+  if (sections.length === 0) {
+    return "";
+  }
+
+  const assembled = sections.join("\n\n");
+  if (Buffer.byteLength(assembled, "utf8") <= maxBytes) {
+    return assembled;
+  }
+
+  return truncateUtf8(assembled, maxBytes);
 }

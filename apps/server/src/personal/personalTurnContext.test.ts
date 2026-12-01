@@ -21,6 +21,7 @@ import {
   hasDeliveredPromptOnNativeThread,
   isAutomatedExternalMessageId,
   isEligiblePersonalContextTurn,
+  isExternalProxyMessageId,
   resolveTurnPersonalContext,
   type HasDeliveredPromptOnNativeThreadInput,
   type PersonalContextTurnEligibilityInput,
@@ -96,6 +97,7 @@ const makeMemoryStub = (
 ): PersonalMemoryServiceShape => ({
   isEnabled: () => Effect.succeed(true),
   buildTurnContext,
+  readReadOnlyPreferences: () => Effect.die("unexpected readReadOnlyPreferences"),
   searchMemory: () => Effect.die("unexpected searchMemory"),
   addNote: () => Effect.die("unexpected addNote"),
   updateWorkingItem: () => Effect.die("unexpected updateWorkingItem"),
@@ -176,9 +178,20 @@ describe("personalTurnContext", () => {
     it("matches slack-relay: and plugin: prefixes only", () => {
       assert.isTrue(isAutomatedExternalMessageId("slack-relay:msg:123"));
       assert.isTrue(isAutomatedExternalMessageId("plugin:ct-slack-relay:msg:123"));
+      assert.isTrue(isAutomatedExternalMessageId("plugin:ct-pipeline:msg:123"));
       assert.isTrue(isAutomatedExternalMessageId("plugin:custom:launch:abc"));
       assert.isFalse(isAutomatedExternalMessageId("msg-123"));
       assert.isFalse(isAutomatedExternalMessageId("my-plugin:msg:123"));
+    });
+  });
+
+  describe("isExternalProxyMessageId", () => {
+    it("matches only external proxy prefixes (slack-relay: and plugin:ct-slack-relay:)", () => {
+      assert.isTrue(isExternalProxyMessageId("slack-relay:msg:123"));
+      assert.isTrue(isExternalProxyMessageId("plugin:ct-slack-relay:msg:123"));
+      assert.isFalse(isExternalProxyMessageId("plugin:ct-pipeline:msg:123"));
+      assert.isFalse(isExternalProxyMessageId("plugin:custom:launch:abc"));
+      assert.isFalse(isExternalProxyMessageId("msg-123"));
     });
   });
 

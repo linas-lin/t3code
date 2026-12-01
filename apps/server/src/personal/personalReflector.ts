@@ -9,7 +9,7 @@ import * as Schema from "effect/Schema";
 
 import { GLOBAL_MEMORY_SCOPE, normalizeMemoryScope } from "./personalPaths.ts";
 import { sanitizePersonalText } from "./personalSanitizer.ts";
-import { isAutomatedExternalMessageId } from "./personalTurnContext.ts";
+import { isAutomatedExternalMessageId, isExternalProxyMessageId } from "./personalTurnContext.ts";
 import {
   DEFAULT_GLOBAL_LESSONS_TEMPLATE,
   DEFAULT_PROFILE_TEMPLATE,
@@ -359,9 +359,8 @@ function dedupeStrings(values: ReadonlyArray<string>): ReadonlyArray<string> {
 
 /**
  * Determines whether a thread and its messages are eligible for personal memory reflection.
- * Aligns with turn-context injection eligibility by excluding unlisted lineages (subagents,
- * side chats, workflow steps), delegated threads, workflow runs, scheduled task threads,
- * and automated external threads (Slack relay and plugins).
+ * Excludes unlisted lineages (subagents, side chats, workflow steps), delegated threads,
+ * workflow runs, scheduled task threads, and external proxy threads (Slack relay).
  */
 export function isReflectableThreadMessages(
   thread: ReflectableThreadLike,
@@ -389,14 +388,14 @@ export function isReflectableThreadMessages(
     if (message.scheduledTaskId !== undefined) {
       return false;
     }
-    if (isAutomatedExternalMessageId(message.id)) {
+    if (isExternalProxyMessageId(message.id)) {
       return false;
     }
   }
   return true;
 }
 
-function isRegularUserMessage(message: ReflectableMessageLike): boolean {
+function isEffectiveTurnUserMessage(message: ReflectableMessageLike): boolean {
   if (message.role !== "user" || message.streaming) {
     return false;
   }
@@ -408,8 +407,30 @@ function isRegularUserMessage(message: ReflectableMessageLike): boolean {
   ) {
     return false;
   }
-  const trimmed = message.text.trim();
-  return trimmed.length > 0 && !message.text.trimStart().startsWith("/");
+  return message.text.trim().length > 0;
+}
+
+function findPrecedingTurnUserMessage<T extends ReflectableMessageLike>(
+  messages: ReadonlyArray<T>,
+  assistantIndex: number,
+): T | undefined {
+  for (let prev = assistantIndex - 1; prev >= 0; prev -= 1) {
+    const prevMsg = messages[prev];
+    if (prevMsg !== undefined && isEffectiveTurnUserMessage(prevMsg)) {
+      return prevMsg;
+    }
+  }
+  return undefined;
+}
+
+function isRegularUserMessage(message: ReflectableMessageLike): boolean {
+  if (!isEffectiveTurnUserMessage(message)) {
+    return false;
+  }
+  if (isAutomatedExternalMessageId(message.id)) {
+    return false;
+  }
+  return !message.text.trimStart().startsWith("/");
 }
 
 function isSubstantiveUserMessage(message: ReflectableMessageLike): boolean {
@@ -469,25 +490,19 @@ export function extractNewMessagesForReflection<T extends ReflectableMessageLike
     }
 
     if (message.role === "user") {
-      if (message.text.trimStart().startsWith("/")) {
+      if (isAutomatedExternalMessageId(message.id) || message.text.trimStart().startsWith("/")) {
         continue;
       }
       if (trimmed.length >= MIN_SUBSTANTIVE_USER_CHARS) {
         hasSubstantiveUserMessage = true;
       }
-    } else if (!hasSubstantiveUserMessage && !hasAssistantContinuingSubstantiveUser) {
-      // Allow an assistant reply arriving after a streaming watermark or prompt-budget split
-      // when its preceding regular user turn was substantive.
-      if (idx > 0 && !useSinceIso && startIndex > 0) {
-        for (let prev = idx - 1; prev >= 0; prev -= 1) {
-          const prevMsg = messages[prev];
-          if (prevMsg !== undefined && isRegularUserMessage(prevMsg)) {
-            if (isSubstantiveUserMessage(prevMsg)) {
-              hasAssistantContinuingSubstantiveUser = true;
-            }
-            break;
-          }
-        }
+    } else {
+      const precedingUser = findPrecedingTurnUserMessage(messages, idx);
+      if (precedingUser === undefined || !isSubstantiveUserMessage(precedingUser)) {
+        continue;
+      }
+      if (!hasSubstantiveUserMessage && !useSinceIso && startIndex > 0) {
+        hasAssistantContinuingSubstantiveUser = true;
       }
     }
 
