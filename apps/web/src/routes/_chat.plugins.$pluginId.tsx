@@ -1,11 +1,9 @@
-import { createFileRoute, useLocation } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 
 import {
-  PluginPage,
-  parsePluginSearchString,
   pluginSearchFromRaw,
   type PluginRouteSearch,
-} from "../components/plugins/PluginPage";
+} from "../components/plugins/CtPluginsWorkspaceShell";
 import { usePluginStore } from "../components/plugins/pluginStore";
 
 function dispatchPluginRouteNavigation(pluginId: string, search: PluginRouteSearch) {
@@ -16,11 +14,9 @@ function dispatchPluginRouteNavigation(pluginId: string, search: PluginRouteSear
   });
 }
 
+// Rendered by CtPluginsWorkspaceShell inside PluginHostLayer so keepAlive plugin tabs persist across route switches.
 function PluginRouteComponent() {
-  const { pluginId } = Route.useParams();
-  const searchStr = useLocation({ select: (location) => location.searchStr });
-  const search = parsePluginSearchString(searchStr);
-  return <PluginPage pluginId={pluginId} search={search} />;
+  return null;
 }
 
 export const Route = createFileRoute("/_chat/plugins/$pluginId")({

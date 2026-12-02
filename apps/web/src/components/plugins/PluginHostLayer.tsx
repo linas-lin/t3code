@@ -5,17 +5,16 @@ import { XIcon } from "lucide-react";
 import { memo, useEffect, useRef } from "react";
 
 import { isCommandPaletteOpen } from "~/commandPaletteBus";
-import { isElectron } from "~/env";
 import { resolveShortcutCommand } from "~/keybindings";
-import { cn } from "~/lib/utils";
 import { isModelPickerOpen } from "~/modelPickerVisibility";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { primaryServerKeybindingsAtom } from "~/state/server";
-import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { CtPluginsWorkspaceShell, parsePluginSearchString } from "./CtPluginsWorkspaceShell";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
 import { PluginRightDrawer } from "./PluginRightDrawer";
+import { isPluginsWorkspacePathname } from "./PluginSidebarEntries";
 import { useSyncPluginHostBridge } from "./pluginHostBridge";
 import { mergeKeybindingsWithPlugins, pluginIdFromToggleCommand } from "./pluginKeybindings";
 import { ensurePluginRuntimeGlobal } from "./pluginRuntime";
@@ -77,7 +76,10 @@ export const PluginHostLayer = memo(function PluginHostLayer() {
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
   const pathname = useLocation({ select: (location) => location.pathname });
+  const searchStr = useLocation({ select: (location) => location.searchStr });
+  const isWorkspaceRoute = isPluginsWorkspacePathname(pathname);
   const activePluginId = extractActivePluginId(pathname);
+  const routeSearch = isWorkspaceRoute ? parsePluginSearchString(searchStr) : EMPTY_SEARCH;
   const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
   const serverKeybindings = useAtomValue(primaryServerKeybindingsAtom);
 
@@ -85,24 +87,20 @@ export const PluginHostLayer = memo(function PluginHostLayer() {
   const runtimeById = usePluginStore((state) => state.runtimeById);
   const navigationById = usePluginStore((state) => state.navigationById);
   const modalPluginId = usePluginStore((state) => state.modalPluginId);
-  const rightDrawerOpen = usePluginStore((state) => state.rightDrawerOpen);
-  const activeRightDrawerPluginId = usePluginStore((state) => state.activeRightDrawerPluginId);
   const openPluginModal = usePluginStore((state) => state.openPluginModal);
   const closePluginModal = usePluginStore((state) => state.closePluginModal);
   const closeRightDrawer = usePluginStore((state) => state.closeRightDrawer);
-  const headerInsetProbeRef = useRef<HTMLDivElement>(null);
+  const closeWorkspaceSettings = usePluginStore((state) => state.closeWorkspaceSettings);
   const prevPathnameRef = useRef(pathname);
 
   const hasEnabledPlugins = plugins.some((plugin) => plugin.enabled);
-  const isAnyPluginMainViewActive = activePluginId !== null;
-  const isModalVisible = modalPluginId !== null && activePluginId !== modalPluginId;
+  const isModalVisible =
+    modalPluginId !== null && (!isWorkspaceRoute || activePluginId !== modalPluginId);
 
   useSyncPluginHostBridge({
-    enabled: hasEnabledPlugins || isAnyPluginMainViewActive,
-    headerInsetProbeRef,
-    isAnyPluginMainViewActive,
+    enabled: hasEnabledPlugins || isWorkspaceRoute,
     onOpenPluginModal: (pluginId, subpath, search) => {
-      if (activePluginId === pluginId) {
+      if (isWorkspaceRoute && activePluginId === pluginId) {
         return true;
       }
       const state = usePluginStore.getState();
@@ -133,6 +131,9 @@ export const PluginHostLayer = memo(function PluginHostLayer() {
       if (state.modalPluginId !== null) {
         closePluginModal();
       }
+      if (!isWorkspaceRoute && state.workspaceSettingsOpen) {
+        closeWorkspaceSettings();
+      }
       if (
         activePluginId !== null &&
         state.rightDrawerOpen &&
@@ -145,7 +146,14 @@ export const PluginHostLayer = memo(function PluginHostLayer() {
         }
       }
     }
-  }, [pathname, activePluginId, closePluginModal, closeRightDrawer]);
+  }, [
+    pathname,
+    isWorkspaceRoute,
+    activePluginId,
+    closePluginModal,
+    closeRightDrawer,
+    closeWorkspaceSettings,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the plugin quick-view modal on Escape
   useEffect(() => {
@@ -237,9 +245,10 @@ export const PluginHostLayer = memo(function PluginHostLayer() {
         }
         return;
       }
-      if (activePluginId === targetPluginId) {
+      if (activePluginId === targetPluginId && !storeState.workspaceSettingsOpen) {
         void navigateToMainApp();
       } else {
+        storeState.closeWorkspaceSettings();
         if (
           storeState.rightDrawerOpen &&
           storeState.activeRightDrawerPluginId === targetPluginId &&
@@ -258,27 +267,8 @@ export const PluginHostLayer = memo(function PluginHostLayer() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [plugins, serverKeybindings, activePluginId, navigate, navigateToMainApp]);
 
-  const keepAliveEntries = plugins.flatMap((plugin) => {
-    if (!plugin.enabled) return [];
-    const runtime = runtimeById[plugin.id];
-    const mainView = runtime?.registration?.mainView;
-    if (runtime?.status !== "loaded" || !mainView?.keepAlive || !runtime.host) return [];
-    // Avoid mounting two live copies of a mainView-only plugin while it is hosted in the right drawer.
-    const isHostedInRightDrawer =
-      !runtime.registration?.rightDrawer &&
-      rightDrawerOpen &&
-      activeRightDrawerPluginId === plugin.id &&
-      activePluginId !== plugin.id &&
-      modalPluginId !== plugin.id;
-    if (isHostedInRightDrawer) return [];
-    return [{ plugin, runtime, Component: mainView.Component, host: runtime.host }];
-  });
-
-  const keepAliveIdSet = new Set(keepAliveEntries.map((entry) => entry.plugin.id));
-
-  const transientModalEntry = (() => {
-    if (modalPluginId === null || activePluginId === modalPluginId) return null;
-    if (keepAliveIdSet.has(modalPluginId)) return null;
+  const modalEntry = (() => {
+    if (!isModalVisible || modalPluginId === null) return null;
     const plugin = plugins.find((item) => item.id === modalPluginId);
     if (!plugin?.enabled) return null;
     const runtime = runtimeById[plugin.id];
@@ -292,97 +282,21 @@ export const PluginHostLayer = memo(function PluginHostLayer() {
 
   return (
     <>
-      {isAnyPluginMainViewActive ? (
-        <div
-          ref={headerInsetProbeRef}
-          aria-hidden
-          className={cn(
-            "pointer-events-none invisible fixed left-0 top-0 h-[var(--workspace-topbar-height)] w-0 overflow-hidden",
-            isElectron && "wco:pr-(--workspace-native-controls-inset)",
-            COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
-          )}
-        />
-      ) : null}
-      {keepAliveEntries.map(({ plugin, runtime, Component, host }) => {
-        const isPage = activePluginId === plugin.id;
-        const isModal = !isPage && modalPluginId === plugin.id;
-        const isVisible = isPage || isModal;
-        const navRecord = navigationById[plugin.id];
-        const pluginName = plugin.manifest?.name ?? plugin.id;
-        return (
-          <main
-            key={plugin.id}
-            data-slot="plugin-keep-alive-layer"
-            data-plugin-id={plugin.id}
-            data-active={isVisible ? "true" : "false"}
-            data-mode={isPage ? "page" : isModal ? "modal" : "hidden"}
-            aria-hidden={!isVisible}
-            role={isModal ? "dialog" : undefined}
-            aria-modal={isModal ? true : undefined}
-            aria-label={isModal ? pluginName : undefined}
-            onClick={
-              isModal
-                ? (event) => {
-                    if (event.target === event.currentTarget) {
-                      closePluginModal();
-                    }
-                  }
-                : undefined
-            }
-            className={cn(
-              isPage &&
-                "relative flex h-dvh min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-background surface-grain md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ms-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-sm/5 md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ms-2",
-              isModal &&
-                "fixed inset-0 z-50 flex h-dvh w-screen items-center justify-center bg-black/55 p-4 pt-12 backdrop-blur-xs sm:px-14 sm:py-6",
-              !isVisible && "hidden",
-            )}
-          >
-            <div
-              className={cn(
-                "relative flex min-h-0 flex-col",
-                isModal
-                  ? "h-[min(88vh,920px)] w-[min(calc(100vw-7rem),1360px)] max-sm:w-[min(94vw,1360px)]"
-                  : "h-full w-full flex-1 overflow-hidden",
-              )}
-            >
-              {isModal ? (
-                <PluginModalCloseButton pluginName={pluginName} onClose={closePluginModal} />
-              ) : null}
-              <div
-                className={cn(
-                  "relative flex min-h-0 flex-1 flex-col overflow-hidden",
-                  isModal && "rounded-2xl border border-border/80 bg-background shadow-2xl",
-                )}
-              >
-                <PluginErrorBoundary
-                  pluginId={plugin.id}
-                  pluginName={pluginName}
-                  slot="mainView"
-                  resetKey={runtime.loadedNonce ?? plugin.reloadNonce}
-                >
-                  <Component
-                    pluginId={plugin.id}
-                    active={isVisible}
-                    search={navRecord?.search ?? EMPTY_SEARCH}
-                    host={host}
-                    uiKit={PLUGIN_UI_KIT}
-                  />
-                </PluginErrorBoundary>
-              </div>
-            </div>
-          </main>
-        );
-      })}
-      {transientModalEntry ? (
+      <CtPluginsWorkspaceShell
+        isWorkspaceRoute={isWorkspaceRoute}
+        activePluginId={activePluginId}
+        routeSearch={routeSearch}
+      />
+      {modalEntry ? (
         <main
-          key={`modal:${transientModalEntry.plugin.id}`}
+          key={`modal:${modalEntry.plugin.id}`}
           data-slot="plugin-transient-modal"
-          data-plugin-id={transientModalEntry.plugin.id}
+          data-plugin-id={modalEntry.plugin.id}
           data-active="true"
           data-mode="modal"
           role="dialog"
           aria-modal
-          aria-label={transientModalEntry.plugin.manifest?.name ?? transientModalEntry.plugin.id}
+          aria-label={modalEntry.plugin.manifest?.name ?? modalEntry.plugin.id}
           onClick={(event) => {
             if (event.target === event.currentTarget) {
               closePluginModal();
@@ -392,27 +306,21 @@ export const PluginHostLayer = memo(function PluginHostLayer() {
         >
           <div className="relative flex h-[min(88vh,920px)] w-[min(calc(100vw-7rem),1360px)] max-sm:w-[min(94vw,1360px)] min-h-0 flex-col">
             <PluginModalCloseButton
-              pluginName={
-                transientModalEntry.plugin.manifest?.name ?? transientModalEntry.plugin.id
-              }
+              pluginName={modalEntry.plugin.manifest?.name ?? modalEntry.plugin.id}
               onClose={closePluginModal}
             />
             <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border/80 bg-background shadow-2xl">
               <PluginErrorBoundary
-                pluginId={transientModalEntry.plugin.id}
-                pluginName={
-                  transientModalEntry.plugin.manifest?.name ?? transientModalEntry.plugin.id
-                }
-                slot={transientModalEntry.slot}
-                resetKey={
-                  transientModalEntry.runtime.loadedNonce ?? transientModalEntry.plugin.reloadNonce
-                }
+                pluginId={modalEntry.plugin.id}
+                pluginName={modalEntry.plugin.manifest?.name ?? modalEntry.plugin.id}
+                slot={modalEntry.slot}
+                resetKey={modalEntry.runtime.loadedNonce ?? modalEntry.plugin.reloadNonce}
               >
-                <transientModalEntry.Component
-                  pluginId={transientModalEntry.plugin.id}
+                <modalEntry.Component
+                  pluginId={modalEntry.plugin.id}
                   active
-                  search={navigationById[transientModalEntry.plugin.id]?.search ?? EMPTY_SEARCH}
-                  host={transientModalEntry.host}
+                  search={navigationById[modalEntry.plugin.id]?.search ?? EMPTY_SEARCH}
+                  host={modalEntry.host}
                   uiKit={PLUGIN_UI_KIT}
                 />
               </PluginErrorBoundary>

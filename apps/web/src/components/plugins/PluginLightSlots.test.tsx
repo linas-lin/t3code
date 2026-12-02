@@ -169,7 +169,7 @@ async function seedPlugins(
         throw new Error(`Missing test plugin ${options.record.id}`);
       }
       if (match.badgeCount) {
-        options.host.ui.setBadge(match.badgeCount);
+        options.host.ui.setNotification({ count: match.badgeCount, tone: "warning" });
       }
       return {
         pluginId: options.record.id,

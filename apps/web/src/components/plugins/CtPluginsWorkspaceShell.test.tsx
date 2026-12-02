@@ -1,0 +1,407 @@
+import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { StateCreator } from "zustand";
+
+const testState = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  statesByInstance: new Map<string, unknown[]>(),
+  currentInstance: "root",
+  hookCursor: 0,
+}));
+
+const hookRuntime = {
+  resetAll() {
+    testState.statesByInstance.clear();
+    testState.currentInstance = "root";
+    testState.hookCursor = 0;
+  },
+  withInstance<T>(instanceKey: string, renderFn: () => T): T {
+    const prevInstance = testState.currentInstance;
+    const prevCursor = testState.hookCursor;
+    testState.currentInstance = instanceKey;
+    testState.hookCursor = 0;
+    try {
+      return renderFn();
+    } finally {
+      testState.currentInstance = prevInstance;
+      testState.hookCursor = prevCursor;
+    }
+  },
+  useState<T>(initial: T | (() => T)): [T, (next: T | ((prev: T) => T)) => void] {
+    const key = testState.currentInstance;
+    const idx = testState.hookCursor++;
+    let slots = testState.statesByInstance.get(key);
+    if (!slots) {
+      slots = [];
+      testState.statesByInstance.set(key, slots);
+    }
+    if (!(idx in slots)) {
+      slots[idx] = typeof initial === "function" ? (initial as () => T)() : initial;
+    }
+    const setState = (next: T | ((prev: T) => T)) => {
+      const target = testState.statesByInstance.get(key);
+      if (!target) return;
+      const prev = target[idx] as T;
+      target[idx] = typeof next === "function" ? (next as (p: T) => T)(prev) : next;
+    };
+    return [slots[idx] as T, setState];
+  },
+};
+
+vi.mock("react/compiler-runtime", () => ({
+  c: (size: number) => new Array(size),
+}));
+
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: () => [],
+}));
+
+vi.mock("react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react")>();
+  return {
+    ...actual,
+    useState: <T,>(initial: T | (() => T)) => hookRuntime.useState(initial),
+    useEffect: () => {},
+    useRef: <T,>(current: T) => ({ current }),
+  };
+});
+
+vi.mock("zustand", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("zustand")>();
+  const createImpl = <T,>(initializer: StateCreator<T>) => {
+    const api = actual.createStore<T>()(initializer);
+    const useBoundStore = <U = T,>(selector?: (state: T) => U): U =>
+      selector ? selector(api.getState()) : (api.getState() as unknown as U);
+    return Object.assign(useBoundStore, api);
+  };
+  return {
+    ...actual,
+    create: <T,>(initializer?: StateCreator<T>) =>
+      initializer ? createImpl(initializer) : createImpl,
+  };
+});
+
+vi.mock("@tanstack/react-router", () => ({
+  useNavigate: () => testState.navigate,
+}));
+
+vi.mock("gt-react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("gt-react")>()),
+  T: ({ children }: { children?: ReactNode }) => children ?? null,
+  Var: ({ children }: { children?: ReactNode }) => children ?? null,
+  useGT: () => (template: string, vars?: Record<string, unknown>) =>
+    vars
+      ? template.replace(/\{(\w+)\}/g, (_match, key: string) => String(vars[key] ?? ""))
+      : template,
+}));
+
+vi.mock("../ui/tooltip", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../ui/tooltip")>()),
+  Tooltip: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+  TooltipTrigger: ({ render }: { render?: ReactElement }) =>
+    render && isValidElement(render) ? render : null,
+  TooltipPopup: () => null,
+}));
+
+vi.mock("../ui/menu", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../ui/menu")>()),
+  Menu: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+  MenuTrigger: ({ render }: { render?: ReactElement }) =>
+    render && isValidElement(render) ? render : null,
+  MenuPopup: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+  MenuItem: ({ children, onClick }: { children?: ReactNode; onClick?: () => void }) =>
+    createElement("div", { role: "menuitem", onClick }, children),
+  MenuItemLabel: ({ children }: { children?: ReactNode }) => createElement("span", null, children),
+}));
+
+import { Select } from "../ui/select";
+import { Switch } from "../ui/switch";
+import { CtPluginsSettingsPanel } from "./CtPluginsSettingsPanel";
+import { CtPluginsWorkspaceShell } from "./CtPluginsWorkspaceShell";
+import type { ActivatePluginOptions, LoadedPluginInstance } from "./pluginRuntime";
+import { __setPluginStoreDepsForTests, usePluginStore } from "./pluginStore";
+import type { CtPluginRegistration, PluginRecordView } from "./pluginTypes";
+
+function makePlugin(
+  id: string,
+  label: string,
+  options: { readonly hasTab?: boolean; readonly enabled?: boolean } = {},
+): PluginRecordView {
+  const { hasTab = true, enabled = true } = options;
+  return {
+    id,
+    source: { kind: "local", path: `/plugins/${id}` },
+    rootDir: `/state/plugins/${id}`,
+    enabled,
+    installedAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    reloadNonce: 1,
+    manifest: {
+      id,
+      name: label,
+      version: "1.0.0",
+      apiVersion: 1,
+      ui: { entry: "ui.mjs" },
+      contributes: hasTab
+        ? { tab: { label, icon: "puzzle" }, slots: ["tab", "mainView", "settings"] }
+        : { slots: ["settings"] },
+    },
+    manifestError: null,
+    uiReady: true,
+    backend: {
+      configured: false,
+      activation: null,
+      status: "none",
+      error: null,
+      startedAt: null,
+    },
+  };
+}
+
+async function seedPlugins(
+  items: ReadonlyArray<{
+    readonly record: PluginRecordView;
+    readonly registration: CtPluginRegistration;
+  }>,
+) {
+  const byId = new Map(items.map((item) => [item.record.id, item] as const));
+  __setPluginStoreDepsForTests({
+    listPlugins: async () => ({
+      apiVersion: 1,
+      plugins: items.map((item) => item.record),
+    }),
+    activatePluginRecord: async (options: ActivatePluginOptions): Promise<LoadedPluginInstance> => {
+      const match = byId.get(options.record.id)!;
+      return {
+        pluginId: options.record.id,
+        manifest: options.record.manifest!,
+        reloadNonce: options.record.reloadNonce,
+        registration: match.registration,
+        host: options.host,
+        deactivate: async () => {
+          options.onCleanup?.();
+        },
+      };
+    },
+  });
+  await usePluginStore.getState().refreshPlugins();
+}
+
+function findElements(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+): Array<ReactElement<Record<string, unknown>>> {
+  const matches: Array<ReactElement<Record<string, unknown>>> = [];
+  const visit = (value: ReactNode) => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (!isValidElement<Record<string, unknown>>(value)) return;
+    if (predicate(value)) matches.push(value);
+    visit(value.props.children as ReactNode);
+  };
+  visit(node);
+  return matches;
+}
+
+describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
+  beforeEach(async () => {
+    testState.navigate.mockReset();
+    hookRuntime.resetAll();
+    __setPluginStoreDepsForTests(null);
+    await usePluginStore.getState().resetForTests();
+  });
+
+  afterEach(async () => {
+    hookRuntime.resetAll();
+    __setPluginStoreDepsForTests(null);
+    await usePluginStore.getState().resetForTests();
+  });
+
+  it("renders unified TopBar, preserves keepAlive panes with hidden toggling, and toggles settings overlay", async () => {
+    await seedPlugins([
+      {
+        record: makePlugin("alpha", "Alpha"),
+        registration: {
+          mainView: {
+            keepAlive: true,
+            Component: ({ active }) =>
+              createElement("div", { "data-view": "alpha" }, `AlphaView:${active ? "on" : "off"}`),
+          },
+        },
+      },
+      {
+        record: makePlugin("beta", "Beta"),
+        registration: {
+          mainView: {
+            keepAlive: false,
+            Component: () => createElement("div", { "data-view": "beta" }, "BetaView"),
+          },
+        },
+      },
+    ]);
+
+    // Active on alpha: TopBar + keepAlive alpha active.
+    const alphaHtml = renderToStaticMarkup(
+      createElement(CtPluginsWorkspaceShell, {
+        isWorkspaceRoute: true,
+        activePluginId: "alpha",
+        routeSearch: {},
+      }),
+    );
+    expect(alphaHtml).toContain('data-slot="ct-plugins-topbar"');
+    expect(alphaHtml).toContain("AlphaView:on");
+    expect(alphaHtml).not.toContain("BetaView");
+    expect(alphaHtml).not.toContain('data-slot="ct-plugins-settings-overlay"');
+
+    // Switch to beta: keepAlive alpha stays mounted in DOM (hidden, active=false) while beta mounts.
+    const betaHtml = renderToStaticMarkup(
+      createElement(CtPluginsWorkspaceShell, {
+        isWorkspaceRoute: true,
+        activePluginId: "beta",
+        routeSearch: {},
+      }),
+    );
+    expect(betaHtml).toContain("AlphaView:off");
+    expect(betaHtml).toContain("BetaView");
+
+    // Off workspace route: keepAlive alpha still stays mounted inside hidden shell without TopBar.
+    const offRouteHtml = renderToStaticMarkup(
+      createElement(CtPluginsWorkspaceShell, {
+        isWorkspaceRoute: false,
+        activePluginId: null,
+        routeSearch: {},
+      }),
+    );
+    expect(offRouteHtml).toContain('data-slot="ct-plugins-workspace"');
+    expect(offRouteHtml).toContain('data-active="false"');
+    expect(offRouteHtml).toContain("AlphaView:off");
+    expect(offRouteHtml).not.toContain('data-slot="ct-plugins-topbar"');
+
+    // Opening workspace settings renders overlay over workspace body.
+    usePluginStore.getState().openWorkspaceSettings();
+    const settingsOpenHtml = renderToStaticMarkup(
+      createElement(CtPluginsWorkspaceShell, {
+        isWorkspaceRoute: true,
+        activePluginId: "alpha",
+        routeSearch: {},
+      }),
+    );
+    expect(settingsOpenHtml).toContain('data-slot="ct-plugins-settings-overlay"');
+    expect(settingsOpenHtml).toContain('data-slot="ct-plugins-settings-panel"');
+    expect(settingsOpenHtml).toContain("AlphaView:off");
+  });
+
+  it("falls back to workspace settings panel on /plugins when no plugin provides a mainView", async () => {
+    await seedPlugins([
+      {
+        record: makePlugin("bg-relay", "BG Relay", { hasTab: false }),
+        registration: {
+          settings: {
+            Component: () => createElement("div", null, "BG Relay Config"),
+          },
+        },
+      },
+    ]);
+
+    const html = renderToStaticMarkup(
+      createElement(CtPluginsWorkspaceShell, {
+        isWorkspaceRoute: true,
+        activePluginId: null,
+        routeSearch: {},
+      }),
+    );
+    expect(html).toContain('data-slot="ct-plugins-settings-overlay"');
+    expect(html).toContain('data-settings-nav="plugin:bg-relay"');
+  });
+
+  it("updates landing mode, default plugin, tab order, tab visibility, notification muting, and renders background plugin settings in CtPluginsSettingsPanel", async () => {
+    const onClose = vi.fn();
+    await seedPlugins([
+      {
+        record: makePlugin("alpha", "Alpha"),
+        registration: { mainView: { Component: () => null } },
+      },
+      {
+        record: makePlugin("beta", "Beta"),
+        registration: { mainView: { Component: () => null } },
+      },
+      {
+        record: makePlugin("bg-relay", "BG Relay", { hasTab: false }),
+        registration: {
+          settings: {
+            title: "Slack Relay Config",
+            Component: () => createElement("div", { "data-bg-config": "true" }, "BG Config Body"),
+          },
+        },
+      },
+    ]);
+
+    const renderPanel = () =>
+      hookRuntime.withInstance("panel", () => CtPluginsSettingsPanel({ canClose: true, onClose }));
+
+    let tree = renderPanel();
+
+    // 1. Change landing mode to lastActive and back to fixed, then set defaultPluginId to beta.
+    const selects = findElements(tree, (el) => el.type === Select);
+    const landingSelect = selects[0]!;
+    (landingSelect.props.onValueChange as (next: string) => void)("lastActive");
+    expect(usePluginStore.getState().workspacePreferences.landingMode).toBe("lastActive");
+
+    (landingSelect.props.onValueChange as (next: string) => void)("fixed");
+    tree = renderPanel();
+    const defaultSelect = findElements(tree, (el) => el.type === Select)[1]!;
+    (defaultSelect.props.onValueChange as (next: string) => void)("beta");
+    expect(usePluginStore.getState().workspacePreferences.defaultPluginId).toBe("beta");
+
+    // 2. Move beta up in tab order.
+    tree = renderPanel();
+    const moveBetaUp = findElements(tree, (el) => el.props["data-tab-move-up"] === "beta")[0]!;
+    (moveBetaUp.props.onClick as () => void)();
+    expect(usePluginStore.getState().workspacePreferences.tabOrder).toEqual(["beta", "alpha"]);
+
+    // 3. Unpin alpha (move into More menu).
+    tree = renderPanel();
+    const alphaPinSwitch = findElements(
+      tree,
+      (el) => el.type === Switch && el.props["data-tab-pin-switch"] === "alpha",
+    )[0]!;
+    (alphaPinSwitch.props.onCheckedChange as (checked: boolean) => void)(false);
+    expect(usePluginStore.getState().workspacePreferences.hiddenTabIds).toEqual(["alpha"]);
+
+    // 4. Mute bg-relay from sidebar notification aggregation.
+    tree = renderPanel();
+    const muteSwitch = findElements(
+      tree,
+      (el) => el.type === Switch && el.props["data-notification-include-switch"] === "bg-relay",
+    )[0]!;
+    (muteSwitch.props.onCheckedChange as (checked: boolean) => void)(false);
+    expect(usePluginStore.getState().workspacePreferences.mutedNotificationIds).toEqual([
+      "bg-relay",
+    ]);
+
+    // 5. Switch left nav to background plugin ("bg-relay") and verify its custom settings component renders.
+    const bgNavBtn = findElements(
+      tree,
+      (el) => el.props["data-settings-nav"] === "plugin:bg-relay",
+    )[0]!;
+    (bgNavBtn.props.onClick as () => void)();
+
+    tree = renderPanel();
+    const pluginSection = findElements(
+      tree,
+      (el) => el.props["data-slot"] === "ct-plugins-settings-plugin",
+    )[0];
+    expect(pluginSection?.props["data-plugin-id"]).toBe("bg-relay");
+
+    // 6. Close button invokes onClose.
+    const closeBtn = findElements(
+      tree,
+      (el) => el.props["data-slot"] === "ct-plugins-settings-close",
+    )[0]!;
+    (closeBtn.props.onClick as () => void)();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

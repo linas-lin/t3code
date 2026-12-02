@@ -27,12 +27,12 @@ function makePlugin(overrides: Partial<PluginRecordView> = {}): PluginRecordView
       apiVersion: 1,
       permissions: [],
       contributes: {
-        sidebar: {
+        tab: {
           label: "CT Studio",
           icon: "layout-grid",
           shortcut: "Mod+Shift+Y",
         },
-        slots: ["mainView"],
+        slots: ["tab", "mainView"],
       },
     },
     manifestError: null,

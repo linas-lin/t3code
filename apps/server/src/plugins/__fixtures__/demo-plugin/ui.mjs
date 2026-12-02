@@ -79,7 +79,10 @@ const plugin = {
         Card: DemoThreadCard,
         PopoverRow: DemoThreadPopoverRow,
       },
-      settingsSection: DemoSettingsSection,
+      settings: {
+        Component: DemoSettingsSection,
+        title: "Demo Plugin Settings",
+      },
       commands: [
         {
           id: "demo-plugin.ping",

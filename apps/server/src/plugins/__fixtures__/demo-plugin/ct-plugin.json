@@ -15,10 +15,11 @@
   },
   "permissions": ["threads", "workspace", "backend"],
   "contributes": {
-    "sidebar": {
+    "tab": {
       "label": "Demo Plugin",
-      "icon": "puzzle"
+      "icon": "puzzle",
+      "defaultOrder": 100
     },
-    "slots": ["mainView", "threadPanel", "settingsSection", "commands"]
+    "slots": ["tab", "mainView", "threadPanel", "settings", "commands"]
   }
 }

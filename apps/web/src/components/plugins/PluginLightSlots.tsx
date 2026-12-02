@@ -55,9 +55,10 @@ export const PluginHeaderActionSlots = memo(function PluginHeaderActionSlots({
   }
 
   const totalDrawerBadge = drawerPlugins.reduce(
-    (sum, item) => sum + Math.max(0, item.runtime.badgeCount ?? 0),
+    (sum, item) => sum + Math.max(0, item.runtime.notification?.count ?? 0),
     0,
   );
+  const hasDrawerDot = drawerPlugins.some((item) => item.runtime.notification?.dot === true);
   const drawerButtonLabel =
     totalDrawerBadge > 0
       ? gt("Toggle plugin drawer ({count})", { count: totalDrawerBadge })
@@ -102,7 +103,7 @@ export const PluginHeaderActionSlots = memo(function PluginHeaderActionSlots({
                 )}
               >
                 <PuzzleIcon className="size-3.5" aria-hidden />
-                {totalDrawerBadge > 0 ? (
+                {totalDrawerBadge > 0 || hasDrawerDot ? (
                   <span
                     data-slot="plugin-right-drawer-badge"
                     data-badge-count={totalDrawerBadge}

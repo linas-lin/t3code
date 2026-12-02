@@ -164,8 +164,8 @@ vi.mock("./PluginErrorBoundary", async (importOriginal) => {
   };
 });
 
+import { CtPluginsWorkspaceShell } from "./CtPluginsWorkspaceShell";
 import { PluginHostLayer } from "./PluginHostLayer";
-import { PluginPage } from "./PluginPage";
 import {
   PluginRightDrawer,
   resolveActiveRightDrawerEntry,
@@ -173,7 +173,6 @@ import {
   resolveRightDrawerEntries,
   resolveRightDrawerLayoutMode,
 } from "./PluginRightDrawer";
-import { PluginSidebarEntries } from "./PluginSidebarEntries";
 import type { ActivatePluginOptions, LoadedPluginInstance } from "./pluginRuntime";
 import {
   __setPluginStoreDepsForTests,
@@ -201,8 +200,8 @@ function makePlugin(id: string, overrides: Partial<PluginRecordView> = {}): Plug
       apiVersion: 1,
       ui: { entry: "ui.mjs" },
       contributes: {
-        sidebar: { label: `Plugin ${id}`, icon: "puzzle" },
-        slots: ["mainView", "rightDrawer"],
+        tab: { label: `Plugin ${id}`, icon: "puzzle" },
+        slots: ["tab", "mainView", "rightDrawer"],
       },
     },
     manifestError: null,
@@ -239,7 +238,7 @@ async function seedPlugins(
         throw new Error(`Missing test plugin ${options.record.id}`);
       }
       if (match.badgeCount) {
-        options.host.ui.setBadge(match.badgeCount);
+        options.host.ui.setNotification({ count: match.badgeCount, tone: "warning" });
       }
       return {
         pluginId: options.record.id,
@@ -611,100 +610,7 @@ describe("PluginRightDrawer", () => {
     expect(keepAliveMainMountCount).toBe(1);
   });
 
-  it("respects sidebar visibility and preferred container in PluginSidebarEntries", async () => {
-    await seedPlugins([
-      {
-        record: makePlugin("drawer-pref"),
-        registration: {
-          mainView: { Component: () => createElement("div", null, "Main") },
-          rightDrawer: { Component: () => createElement("div", null, "Drawer") },
-        },
-      },
-      {
-        record: makePlugin("modal-pref", {
-          manifest: {
-            id: "modal-pref",
-            name: "Plugin modal-pref",
-            version: "1.0.0",
-            apiVersion: 1,
-            ui: { entry: "ui.mjs" },
-            contributes: {
-              sidebar: { label: "Plugin modal-pref", icon: "puzzle" },
-              slots: ["mainView"],
-              supportedContainers: ["mainView", "modal"],
-            },
-          },
-        }),
-        registration: {
-          mainView: { Component: () => createElement("div", null, "Main") },
-        },
-      },
-      {
-        record: makePlugin("strict-main"),
-        registration: {
-          mainView: { Component: () => createElement("div", null, "StrictMain") },
-        },
-      },
-      {
-        record: makePlugin("hidden-sidebar"),
-        registration: {
-          mainView: { Component: () => createElement("div", null, "Main") },
-        },
-      },
-    ]);
-
-    usePluginStore.getState().setPluginPreferredContainer("drawer-pref", "rightDrawer");
-    usePluginStore.getState().setPluginPreferredContainer("modal-pref", "modal");
-    usePluginStore.getState().setPluginPreferredContainer("strict-main", "rightDrawer");
-    usePluginStore.getState().setPluginSlotVisibility("hidden-sidebar", "sidebar", false);
-
-    const html = renderToStaticMarkup(createElement(PluginSidebarEntries));
-    expect(html).toContain("Plugin drawer-pref");
-    expect(html).toContain("Plugin modal-pref");
-    expect(html).toContain("Plugin strict-main");
-    expect(html).not.toContain("Plugin hidden-sidebar");
-    // Healthy loaded sidebar entries should stay visually quiet (no green status dot).
-    expect(html).not.toContain("bg-success");
-
-    // Clicking drawer-pref toggles rightDrawer; clicking modal-pref toggles modal;
-    // strict-main ignores stale preferredContainer="rightDrawer" and navigates to full page.
-    const drawerEntryBtn = testState.capturedSidebarButtons.find(
-      (btn) => btn["aria-label"] === "Plugin drawer-pref",
-    );
-    const modalEntryBtn = testState.capturedSidebarButtons.find(
-      (btn) => btn["aria-label"] === "Plugin modal-pref",
-    );
-    const strictMainEntryBtn = testState.capturedSidebarButtons.find(
-      (btn) => btn["aria-label"] === "Plugin strict-main",
-    );
-    drawerEntryBtn?.onClick?.();
-    expect(usePluginStore.getState().rightDrawerOpen).toBe(true);
-    expect(usePluginStore.getState().activeRightDrawerPluginId).toBe("drawer-pref");
-
-    modalEntryBtn?.onClick?.();
-    expect(usePluginStore.getState().modalPluginId).toBe("modal-pref");
-
-    strictMainEntryBtn?.onClick?.();
-    expect(testState.navigate).toHaveBeenCalledWith({
-      to: "/plugins/$pluginId",
-      params: { pluginId: "strict-main" },
-    });
-    expect(usePluginStore.getState().activeRightDrawerPluginId).toBe("drawer-pref");
-
-    // Re-render reflects active states for both open rightDrawer and open modal.
-    testState.capturedSidebarButtons = [];
-    renderToStaticMarkup(createElement(PluginSidebarEntries));
-    expect(
-      testState.capturedSidebarButtons.find((btn) => btn["aria-label"] === "Plugin drawer-pref")
-        ?.isActive,
-    ).toBe(true);
-    expect(
-      testState.capturedSidebarButtons.find((btn) => btn["aria-label"] === "Plugin modal-pref")
-        ?.isActive,
-    ).toBe(true);
-  });
-
-  it("gates PluginPage full view by availableContainers and hides unsupported toolbar buttons", async () => {
+  it("gates CtPluginsWorkspaceShell full view by availableContainers and pauses rightDrawer keepAlive when open in workspace", async () => {
     let drawerRenderCount = 0;
     await seedPlugins([
       {
@@ -735,24 +641,29 @@ describe("PluginRightDrawer", () => {
     // 1. Strict rightDrawer-only plugin (without mainView in supportedContainers) shows empty state on /plugins/$id.
     testState.pathname = "/plugins/strict-drawer-only";
     const strictPageHtml = renderToStaticMarkup(
-      createElement(PluginPage, { pluginId: "strict-drawer-only", search: {} }),
+      createElement(CtPluginsWorkspaceShell, {
+        isWorkspaceRoute: true,
+        activePluginId: "strict-drawer-only",
+        routeSearch: {},
+      }),
     );
     expect(strictPageHtml).not.toContain("StrictDrawerBody");
     expect(strictPageHtml).toContain("has no main view");
 
-    // 2. rightDrawer plugin explicitly declaring mainView support renders fallback toolbar + component,
-    //    hiding "Quick modal" (not in supportedContainers), while PluginRightDrawer pauses keepAlive.
+    // 2. rightDrawer plugin explicitly declaring mainView support renders inside CtPluginsWorkspaceShell,
+    //    while PluginRightDrawer pauses keepAlive to avoid double-mounting.
     testState.pathname = "/plugins/drawer-with-fullview";
     drawerRenderCount = 0;
     const pageHtml = renderToStaticMarkup(
-      createElement(PluginPage, { pluginId: "drawer-with-fullview", search: {} }),
+      createElement(CtPluginsWorkspaceShell, {
+        isWorkspaceRoute: true,
+        activePluginId: "drawer-with-fullview",
+        routeSearch: {},
+      }),
     );
     const drawerHtml = renderToStaticMarkup(createElement(PluginRightDrawer));
 
-    expect(pageHtml).toContain('data-slot="plugin-page-toolbar"');
-    expect(pageHtml).toContain('data-plugin-page-action="dock-right"');
-    expect(pageHtml).not.toContain('data-plugin-page-action="modal"');
-    expect(pageHtml).toContain('data-plugin-page-action="back"');
+    expect(pageHtml).toContain('data-slot="ct-plugins-workspace"');
     expect(pageHtml).toContain("DrawerFullPageBody");
     expect(drawerHtml).toBe("");
     expect(drawerRenderCount).toBe(1);

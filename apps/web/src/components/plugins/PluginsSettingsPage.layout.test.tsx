@@ -174,13 +174,14 @@ function makeRuntime(registration: CtPluginRegistration | null): PluginRuntimeEn
     loadedNonce: 1,
     registration,
     host: {} as CtPluginHostSdk,
-    badgeCount: 0,
+    notification: null,
     lastLoadedAt: "2026-01-01T00:00:00.000Z",
   };
 }
 
 const EXPANDABLE_COMPONENTS = new Set<string>([
   "PluginsSettingsPage",
+  "PluginManagementSections",
   "PluginRowCard",
   "PluginLayoutPreferencesSection",
 ]);
@@ -374,17 +375,17 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
     });
   });
 
-  it("opens the layout dialog for UI-only plugins without settingsSection and hides button for commands-only plugins", () => {
+  it("opens the layout dialog for UI-only plugins without settings and hides button for commands-only plugins", () => {
     const uiOnly = makePlugin("ui-only", {
       contributes: {
-        sidebar: { label: "UI Only" },
-        slots: ["mainView", "rightDrawer", "headerAction"],
+        tab: { label: "UI Only" },
+        slots: ["tab", "mainView", "rightDrawer", "headerAction"],
       },
     });
     const withSettings = makePlugin("with-settings", {
       contributes: {
-        sidebar: { label: "With Settings" },
-        slots: ["mainView", "settingsSection"],
+        tab: { label: "With Settings" },
+        slots: ["tab", "mainView", "settings", "headerAction"],
       },
     });
     const cmdOnly = makePlugin("cmd-only", {
@@ -404,7 +405,8 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
         }),
         "with-settings": makeRuntime({
           mainView: { Component: DummyComponent },
-          settingsSection: CustomSettingsSection,
+          headerAction: DummyComponent,
+          settings: { Component: CustomSettingsSection },
         }),
         "cmd-only": makeRuntime({
           commands: [{ id: "run", title: "Run", run: () => {} }],
@@ -462,9 +464,10 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
   it("updates usePluginStore when changing default container, toggling all visibility slots, and resetting layout", () => {
     const fullPlugin = makePlugin("full-plugin", {
       contributes: {
-        sidebar: { label: "Full Plugin" },
+        tab: { label: "Full Plugin" },
         rightDrawer: { label: "Full Drawer" },
         slots: [
+          "tab",
           "mainView",
           "rightDrawer",
           "headerAction",
@@ -536,7 +539,6 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
 
     // Toggle every visibility slot off and verify store updates
     const allVisibilitySlots: ReadonlyArray<PluginVisibilitySlot> = [
-      "sidebar",
       "rightDrawer",
       "headerAction",
       "sidebarFooter",
@@ -641,11 +643,11 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
     ).map((el) => String(el.props["data-plugin-visibility-slot"]));
     expect(headerVisibleSlots).toEqual(["headerAction"]);
 
-    // Strict mainView-only plugin (1 container) hides Default view select while preserving sidebar visibility & Reset.
+    // Strict mainView-only plugin (1 container) has no layout options since workspace tab visibility lives in CT Plugins settings.
     const mainViewOnly = makePlugin("main-only", {
       contributes: {
-        sidebar: { label: "Main Only" },
-        slots: ["mainView"],
+        tab: { label: "Main Only" },
+        slots: ["tab", "mainView"],
       },
     });
     const mainOnlyRuntime = makeRuntime({ mainView: { Component: DummyComponent } });
@@ -653,36 +655,11 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
     expect(mainCaps).toEqual({
       availableContainers: ["mainView"],
       canConfigureContainer: false,
-      visibilitySlots: ["sidebar"],
-      hasLayoutOptions: true,
+      visibilitySlots: [],
+      hasLayoutOptions: false,
     });
 
-    const mainSectionTree = expandNode(
-      <PluginLayoutPreferencesSection
-        pluginId="main-only"
-        capabilities={mainCaps}
-        preferences={{ preferredContainer: "rightDrawer" }}
-        onPreferredContainerChange={vi.fn()}
-        onSlotVisibilityChange={vi.fn()}
-        onReset={vi.fn()}
-      />,
-      "main-only-test",
-    );
-    expect(findFirstElement(mainSectionTree, (el) => el.type === Select)).toBeUndefined();
-    // Stale persisted preferredContainer still allows Reset layout to clear it.
-    expect(
-      findFirstElement(
-        mainSectionTree,
-        (el) => el.props["data-plugin-layout-reset"] === "main-only",
-      )?.props.disabled,
-    ).toBe(false);
-    const mainVisibleSlots = findElements(
-      mainSectionTree,
-      (el) => typeof el.props["data-plugin-visibility-slot"] === "string",
-    ).map((el) => String(el.props["data-plugin-visibility-slot"]));
-    expect(mainVisibleSlots).toEqual(["sidebar"]);
-
-    // Strict rightDrawer-only plugin (1 container) also hides Default view select.
+    // Strict rightDrawer-only plugin (1 container) hides Default view select while keeping rightDrawer visibility.
     const drawerOnly = makePlugin("drawer-only", {
       contributes: {
         rightDrawer: { label: "Drawer Only" },
@@ -700,8 +677,8 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
     // Multi-container via explicit supportedContainers (2 containers) shows Default view select with ONLY Auto + supported containers.
     const mainWithModal = makePlugin("main-with-modal", {
       contributes: {
-        sidebar: { label: "Main With Modal" },
-        slots: ["mainView"],
+        tab: { label: "Main With Modal" },
+        slots: ["tab", "mainView"],
         supportedContainers: ["mainView", "modal"],
       },
     });
@@ -710,7 +687,7 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
     expect(mainWithModalCaps).toEqual({
       availableContainers: ["mainView", "modal"],
       canConfigureContainer: true,
-      visibilitySlots: ["sidebar"],
+      visibilitySlots: [],
       hasLayoutOptions: true,
     });
 
@@ -737,13 +714,13 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
     expect(resolvePluginLayoutCapabilities(mainViewOnly, undefined)).toEqual({
       availableContainers: ["mainView"],
       canConfigureContainer: false,
-      visibilitySlots: ["sidebar"],
-      hasLayoutOptions: true,
+      visibilitySlots: [],
+      hasLayoutOptions: false,
     });
     expect(resolvePluginLayoutCapabilities(mainWithModal, undefined)).toEqual({
       availableContainers: ["mainView", "modal"],
       canConfigureContainer: true,
-      visibilitySlots: ["sidebar"],
+      visibilitySlots: [],
       hasLayoutOptions: true,
     });
 
@@ -766,7 +743,7 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
     expect(
       hasCustomPluginLayoutPreferences({
         preferredContainer: "auto",
-        visibility: { sidebar: true, headerAction: true },
+        visibility: { rightDrawer: true, headerAction: true },
       }),
     ).toBe(false);
     expect(hasCustomPluginLayoutPreferences({ preferredContainer: "modal" })).toBe(true);

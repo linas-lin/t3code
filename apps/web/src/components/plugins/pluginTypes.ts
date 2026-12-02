@@ -20,10 +20,12 @@ export type CtPluginPermission =
   | "host-callback";
 
 export type CtPluginSlotName =
+  | "tab"
   | "mainView"
+  | "search"
+  | "settings"
   | "threadPanel"
   | "threadBanner"
-  | "settingsSection"
   | "commands"
   | "rightDrawer"
   | "headerAction"
@@ -35,7 +37,6 @@ export type PluginViewContainer = "mainView" | "rightDrawer" | "modal";
 export type PluginPreferredContainer = "auto" | PluginViewContainer;
 
 export type PluginVisibilitySlot =
-  | "sidebar"
   | "headerAction"
   | "sidebarFooter"
   | "composerAction"
@@ -46,6 +47,27 @@ export type PluginVisibilitySlot =
 export interface PluginUserLayoutPreferences {
   readonly preferredContainer?: PluginPreferredContainer | undefined;
   readonly visibility?: Partial<Record<PluginVisibilitySlot, boolean>> | undefined;
+}
+
+export type PluginNotificationTone = "neutral" | "info" | "warning" | "danger";
+
+export interface PluginNotificationSummary {
+  readonly count?: number | undefined;
+  readonly dot?: boolean | undefined;
+  readonly tone?: PluginNotificationTone | undefined;
+  readonly summary?: string | undefined;
+  readonly includeInTotal?: boolean | undefined;
+}
+
+export type PluginTabBadgeStyle = "count" | "dot" | "custom";
+
+export type PluginTabRuntimeStatus = "idle" | "loading" | "ready" | "error";
+
+export interface CtPluginTabConfig {
+  readonly label: string;
+  readonly icon?: string | undefined;
+  readonly shortcut?: string | undefined;
+  readonly defaultOrder?: number | undefined;
 }
 
 export type CtPluginBackendActivation = "startup" | "lazy";
@@ -91,13 +113,7 @@ export interface CtPluginManifest {
   readonly permissions?: ReadonlyArray<CtPluginPermission> | undefined;
   readonly contributes?:
     | {
-        readonly sidebar?:
-          | {
-              readonly label: string;
-              readonly icon?: string | undefined;
-              readonly shortcut?: string | undefined;
-            }
-          | undefined;
+        readonly tab?: CtPluginTabConfig | undefined;
         readonly rightDrawer?:
           | {
               readonly label?: string | undefined;
@@ -449,7 +465,7 @@ export interface CtPluginHostSdk {
     subscribeTheme(listener: () => void): () => void;
     getHeaderInset(): PluginHeaderInset;
     subscribeHeaderInset(listener: () => void): () => void;
-    setBadge(count: number): void;
+    setNotification(summary: PluginNotificationSummary | null): void;
     navigateToPlugin(subpath?: string, search?: Record<string, string>): void;
     openPluginModal(subpath?: string, search?: Record<string, string>): void;
     closePluginModal(): void;
@@ -531,11 +547,60 @@ export interface PluginThreadBannerProps {
   readonly uiKit: CtPluginUiKit;
 }
 
+export interface PluginTabRenderProps {
+  readonly pluginId: string;
+  readonly active: boolean;
+  readonly inOverflowMenu: boolean;
+  readonly notification: PluginNotificationSummary | null;
+  readonly status: PluginTabRuntimeStatus;
+  readonly host: CtPluginHostSdk;
+  readonly uiKit: CtPluginUiKit;
+}
+
+export interface PluginTabRegistration {
+  readonly label?: string | undefined;
+  readonly icon?: string | undefined;
+  readonly badgeStyle?: PluginTabBadgeStyle | undefined;
+  readonly render?: ComponentType<PluginTabRenderProps> | undefined;
+}
+
 export interface PluginSettingsSectionProps {
   readonly pluginId: string;
   readonly plugin: PluginRecordView;
   readonly host: CtPluginHostSdk;
   readonly uiKit: CtPluginUiKit;
+}
+
+export interface PluginSettingsRegistration {
+  readonly Component: ComponentType<PluginSettingsSectionProps>;
+  readonly title?: string | undefined;
+  readonly description?: string | undefined;
+}
+
+export interface PluginSearchItem {
+  readonly id: string;
+  readonly title: string;
+  readonly subtitle?: string | undefined;
+  readonly category?: string | undefined;
+  readonly icon?: string | undefined;
+  readonly badge?: string | undefined;
+  readonly updatedAt?: string | undefined;
+  readonly score?: number | undefined;
+  readonly onSelect: () => void | Promise<void>;
+}
+
+export interface PluginSearchContext {
+  readonly signal: AbortSignal;
+  readonly limit: number;
+  readonly activePluginId: string | null;
+}
+
+export interface PluginSearchRegistration {
+  readonly placeholder?: string | undefined;
+  search(
+    query: string,
+    ctx: PluginSearchContext,
+  ): ReadonlyArray<PluginSearchItem> | Promise<ReadonlyArray<PluginSearchItem>>;
 }
 
 export interface PluginCommandDefinition {
@@ -549,12 +614,15 @@ export interface PluginCommandDefinition {
 }
 
 export interface CtPluginRegistration {
+  readonly tab?: PluginTabRegistration | undefined;
   readonly mainView?:
     | {
         readonly Component: ComponentType<PluginMainViewProps>;
         readonly keepAlive?: boolean | undefined;
       }
     | undefined;
+  readonly settings?: PluginSettingsRegistration | undefined;
+  readonly search?: PluginSearchRegistration | undefined;
   readonly rightDrawer?:
     | {
         readonly Component: ComponentType<PluginRightDrawerProps>;
@@ -574,7 +642,6 @@ export interface CtPluginRegistration {
       }
     | undefined;
   readonly threadBanner?: ComponentType<PluginThreadBannerProps> | undefined;
-  readonly settingsSection?: ComponentType<PluginSettingsSectionProps> | undefined;
   readonly commands?: ReadonlyArray<PluginCommandDefinition> | undefined;
   readonly supportedContainers?: ReadonlyArray<PluginViewContainer> | undefined;
 }

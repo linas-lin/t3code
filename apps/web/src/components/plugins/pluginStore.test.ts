@@ -3,10 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import type { ActivatePluginOptions, LoadedPluginInstance } from "./pluginRuntime";
 import {
   __setPluginStoreDepsForTests,
+  aggregatePluginsNotification,
   loadPersistedPluginLayout,
+  loadPersistedWorkspacePreferences,
+  normalizePluginNotification,
   PLUGIN_LAYOUT_STORAGE_KEY,
   PLUGIN_RIGHT_DRAWER_DEFAULT_WIDTH,
+  PLUGIN_WORKSPACE_PREFS_STORAGE_KEY,
+  resolveDefaultWorkspacePluginId,
   resolveEffectivePluginContainer,
+  resolveOrderedTabPlugins,
   resolvePluginAvailableContainers,
   resolvePluginSlotVisibility,
   usePluginStore,
@@ -34,8 +40,8 @@ function makePlugin(id: string, overrides: Partial<PluginRecordView> = {}): Plug
       apiVersion: 1,
       ui: { entry: "ui.mjs" },
       contributes: {
-        sidebar: { label: `Plugin ${id}`, icon: "layout-grid" },
-        slots: ["mainView", "commands"],
+        tab: { label: `Plugin ${id}`, icon: "layout-grid" },
+        slots: ["tab", "mainView", "commands"],
       },
     },
     manifestError: null,
@@ -73,7 +79,7 @@ describe("pluginStore", () => {
         if (options.record.id === "broken") {
           throw new Error("syntax error in broken plugin");
         }
-        options.host.ui.setBadge(3);
+        options.host.ui.setNotification({ count: 3, tone: "warning", summary: "3 pending" });
         return {
           pluginId: options.record.id,
           manifest: options.record.manifest!,
@@ -103,7 +109,11 @@ describe("pluginStore", () => {
     expect(state.initialized).toBe(true);
     expect(state.plugins).toHaveLength(3);
     expect(state.runtimeById.good?.status).toBe("loaded");
-    expect(state.runtimeById.good?.badgeCount).toBe(3);
+    expect(state.runtimeById.good?.notification).toEqual({
+      count: 3,
+      tone: "warning",
+      summary: "3 pending",
+    });
     expect(state.runtimeById.good?.registration?.commands).toHaveLength(1);
     expect(state.runtimeById.broken?.status).toBe("error");
     expect(state.runtimeById.broken?.error).toContain("syntax error");
@@ -340,11 +350,13 @@ describe("pluginStore", () => {
       },
     }).manifest;
 
-    expect(resolvePluginSlotVisibility(undefined, "sidebar")).toBe(true);
-    expect(resolvePluginSlotVisibility({ visibility: { sidebar: false } }, "sidebar")).toBe(false);
-    expect(resolvePluginSlotVisibility({ visibility: { sidebar: false } }, "rightDrawer")).toBe(
-      true,
-    );
+    expect(resolvePluginSlotVisibility(undefined, "headerAction")).toBe(true);
+    expect(
+      resolvePluginSlotVisibility({ visibility: { headerAction: false } }, "headerAction"),
+    ).toBe(false);
+    expect(
+      resolvePluginSlotVisibility({ visibility: { headerAction: false } }, "rightDrawer"),
+    ).toBe(true);
 
     expect(resolvePluginAvailableContainers(null)).toEqual([]);
     expect(resolvePluginAvailableContainers(commandsOnly, manifestWithModalAndDrawer)).toEqual([]);
@@ -532,8 +544,8 @@ describe("pluginStore", () => {
         apiVersion: 1,
         ui: { entry: "ui.mjs" },
         contributes: {
-          sidebar: { label: "Plugin dockable", icon: "layout-grid" },
-          slots: ["mainView"],
+          tab: { label: "Plugin dockable", icon: "layout-grid" },
+          slots: ["tab", "mainView"],
           supportedContainers: ["mainView", "rightDrawer"],
         },
       },
@@ -648,5 +660,298 @@ describe("pluginStore", () => {
     usePluginStore.getState().setActiveRightDrawerPlugin("   ");
     expect(usePluginStore.getState().activeRightDrawerPluginId).toBe(null);
     expect(usePluginStore.getState().rightDrawerOpen).toBe(false);
+  });
+
+  it("normalizes and aggregates plugin notifications respecting muted plugins, includeInTotal, and tone priority", async () => {
+    expect(normalizePluginNotification(null)).toBeNull();
+    expect(normalizePluginNotification({ count: 0, dot: false })).toBeNull();
+    expect(normalizePluginNotification({ count: -3 })).toBeNull();
+    expect(
+      normalizePluginNotification({ count: 4.9, tone: "info", summary: "  4 items  " }),
+    ).toEqual({
+      count: 4,
+      tone: "info",
+      summary: "4 items",
+    });
+
+    const DummyView = () => null;
+    const alpha = makePlugin("alpha", {
+      manifest: {
+        id: "alpha",
+        name: "Alpha",
+        version: "1.0.0",
+        apiVersion: 1,
+        ui: { entry: "ui.mjs" },
+        contributes: { tab: { label: "Alpha", defaultOrder: 1 } },
+      },
+    });
+    const beta = makePlugin("beta", {
+      manifest: {
+        id: "beta",
+        name: "Beta",
+        version: "1.0.0",
+        apiVersion: 1,
+        ui: { entry: "ui.mjs" },
+        contributes: { tab: { label: "Beta", defaultOrder: 2 } },
+      },
+    });
+    const gamma = makePlugin("gamma", {
+      manifest: {
+        id: "gamma",
+        name: "Gamma",
+        version: "1.0.0",
+        apiVersion: 1,
+        ui: { entry: "ui.mjs" },
+        contributes: { tab: { label: "Gamma", defaultOrder: 3 } },
+      },
+    });
+    const bgPlugin = makePlugin("bg-relay", {
+      manifest: {
+        id: "bg-relay",
+        name: "BG Relay",
+        version: "1.0.0",
+        apiVersion: 1,
+        ui: { entry: "ui.mjs" },
+      },
+    });
+
+    __setPluginStoreDepsForTests({
+      listPlugins: async () => ({ apiVersion: 1, plugins: [alpha, beta, gamma, bgPlugin] }),
+      activatePluginRecord: async (options) => ({
+        pluginId: options.record.id,
+        manifest: options.record.manifest!,
+        reloadNonce: options.record.reloadNonce,
+        registration:
+          options.record.id === "bg-relay" ? {} : { mainView: { Component: DummyView } },
+        host: options.host,
+        deactivate: async () => {
+          options.onCleanup?.();
+        },
+      }),
+    });
+
+    await usePluginStore.getState().refreshPlugins();
+    const state = usePluginStore.getState();
+    state.runtimeById.alpha!.host!.ui.setNotification({ count: 4, tone: "info" });
+    state.runtimeById.beta!.host!.ui.setNotification({ count: 7, tone: "warning" });
+    state.runtimeById.gamma!.host!.ui.setNotification({
+      count: 9,
+      tone: "danger",
+      includeInTotal: false,
+    });
+    state.runtimeById["bg-relay"]!.host!.ui.setNotification({
+      dot: true,
+      tone: "danger",
+      summary: "Disconnected",
+    });
+
+    const agg1 = aggregatePluginsNotification(
+      usePluginStore.getState().plugins,
+      usePluginStore.getState().runtimeById,
+      usePluginStore.getState().workspacePreferences,
+    );
+    expect(agg1.totalCount).toBe(11);
+    expect(agg1.dot).toBe(true);
+    expect(agg1.tone).toBe("danger");
+    expect(agg1.items.map((item) => `${item.pluginId}:${item.count}`)).toEqual([
+      "alpha:4",
+      "beta:7",
+      "bg-relay:0",
+    ]);
+
+    // Muting bg-relay drops its danger tone so highest tone becomes warning from beta.
+    usePluginStore.getState().setPluginNotificationMuted("bg-relay", true);
+    const agg2 = aggregatePluginsNotification(
+      usePluginStore.getState().plugins,
+      usePluginStore.getState().runtimeById,
+      usePluginStore.getState().workspacePreferences,
+    );
+    expect(agg2.totalCount).toBe(11);
+    expect(agg2.dot).toBe(false);
+    expect(agg2.tone).toBe("warning");
+    expect(agg2.items.map((item) => item.pluginId)).toEqual(["alpha", "beta"]);
+  });
+
+  it("persists workspace preferences, orders tabs, resolves landing fallback, and cleans up on uninstall", async () => {
+    const backing = new Map<string, string>();
+    const mockStorage: Storage = {
+      get length() {
+        return backing.size;
+      },
+      clear: () => backing.clear(),
+      getItem: (key) => backing.get(key) ?? null,
+      key: (index) => Array.from(backing.keys())[index] ?? null,
+      removeItem: (key) => {
+        backing.delete(key);
+      },
+      setItem: (key, value) => {
+        backing.set(key, value);
+      },
+    };
+    vi.stubGlobal("localStorage", mockStorage);
+
+    const DummyView = () => null;
+    const zeta = makePlugin("zeta", {
+      manifest: {
+        id: "zeta",
+        name: "Zeta",
+        version: "1.0.0",
+        apiVersion: 1,
+        ui: { entry: "ui.mjs" },
+        contributes: { tab: { label: "Zeta", defaultOrder: 20 } },
+      },
+    });
+    const alpha = makePlugin("alpha", {
+      manifest: {
+        id: "alpha",
+        name: "Alpha",
+        version: "1.0.0",
+        apiVersion: 1,
+        ui: { entry: "ui.mjs" },
+        contributes: { tab: { label: "Alpha", defaultOrder: 10 } },
+      },
+    });
+    const noOrder = makePlugin("beta", {
+      manifest: {
+        id: "beta",
+        name: "Beta",
+        version: "1.0.0",
+        apiVersion: 1,
+        ui: { entry: "ui.mjs" },
+        contributes: { tab: { label: "Beta" } },
+      },
+    });
+    const bgOnly = makePlugin("bg-only", {
+      manifest: {
+        id: "bg-only",
+        name: "BG Only",
+        version: "1.0.0",
+        apiVersion: 1,
+        ui: { entry: "ui.mjs" },
+      },
+    });
+
+    __setPluginStoreDepsForTests({
+      listPlugins: async () => ({ apiVersion: 1, plugins: [zeta, alpha, noOrder, bgOnly] }),
+      uninstallPlugin: async (id) => ({ uninstalled: id }),
+      activatePluginRecord: async (options) => ({
+        pluginId: options.record.id,
+        manifest: options.record.manifest!,
+        reloadNonce: options.record.reloadNonce,
+        registration: options.record.id === "bg-only" ? {} : { mainView: { Component: DummyView } },
+        host: options.host,
+        deactivate: async () => {
+          options.onCleanup?.();
+        },
+      }),
+    });
+
+    await usePluginStore.getState().refreshPlugins();
+
+    // Default ordering respects defaultOrder ascending then alphabetical label, excluding bg-only.
+    expect(
+      resolveOrderedTabPlugins(
+        usePluginStore.getState().plugins,
+        usePluginStore.getState().runtimeById,
+        usePluginStore.getState().workspacePreferences,
+      ).map((p) => p.id),
+    ).toEqual(["alpha", "zeta", "beta"]);
+
+    // Moving zeta up reorders to [zeta, alpha, beta] and persists to localStorage.
+    usePluginStore.getState().moveTabPlugin("zeta", "up");
+    expect(usePluginStore.getState().workspacePreferences.tabOrder).toEqual([
+      "zeta",
+      "alpha",
+      "beta",
+    ]);
+    expect(loadPersistedWorkspacePreferences().tabOrder).toEqual(["zeta", "alpha", "beta"]);
+
+    // Default landing resolution: fixed vs lastActive vs fallback.
+    usePluginStore.getState().setLandingMode("fixed");
+    usePluginStore.getState().setDefaultPluginId("beta");
+    expect(
+      resolveDefaultWorkspacePluginId(
+        usePluginStore.getState().plugins,
+        usePluginStore.getState().runtimeById,
+        usePluginStore.getState().workspacePreferences,
+      ),
+    ).toBe("beta");
+
+    usePluginStore.getState().setLandingMode("lastActive");
+    usePluginStore.getState().setLastActivePluginId("alpha");
+    expect(
+      resolveDefaultWorkspacePluginId(
+        usePluginStore.getState().plugins,
+        usePluginStore.getState().runtimeById,
+        usePluginStore.getState().workspacePreferences,
+      ),
+    ).toBe("alpha");
+
+    // Stale lastActive falls back to defaultPluginId, and stale default falls back to first ordered tab.
+    usePluginStore.getState().setLastActivePluginId("removed");
+    expect(
+      resolveDefaultWorkspacePluginId(
+        usePluginStore.getState().plugins,
+        usePluginStore.getState().runtimeById,
+        usePluginStore.getState().workspacePreferences,
+      ),
+    ).toBe("beta");
+
+    usePluginStore.getState().setDefaultPluginId("also-removed");
+    expect(
+      resolveDefaultWorkspacePluginId(
+        usePluginStore.getState().plugins,
+        usePluginStore.getState().runtimeById,
+        usePluginStore.getState().workspacePreferences,
+      ),
+    ).toBe("zeta");
+
+    // No eligible plugins returns null (falls back to workspace settings view).
+    expect(
+      resolveDefaultWorkspacePluginId(
+        [bgOnly],
+        usePluginStore.getState().runtimeById,
+        usePluginStore.getState().workspacePreferences,
+      ),
+    ).toBeNull();
+
+    // Workspace settings open/close/toggle.
+    expect(usePluginStore.getState().workspaceSettingsOpen).toBe(false);
+    usePluginStore.getState().openWorkspaceSettings();
+    expect(usePluginStore.getState().workspaceSettingsOpen).toBe(true);
+    usePluginStore.getState().toggleWorkspaceSettings();
+    expect(usePluginStore.getState().workspaceSettingsOpen).toBe(false);
+
+    // Hidden tabs and uninstall cleanup.
+    usePluginStore.getState().setTabHidden("beta", true);
+    usePluginStore.getState().setPluginNotificationMuted("beta", true);
+    usePluginStore.getState().setDefaultPluginId("beta");
+    await usePluginStore.getState().uninstallPlugin("beta");
+    const afterUninstall = loadPersistedWorkspacePreferences();
+    expect(afterUninstall.tabOrder).toEqual(["zeta", "alpha"]);
+    expect(afterUninstall.hiddenTabIds).toEqual([]);
+    expect(afterUninstall.mutedNotificationIds).toEqual([]);
+    expect(afterUninstall.defaultPluginId).toBeNull();
+
+    // Corrupt workspace prefs sanitize safely.
+    backing.set(
+      PLUGIN_WORKSPACE_PREFS_STORAGE_KEY,
+      JSON.stringify({
+        tabOrder: ["a", 123, "a", "  b  ", ""],
+        hiddenTabIds: ["x", null, "x"],
+        landingMode: "invalid-mode",
+        defaultPluginId: "   ",
+        lastActivePluginId: "  alpha ",
+        mutedNotificationIds: ["m1", "m1"],
+      }),
+    );
+    expect(loadPersistedWorkspacePreferences()).toEqual({
+      tabOrder: ["a", "b"],
+      hiddenTabIds: ["x"],
+      landingMode: "fixed",
+      defaultPluginId: null,
+      lastActivePluginId: "alpha",
+      mutedNotificationIds: ["m1"],
+    });
   });
 });

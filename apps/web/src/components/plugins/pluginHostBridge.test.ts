@@ -1,8 +1,12 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
-import { buildPluginHostThreads, collectActivePluginRootThreadIds } from "./pluginHostBridge";
+import {
+  buildPluginHostThreads,
+  collectActivePluginRootThreadIds,
+  createPluginHostSdk,
+} from "./pluginHostBridge";
 
 function makeShell(
   overrides: Omit<Partial<EnvironmentThreadShell>, "id"> & { id: string },
@@ -160,5 +164,36 @@ describe("collectActivePluginRootThreadIds", () => {
     );
 
     expect(ids).toEqual(["thr-active-root"]);
+  });
+});
+
+describe("createPluginHostSdk", () => {
+  it("forwards structured ui.setNotification, clears notification on dispose, and reports zero workspace header inset", () => {
+    const setNotification = vi.fn();
+    const { host, dispose } = createPluginHostSdk("ct-studio", {
+      setNotification,
+      subscribeNavigate: () => () => {},
+    });
+
+    expect(host.ui.getHeaderInset()).toEqual({ left: 0, right: 0 });
+
+    host.ui.setNotification({
+      count: 5,
+      tone: "warning",
+      summary: "5 items need review",
+      includeInTotal: true,
+    });
+    expect(setNotification).toHaveBeenLastCalledWith({
+      count: 5,
+      tone: "warning",
+      summary: "5 items need review",
+      includeInTotal: true,
+    });
+
+    host.ui.setNotification(null);
+    expect(setNotification).toHaveBeenLastCalledWith(null);
+
+    dispose();
+    expect(setNotification).toHaveBeenLastCalledWith(null);
   });
 });

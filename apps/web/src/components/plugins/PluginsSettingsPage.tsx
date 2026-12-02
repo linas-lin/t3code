@@ -70,14 +70,16 @@ import type {
 import { PLUGIN_UI_KIT } from "./pluginUiKit";
 
 const ALL_PLUGIN_SLOTS: ReadonlyArray<CtPluginSlotName> = [
+  "tab",
   "mainView",
+  "search",
+  "settings",
   "rightDrawer",
   "headerAction",
   "sidebarFooter",
   "composerAction",
   "threadPanel",
   "threadBanner",
-  "settingsSection",
   "commands",
 ];
 
@@ -114,8 +116,14 @@ function permissionLabel(permission: CtPluginPermission): string {
 
 function slotLabel(slot: CtPluginSlotName, gt: ReturnType<typeof useGT>): string {
   switch (slot) {
+    case "tab":
+      return gt("Workspace tab");
     case "mainView":
       return gt("Main view");
+    case "search":
+      return gt("Search");
+    case "settings":
+      return gt("Settings");
     case "rightDrawer":
       return gt("Right drawer");
     case "headerAction":
@@ -128,8 +136,6 @@ function slotLabel(slot: CtPluginSlotName, gt: ReturnType<typeof useGT>): string
       return gt("Thread panel");
     case "threadBanner":
       return gt("Thread banner");
-    case "settingsSection":
-      return gt("Settings");
     case "commands":
       return gt("Commands");
   }
@@ -156,11 +162,6 @@ function visibilitySlotCopy(
   gt: ReturnType<typeof useGT>,
 ): { readonly label: string; readonly description: string } {
   switch (slot) {
-    case "sidebar":
-      return {
-        label: gt("Sidebar entry"),
-        description: gt("Show this plugin in the main navigation sidebar."),
-      };
     case "rightDrawer":
       return {
         label: gt("Right drawer"),
@@ -199,6 +200,9 @@ function resolveManifestSlots(
 ): ReadonlyArray<CtPluginSlotName> {
   if (!manifest) return [];
   const collected = new Set<CtPluginSlotName>(manifest.contributes?.slots ?? []);
+  if (manifest.contributes?.tab) {
+    collected.add("tab");
+  }
   if (manifest.contributes?.rightDrawer) {
     collected.add("rightDrawer");
   }
@@ -212,7 +216,10 @@ export function resolvePluginSlots(
   const collected = new Set<CtPluginSlotName>(resolveManifestSlots(plugin.manifest));
   const registration = runtime?.registration;
   if (registration) {
+    if (registration.tab) collected.add("tab");
     if (registration.mainView) collected.add("mainView");
+    if (registration.search) collected.add("search");
+    if (registration.settings) collected.add("settings");
     if (registration.rightDrawer) collected.add("rightDrawer");
     if (registration.headerAction) collected.add("headerAction");
     if (registration.sidebarFooter) collected.add("sidebarFooter");
@@ -221,7 +228,6 @@ export function resolvePluginSlots(
       collected.add("threadPanel");
     }
     if (registration.threadBanner) collected.add("threadBanner");
-    if (registration.settingsSection) collected.add("settingsSection");
     if (registration.commands && registration.commands.length > 0) {
       collected.add("commands");
     }
@@ -279,9 +285,6 @@ export function resolvePluginLayoutCapabilities(
   const canConfigureContainer = availableContainers.length >= 2;
 
   const visibilitySlots: PluginVisibilitySlot[] = [];
-  if (Boolean(manifest?.contributes?.sidebar) || Boolean(registration?.mainView)) {
-    visibilitySlots.push("sidebar");
-  }
   if (
     Boolean(registration?.rightDrawer) ||
     Boolean(manifest?.contributes?.rightDrawer) ||
@@ -736,7 +739,7 @@ function PluginRowCard({
   const hasSettingsSection = Boolean(
     plugin.enabled &&
     runtime?.status === "loaded" &&
-    runtime.registration?.settingsSection &&
+    runtime.registration?.settings?.Component &&
     runtime.host,
   );
   const layoutCapabilities = resolvePluginLayoutCapabilities(plugin, runtime);
@@ -759,7 +762,8 @@ function PluginRowCard({
           <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-muted/40 text-foreground">
             <PluginIcon
               name={
-                manifest?.contributes?.sidebar?.icon ??
+                runtime?.registration?.tab?.icon ??
+                manifest?.contributes?.tab?.icon ??
                 manifest?.contributes?.rightDrawer?.icon ??
                 runtime?.registration?.rightDrawer?.icon
               }
@@ -977,7 +981,15 @@ function PluginRowCard({
   );
 }
 
-export function PluginsSettingsPage() {
+export interface PluginManagementSectionsProps {
+  readonly onOpenPluginConfigure?: ((pluginId: string) => void) | undefined;
+  readonly onPluginOpened?: (() => void) | undefined;
+}
+
+export function PluginManagementSections({
+  onOpenPluginConfigure,
+  onPluginOpened,
+}: PluginManagementSectionsProps = {}) {
   const gt = useGT();
   const navigate = useNavigate();
   const serverKeybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -1383,9 +1395,9 @@ export function PluginsSettingsPage() {
     if (!plugin?.enabled) return null;
     const runtime = runtimeById[plugin.id];
     const hasLoadedSection = Boolean(
-      runtime?.status === "loaded" && runtime.registration?.settingsSection && runtime.host,
+      runtime?.status === "loaded" && runtime.registration?.settings?.Component && runtime.host,
     );
-    const Section = hasLoadedSection ? (runtime?.registration?.settingsSection ?? null) : null;
+    const Section = hasLoadedSection ? (runtime?.registration?.settings?.Component ?? null) : null;
     const host = hasLoadedSection ? (runtime?.host ?? null) : null;
     const layoutCapabilities = resolvePluginLayoutCapabilities(plugin, runtime);
     if (!Section && !layoutCapabilities.hasLayoutOptions) return null;
@@ -1393,7 +1405,7 @@ export function PluginsSettingsPage() {
   })();
 
   return (
-    <SettingsPageContainer>
+    <>
       {listError ? (
         <Alert variant="error">
           <AlertTriangleIcon className="size-4" aria-hidden />
@@ -1693,18 +1705,27 @@ export function PluginsSettingsPage() {
                   );
                   if (effective === "rightDrawer") {
                     openRightDrawer(plugin.id);
+                    onPluginOpened?.();
                     return;
                   }
                   if (effective === "modal") {
                     openPluginModal(plugin.id);
+                    onPluginOpened?.();
                     return;
                   }
+                  onPluginOpened?.();
                   void navigate({
                     to: "/plugins/$pluginId",
                     params: { pluginId: plugin.id },
                   });
                 }}
-                onConfigure={() => setConfigurePluginId(plugin.id)}
+                onConfigure={() => {
+                  if (onOpenPluginConfigure) {
+                    onOpenPluginConfigure(plugin.id);
+                  } else {
+                    setConfigurePluginId(plugin.id);
+                  }
+                }}
                 onRequestUninstall={() => {
                   setUninstallRemoveData(false);
                   setUninstallTarget(plugin);
@@ -1728,7 +1749,8 @@ export function PluginsSettingsPage() {
                 <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-muted/40 text-foreground">
                   <PluginIcon
                     name={
-                      configureTarget.plugin.manifest?.contributes?.sidebar?.icon ??
+                      configureTarget.runtime?.registration?.tab?.icon ??
+                      configureTarget.plugin.manifest?.contributes?.tab?.icon ??
                       configureTarget.plugin.manifest?.contributes?.rightDrawer?.icon ??
                       configureTarget.runtime?.registration?.rightDrawer?.icon
                     }
@@ -1764,7 +1786,7 @@ export function PluginsSettingsPage() {
                 <PluginErrorBoundary
                   pluginId={configureTarget.plugin.id}
                   pluginName={configureTarget.plugin.manifest?.name ?? configureTarget.plugin.id}
-                  slot="settingsSection"
+                  slot="settings"
                   resetKey={
                     configureTarget.runtime?.loadedNonce ?? configureTarget.plugin.reloadNonce
                   }
@@ -1796,7 +1818,7 @@ export function PluginsSettingsPage() {
                       configureTarget.layoutCapabilities.availableContainers.includes(
                         "rightDrawer",
                       ) ||
-                      Boolean(configureTarget.plugin.manifest?.contributes?.sidebar))
+                      Boolean(configureTarget.plugin.manifest?.contributes?.tab))
                       ? () => {
                           setConfigurePluginId(null);
                           void navigate({ to: "/settings/keybindings" });
@@ -1862,6 +1884,14 @@ export function PluginsSettingsPage() {
           </AlertDialogFooter>
         </AlertDialogPopup>
       </AlertDialog>
+    </>
+  );
+}
+
+export function PluginsSettingsPage() {
+  return (
+    <SettingsPageContainer>
+      <PluginManagementSections />
     </SettingsPageContainer>
   );
 }

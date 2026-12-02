@@ -27,8 +27,12 @@ import type {
   PluginInspectResult,
   PluginInstallRequest,
   PluginNavigationEvent,
+  PluginNotificationSummary,
+  PluginNotificationTone,
   PluginPreferredContainer,
   PluginRecordView,
+  PluginTabBadgeStyle,
+  PluginTabRuntimeStatus,
   PluginUpdateResponse,
   PluginUserLayoutPreferences,
   PluginViewContainer,
@@ -36,6 +40,7 @@ import type {
 } from "./pluginTypes";
 
 export const PLUGIN_LAYOUT_STORAGE_KEY = "t3code:plugins:layout:v1";
+export const PLUGIN_WORKSPACE_PREFS_STORAGE_KEY = "t3code:plugins:workspace:v1";
 export const PLUGIN_RIGHT_DRAWER_DEFAULT_WIDTH = 400;
 export const PLUGIN_RIGHT_DRAWER_MIN_WIDTH = 280;
 export const PLUGIN_RIGHT_DRAWER_MAX_WIDTH = 720;
@@ -50,7 +55,6 @@ const EMPTY_PLUGIN_VIEW_CONTAINERS: ReadonlyArray<PluginViewContainer> = [];
 
 const VALID_PREFERRED_CONTAINERS = new Set<string>(["auto", "mainView", "rightDrawer", "modal"]);
 const VALID_VISIBILITY_SLOTS: ReadonlyArray<PluginVisibilitySlot> = [
-  "sidebar",
   "headerAction",
   "sidebarFooter",
   "composerAction",
@@ -58,6 +62,37 @@ const VALID_VISIBILITY_SLOTS: ReadonlyArray<PluginVisibilitySlot> = [
   "threadPanel",
   "threadBanner",
 ];
+
+const NOTIFICATION_TONE_PRIORITY: Readonly<Record<PluginNotificationTone, number>> = {
+  neutral: 0,
+  info: 1,
+  warning: 2,
+  danger: 3,
+};
+
+function isValidNotificationTone(value: unknown): value is PluginNotificationTone {
+  return value === "neutral" || value === "info" || value === "warning" || value === "danger";
+}
+
+export type CtPluginsLandingMode = "fixed" | "lastActive";
+
+export interface CtPluginsWorkspacePreferences {
+  readonly tabOrder: ReadonlyArray<string>;
+  readonly hiddenTabIds: ReadonlyArray<string>;
+  readonly landingMode: CtPluginsLandingMode;
+  readonly defaultPluginId: string | null;
+  readonly lastActivePluginId: string | null;
+  readonly mutedNotificationIds: ReadonlyArray<string>;
+}
+
+const DEFAULT_WORKSPACE_PREFERENCES: CtPluginsWorkspacePreferences = {
+  tabOrder: [],
+  hiddenTabIds: [],
+  landingMode: "fixed",
+  defaultPluginId: null,
+  lastActivePluginId: null,
+  mutedNotificationIds: [],
+};
 
 export interface PersistedPluginLayoutState {
   readonly rightDrawerOpen: boolean;
@@ -184,6 +219,312 @@ function clearPersistedPluginLayout(): void {
   }
 }
 
+function sanitizeStringIdList(raw: unknown): ReadonlyArray<string> {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+function sanitizeOptionalPluginId(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function sanitizeWorkspacePreferences(raw: unknown): CtPluginsWorkspacePreferences {
+  if (!isPlainRecord(raw)) return DEFAULT_WORKSPACE_PREFERENCES;
+  const landingMode: CtPluginsLandingMode =
+    raw.landingMode === "lastActive" ? "lastActive" : "fixed";
+  return {
+    tabOrder: sanitizeStringIdList(raw.tabOrder),
+    hiddenTabIds: sanitizeStringIdList(raw.hiddenTabIds),
+    landingMode,
+    defaultPluginId: sanitizeOptionalPluginId(raw.defaultPluginId),
+    lastActivePluginId: sanitizeOptionalPluginId(raw.lastActivePluginId),
+    mutedNotificationIds: sanitizeStringIdList(raw.mutedNotificationIds),
+  };
+}
+
+export function loadPersistedWorkspacePreferences(): CtPluginsWorkspacePreferences {
+  const storage = getSafeLocalStorage();
+  if (!storage) return DEFAULT_WORKSPACE_PREFERENCES;
+  try {
+    const raw = storage.getItem(PLUGIN_WORKSPACE_PREFS_STORAGE_KEY);
+    if (!raw) return DEFAULT_WORKSPACE_PREFERENCES;
+    return sanitizeWorkspacePreferences(JSON.parse(raw));
+  } catch {
+    return DEFAULT_WORKSPACE_PREFERENCES;
+  }
+}
+
+function savePersistedWorkspacePreferences(prefs: CtPluginsWorkspacePreferences): void {
+  const storage = getSafeLocalStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(PLUGIN_WORKSPACE_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota / privacy mode write errors.
+  }
+}
+
+function clearPersistedWorkspacePreferences(): void {
+  const storage = getSafeLocalStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(PLUGIN_WORKSPACE_PREFS_STORAGE_KEY);
+  } catch {
+    // Ignore storage access errors in privacy mode / SSR.
+  }
+}
+
+export function normalizePluginNotification(
+  summary: PluginNotificationSummary | null | undefined,
+): PluginNotificationSummary | null {
+  if (!summary || typeof summary !== "object") return null;
+  const count =
+    typeof summary.count === "number" && Number.isFinite(summary.count)
+      ? Math.max(0, Math.floor(summary.count))
+      : undefined;
+  const dot = typeof summary.dot === "boolean" ? summary.dot : undefined;
+  const tone = isValidNotificationTone(summary.tone) ? summary.tone : undefined;
+  const trimmedSummary = typeof summary.summary === "string" ? summary.summary.trim() : "";
+  const summaryText = trimmedSummary.length > 0 ? trimmedSummary : undefined;
+  const includeInTotal =
+    typeof summary.includeInTotal === "boolean" ? summary.includeInTotal : undefined;
+
+  if ((count === undefined || count === 0) && dot !== true && summaryText === undefined) {
+    return null;
+  }
+
+  return {
+    ...(count !== undefined && count > 0 ? { count } : {}),
+    ...(dot !== undefined ? { dot } : {}),
+    ...(tone !== undefined ? { tone } : {}),
+    ...(summaryText !== undefined ? { summary: summaryText } : {}),
+    ...(includeInTotal !== undefined ? { includeInTotal } : {}),
+  };
+}
+
+function notificationsEqual(
+  a: PluginNotificationSummary | null,
+  b: PluginNotificationSummary | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.count === b.count &&
+    a.dot === b.dot &&
+    a.tone === b.tone &&
+    a.summary === b.summary &&
+    a.includeInTotal === b.includeInTotal
+  );
+}
+
+export interface ResolvedPluginTabMeta {
+  readonly label: string;
+  readonly icon: string | undefined;
+  readonly badgeStyle: PluginTabBadgeStyle;
+  readonly status: PluginTabRuntimeStatus;
+}
+
+export function resolvePluginTabMeta(
+  plugin: PluginRecordView,
+  runtime: PluginRuntimeEntry | undefined,
+): ResolvedPluginTabMeta {
+  const label =
+    runtime?.registration?.tab?.label?.trim() ||
+    plugin.manifest?.contributes?.tab?.label?.trim() ||
+    plugin.manifest?.name ||
+    plugin.id;
+  const icon =
+    runtime?.registration?.tab?.icon ??
+    plugin.manifest?.contributes?.tab?.icon ??
+    runtime?.registration?.rightDrawer?.icon ??
+    plugin.manifest?.contributes?.rightDrawer?.icon;
+  const badgeStyle: PluginTabBadgeStyle = runtime?.registration?.tab?.badgeStyle ?? "count";
+  const hasError =
+    Boolean(plugin.manifestError) ||
+    runtime?.status === "error" ||
+    plugin.backend.status === "error";
+  const isLoading = runtime?.status === "loading" || plugin.backend.status === "starting";
+  const status: PluginTabRuntimeStatus = hasError
+    ? "error"
+    : isLoading
+      ? "loading"
+      : runtime?.status === "loaded"
+        ? "ready"
+        : "idle";
+  return { label, icon, badgeStyle, status };
+}
+
+export function isTabEligiblePlugin(
+  plugin: PluginRecordView,
+  runtime: PluginRuntimeEntry | undefined,
+): boolean {
+  if (!plugin.enabled) return false;
+  if (runtime?.registration?.mainView) return true;
+  if (plugin.manifest?.contributes?.tab) return true;
+  if (runtime?.status !== "loaded") {
+    const slots = plugin.manifest?.contributes?.slots;
+    if (slots?.includes("mainView") || slots?.includes("tab")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveOrderedTabPlugins(
+  plugins: ReadonlyArray<PluginRecordView>,
+  runtimeById: Readonly<Record<string, PluginRuntimeEntry>>,
+  workspacePrefs: Pick<CtPluginsWorkspacePreferences, "tabOrder">,
+): ReadonlyArray<PluginRecordView> {
+  const eligible = plugins.filter((plugin) => isTabEligiblePlugin(plugin, runtimeById[plugin.id]));
+  if (eligible.length <= 1) return eligible;
+
+  const orderIndex = new Map<string, number>();
+  workspacePrefs.tabOrder.forEach((id, index) => {
+    orderIndex.set(id, index);
+  });
+
+  return [...eligible].toSorted((a, b) => {
+    const aIdx = orderIndex.get(a.id);
+    const bIdx = orderIndex.get(b.id);
+    if (aIdx !== undefined && bIdx !== undefined) return aIdx - bIdx;
+    if (aIdx !== undefined) return -1;
+    if (bIdx !== undefined) return 1;
+
+    const aDefault = a.manifest?.contributes?.tab?.defaultOrder ?? Number.POSITIVE_INFINITY;
+    const bDefault = b.manifest?.contributes?.tab?.defaultOrder ?? Number.POSITIVE_INFINITY;
+    if (aDefault !== bDefault) return aDefault - bDefault;
+
+    const aLabel = resolvePluginTabMeta(a, runtimeById[a.id]).label;
+    const bLabel = resolvePluginTabMeta(b, runtimeById[b.id]).label;
+    const labelDiff = aLabel.localeCompare(bLabel, undefined, { sensitivity: "base" });
+    if (labelDiff !== 0) return labelDiff;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+export function resolveDefaultWorkspacePluginId(
+  plugins: ReadonlyArray<PluginRecordView>,
+  runtimeById: Readonly<Record<string, PluginRuntimeEntry>>,
+  workspacePrefs: Pick<
+    CtPluginsWorkspacePreferences,
+    "tabOrder" | "landingMode" | "defaultPluginId" | "lastActivePluginId"
+  >,
+): string | null {
+  const ordered = resolveOrderedTabPlugins(plugins, runtimeById, workspacePrefs);
+  if (ordered.length === 0) return null;
+  const availableIds = new Set(ordered.map((plugin) => plugin.id));
+
+  if (workspacePrefs.landingMode === "lastActive") {
+    if (
+      workspacePrefs.lastActivePluginId !== null &&
+      availableIds.has(workspacePrefs.lastActivePluginId)
+    ) {
+      return workspacePrefs.lastActivePluginId;
+    }
+    if (
+      workspacePrefs.defaultPluginId !== null &&
+      availableIds.has(workspacePrefs.defaultPluginId)
+    ) {
+      return workspacePrefs.defaultPluginId;
+    }
+    return ordered[0]?.id ?? null;
+  }
+
+  if (workspacePrefs.defaultPluginId !== null && availableIds.has(workspacePrefs.defaultPluginId)) {
+    return workspacePrefs.defaultPluginId;
+  }
+  return ordered[0]?.id ?? null;
+}
+
+export interface AggregatedPluginNotificationItem {
+  readonly pluginId: string;
+  readonly label: string;
+  readonly count: number;
+  readonly dot: boolean;
+  readonly tone: PluginNotificationTone;
+  readonly summary?: string | undefined;
+}
+
+export interface AggregatedPluginsNotification {
+  readonly totalCount: number;
+  readonly dot: boolean;
+  readonly tone: PluginNotificationTone;
+  readonly items: ReadonlyArray<AggregatedPluginNotificationItem>;
+  readonly hasError: boolean;
+  readonly isLoading: boolean;
+}
+
+export function aggregatePluginsNotification(
+  plugins: ReadonlyArray<PluginRecordView>,
+  runtimeById: Readonly<Record<string, PluginRuntimeEntry>>,
+  workspacePrefs: Pick<CtPluginsWorkspacePreferences, "tabOrder" | "mutedNotificationIds">,
+): AggregatedPluginsNotification {
+  const muted = new Set(workspacePrefs.mutedNotificationIds);
+  const orderedTabs = resolveOrderedTabPlugins(plugins, runtimeById, workspacePrefs);
+  const orderedTabIds = new Set(orderedTabs.map((plugin) => plugin.id));
+  const nonTabEnabled = plugins.filter((plugin) => plugin.enabled && !orderedTabIds.has(plugin.id));
+  const orderedAllEnabled = [...orderedTabs, ...nonTabEnabled];
+
+  let totalCount = 0;
+  let hasDot = false;
+  let highestTone: PluginNotificationTone = "neutral";
+  let hasError = false;
+  let isLoading = false;
+  const items: AggregatedPluginNotificationItem[] = [];
+
+  for (const plugin of orderedAllEnabled) {
+    const runtime = runtimeById[plugin.id];
+    const meta = resolvePluginTabMeta(plugin, runtime);
+    if (meta.status === "error") hasError = true;
+    if (meta.status === "loading") isLoading = true;
+
+    if (muted.has(plugin.id)) continue;
+    const notification = runtime?.notification;
+    if (!notification || notification.includeInTotal === false) continue;
+
+    const count = Math.max(0, Math.floor(notification.count ?? 0));
+    const itemDot = notification.dot === true;
+    const summary = notification.summary?.trim() || undefined;
+    if (count === 0 && !itemDot && !summary) continue;
+
+    const itemTone: PluginNotificationTone = notification.tone ?? "neutral";
+    totalCount += count;
+    if (itemDot) hasDot = true;
+    if (NOTIFICATION_TONE_PRIORITY[itemTone] > NOTIFICATION_TONE_PRIORITY[highestTone]) {
+      highestTone = itemTone;
+    }
+
+    items.push({
+      pluginId: plugin.id,
+      label: meta.label,
+      count,
+      dot: itemDot,
+      tone: itemTone,
+      ...(summary ? { summary } : {}),
+    });
+  }
+
+  return {
+    totalCount,
+    dot: hasDot,
+    tone: highestTone,
+    items,
+    hasError,
+    isLoading,
+  };
+}
+
 export function resolvePluginSlotVisibility(
   prefs: PluginUserLayoutPreferences | undefined,
   slot: PluginVisibilitySlot,
@@ -254,7 +595,7 @@ export interface PluginRuntimeEntry {
   readonly loadedNonce: number | null;
   readonly registration: CtPluginRegistration | null;
   readonly host: CtPluginHostSdk | null;
-  readonly badgeCount: number;
+  readonly notification: PluginNotificationSummary | null;
   readonly lastLoadedAt: string | null;
 }
 
@@ -339,6 +680,8 @@ export interface PluginStoreState {
   readonly activeRightDrawerPluginId: string | null;
   readonly rightDrawerWidth: number;
   readonly layoutPreferencesById: Readonly<Record<string, PluginUserLayoutPreferences>>;
+  readonly workspacePreferences: CtPluginsWorkspacePreferences;
+  readonly workspaceSettingsOpen: boolean;
   readonly refreshPlugins: () => Promise<ReadonlyArray<PluginRecordView>>;
   readonly syncLoadedPlugins: (
     records?: ReadonlyArray<PluginRecordView>,
@@ -359,7 +702,21 @@ export interface PluginStoreState {
     pluginId: string,
     options?: { readonly removeData?: boolean },
   ) => Promise<void>;
-  readonly setPluginBadge: (pluginId: string, count: number) => void;
+  readonly setPluginNotification: (
+    pluginId: string,
+    summary: PluginNotificationSummary | null,
+  ) => void;
+  readonly openWorkspaceSettings: () => void;
+  readonly closeWorkspaceSettings: () => void;
+  readonly toggleWorkspaceSettings: () => void;
+  readonly setTabOrder: (tabOrder: ReadonlyArray<string>) => void;
+  readonly moveTabPlugin: (pluginId: string, direction: "up" | "down") => void;
+  readonly setTabHidden: (pluginId: string, hidden: boolean) => void;
+  readonly setLandingMode: (mode: CtPluginsLandingMode) => void;
+  readonly setDefaultPluginId: (pluginId: string | null) => void;
+  readonly setLastActivePluginId: (pluginId: string | null) => void;
+  readonly setPluginNotificationMuted: (pluginId: string, muted: boolean) => void;
+  readonly resetWorkspacePreferences: () => void;
   readonly openPluginModal: (
     pluginId: string,
     nav?: { readonly subpath?: string | undefined; readonly search?: Record<string, string> },
@@ -530,9 +887,25 @@ async function deactivateLocalPlugin(pluginId: string): Promise<void> {
 
 export const usePluginStore = create<PluginStoreState>((set, get) => {
   const initialLayout = loadPersistedPluginLayout();
+  const initialWorkspacePreferences = loadPersistedWorkspacePreferences();
 
   const persistCurrentLayout = () => {
     savePersistedPluginLayout(pickLayoutSnapshot(get()));
+  };
+
+  const updateWorkspacePreferences = (
+    updater: (current: CtPluginsWorkspacePreferences) => CtPluginsWorkspacePreferences,
+  ) => {
+    let changed = false;
+    set((state) => {
+      const next = updater(state.workspacePreferences);
+      if (next === state.workspacePreferences) return state;
+      changed = true;
+      return { workspacePreferences: next };
+    });
+    if (changed) {
+      savePersistedWorkspacePreferences(get().workspacePreferences);
+    }
   };
 
   const reconcileActiveContainers = () => {
@@ -633,14 +1006,14 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
         loadedNonce: record.reloadNonce,
         registration: null,
         host: null,
-        badgeCount: 0,
+        notification: null,
         lastLoadedAt: existingRuntime?.lastLoadedAt ?? null,
       });
 
       const { host, dispose } = createPluginHostSdk(record.id, {
-        setBadge: (count) => {
+        setNotification: (summary) => {
           if (loadGenerationById.get(record.id) !== generation) return;
-          get().setPluginBadge(record.id, count);
+          get().setPluginNotification(record.id, summary);
         },
         subscribeNavigate: (handler) => get().subscribePluginNavigation(record.id, handler),
       });
@@ -658,14 +1031,14 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
         }
 
         activeInstances.set(record.id, instance);
-        const currentBadge = get().runtimeById[record.id]?.badgeCount ?? 0;
+        const currentNotification = get().runtimeById[record.id]?.notification ?? null;
         setRuntimeEntry(record.id, {
           status: "loaded",
           error: null,
           loadedNonce: record.reloadNonce,
           registration: instance.registration,
           host: instance.host,
-          badgeCount: currentBadge,
+          notification: currentNotification,
           lastLoadedAt: new Date().toISOString(),
         });
       } catch (error) {
@@ -676,7 +1049,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
           loadedNonce: record.reloadNonce,
           registration: null,
           host: null,
-          badgeCount: 0,
+          notification: null,
           lastLoadedAt: existingRuntime?.lastLoadedAt ?? null,
         });
       }
@@ -704,6 +1077,8 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     activeRightDrawerPluginId: initialLayout.activeRightDrawerPluginId,
     rightDrawerWidth: initialLayout.rightDrawerWidth,
     layoutPreferencesById: initialLayout.layoutPreferencesById,
+    workspacePreferences: initialWorkspacePreferences,
+    workspaceSettingsOpen: false,
 
     refreshPlugins: async () => {
       set({ loadingList: true, listError: null });
@@ -748,7 +1123,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
                   loadedNonce: null,
                   registration: null,
                   host: null,
-                  badgeCount: 0,
+                  notification: null,
                   lastLoadedAt: null,
                 });
               }
@@ -780,7 +1155,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
               loadedNonce: null,
               registration: null,
               host: null,
-              badgeCount: 0,
+              notification: null,
               lastLoadedAt: current.lastLoadedAt,
             });
           }
@@ -794,7 +1169,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
             loadedNonce: record.reloadNonce,
             registration: null,
             host: null,
-            badgeCount: 0,
+            notification: null,
             lastLoadedAt: get().runtimeById[record.id]?.lastLoadedAt ?? null,
           });
           continue;
@@ -900,6 +1275,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
       navigateListenersById.delete(pluginId);
       pendingNavigationById.delete(pluginId);
       let layoutChanged = false;
+      let workspacePrefsChanged = false;
       set((state) => {
         const nextPlugins = state.plugins.filter((item) => item.id !== pluginId);
         const nextRuntime = { ...state.runtimeById };
@@ -914,6 +1290,31 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
               return copy;
             })()
           : state.layoutPreferencesById;
+
+        const prevWs = state.workspacePreferences;
+        const nextTabOrder = prevWs.tabOrder.filter((id) => id !== pluginId);
+        const nextHidden = prevWs.hiddenTabIds.filter((id) => id !== pluginId);
+        const nextMuted = prevWs.mutedNotificationIds.filter((id) => id !== pluginId);
+        const nextDefault = prevWs.defaultPluginId === pluginId ? null : prevWs.defaultPluginId;
+        const nextLastActive =
+          prevWs.lastActivePluginId === pluginId ? null : prevWs.lastActivePluginId;
+        workspacePrefsChanged =
+          nextTabOrder.length !== prevWs.tabOrder.length ||
+          nextHidden.length !== prevWs.hiddenTabIds.length ||
+          nextMuted.length !== prevWs.mutedNotificationIds.length ||
+          nextDefault !== prevWs.defaultPluginId ||
+          nextLastActive !== prevWs.lastActivePluginId;
+        const nextWorkspacePrefs: CtPluginsWorkspacePreferences = workspacePrefsChanged
+          ? {
+              ...prevWs,
+              tabOrder: nextTabOrder,
+              hiddenTabIds: nextHidden,
+              mutedNotificationIds: nextMuted,
+              defaultPluginId: nextDefault,
+              lastActivePluginId: nextLastActive,
+            }
+          : prevWs;
+
         const reconciled = computeReconciledContainerPatch({
           plugins: nextPlugins,
           runtimeById: nextRuntime,
@@ -928,6 +1329,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
           runtimeById: nextRuntime,
           navigationById: nextNav,
           layoutPreferencesById: nextLayoutPrefs,
+          workspacePreferences: nextWorkspacePrefs,
           modalPluginId: reconciled.modalPluginId,
           activeRightDrawerPluginId: reconciled.activeRightDrawerPluginId,
           rightDrawerOpen: reconciled.rightDrawerOpen,
@@ -936,20 +1338,121 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
       if (layoutChanged) {
         persistCurrentLayout();
       }
+      if (workspacePrefsChanged) {
+        savePersistedWorkspacePreferences(get().workspacePreferences);
+      }
     },
 
-    setPluginBadge: (pluginId, count) => {
-      const normalized = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+    setPluginNotification: (pluginId, summary) => {
+      const normalized = normalizePluginNotification(summary);
       set((state) => {
         const existing = state.runtimeById[pluginId];
-        if (!existing || existing.badgeCount === normalized) return state;
+        if (!existing || notificationsEqual(existing.notification, normalized)) return state;
         return {
           runtimeById: {
             ...state.runtimeById,
-            [pluginId]: { ...existing, badgeCount: normalized },
+            [pluginId]: { ...existing, notification: normalized },
           },
         };
       });
+    },
+
+    openWorkspaceSettings: () => {
+      set((state) => (state.workspaceSettingsOpen ? state : { workspaceSettingsOpen: true }));
+    },
+
+    closeWorkspaceSettings: () => {
+      set((state) => (!state.workspaceSettingsOpen ? state : { workspaceSettingsOpen: false }));
+    },
+
+    toggleWorkspaceSettings: () => {
+      set((state) => ({ workspaceSettingsOpen: !state.workspaceSettingsOpen }));
+    },
+
+    setTabOrder: (tabOrder) => {
+      const sanitized = sanitizeStringIdList(tabOrder);
+      updateWorkspacePreferences((current) => {
+        if (
+          current.tabOrder.length === sanitized.length &&
+          current.tabOrder.every((id, idx) => id === sanitized[idx])
+        ) {
+          return current;
+        }
+        return { ...current, tabOrder: sanitized };
+      });
+    },
+
+    moveTabPlugin: (pluginId, direction) => {
+      const state = get();
+      const orderedIds = resolveOrderedTabPlugins(
+        state.plugins,
+        state.runtimeById,
+        state.workspacePreferences,
+      ).map((plugin) => plugin.id);
+      const index = orderedIds.indexOf(pluginId);
+      if (index === -1) return;
+      const targetIndex = direction === "up" ? index - 1 : index + 1;
+      if (targetIndex < 0 || targetIndex >= orderedIds.length) return;
+      const nextOrder = [...orderedIds];
+      const [moved] = nextOrder.splice(index, 1);
+      if (!moved) return;
+      nextOrder.splice(targetIndex, 0, moved);
+      get().setTabOrder(nextOrder);
+    },
+
+    setTabHidden: (pluginId, hidden) => {
+      const normalized = pluginId.trim();
+      if (!normalized) return;
+      updateWorkspacePreferences((current) => {
+        const has = current.hiddenTabIds.includes(normalized);
+        if (hidden === has) return current;
+        const nextHidden = hidden
+          ? [...current.hiddenTabIds, normalized]
+          : current.hiddenTabIds.filter((id) => id !== normalized);
+        return { ...current, hiddenTabIds: nextHidden };
+      });
+    },
+
+    setLandingMode: (mode) => {
+      const nextMode: CtPluginsLandingMode = mode === "lastActive" ? "lastActive" : "fixed";
+      updateWorkspacePreferences((current) => {
+        if (current.landingMode === nextMode) return current;
+        return { ...current, landingMode: nextMode };
+      });
+    },
+
+    setDefaultPluginId: (pluginId) => {
+      const normalized = sanitizeOptionalPluginId(pluginId);
+      updateWorkspacePreferences((current) => {
+        if (current.defaultPluginId === normalized) return current;
+        return { ...current, defaultPluginId: normalized };
+      });
+    },
+
+    setLastActivePluginId: (pluginId) => {
+      const normalized = sanitizeOptionalPluginId(pluginId);
+      updateWorkspacePreferences((current) => {
+        if (current.lastActivePluginId === normalized) return current;
+        return { ...current, lastActivePluginId: normalized };
+      });
+    },
+
+    setPluginNotificationMuted: (pluginId, muted) => {
+      const normalized = pluginId.trim();
+      if (!normalized) return;
+      updateWorkspacePreferences((current) => {
+        const has = current.mutedNotificationIds.includes(normalized);
+        if (muted === has) return current;
+        const nextMuted = muted
+          ? [...current.mutedNotificationIds, normalized]
+          : current.mutedNotificationIds.filter((id) => id !== normalized);
+        return { ...current, mutedNotificationIds: nextMuted };
+      });
+    },
+
+    resetWorkspacePreferences: () => {
+      set({ workspacePreferences: DEFAULT_WORKSPACE_PREFERENCES });
+      savePersistedWorkspacePreferences(DEFAULT_WORKSPACE_PREFERENCES);
     },
 
     openPluginModal: (pluginId, nav) => {
@@ -1245,6 +1748,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
       pendingNavigationById.clear();
       navSequence = 0;
       clearPersistedPluginLayout();
+      clearPersistedWorkspacePreferences();
       set({
         plugins: [],
         initialized: false,
@@ -1257,6 +1761,8 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
         activeRightDrawerPluginId: null,
         rightDrawerWidth: PLUGIN_RIGHT_DRAWER_DEFAULT_WIDTH,
         layoutPreferencesById: {},
+        workspacePreferences: DEFAULT_WORKSPACE_PREFERENCES,
+        workspaceSettingsOpen: false,
       });
     },
   };

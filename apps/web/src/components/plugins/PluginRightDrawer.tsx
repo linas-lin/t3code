@@ -12,6 +12,7 @@ import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
+import { PluginNotificationIndicator } from "./pluginNotificationBadge";
 import { PluginIcon } from "./pluginRuntime";
 import {
   PLUGIN_RIGHT_DRAWER_DEFAULT_WIDTH,
@@ -25,6 +26,7 @@ import {
 import type {
   CtPluginHostSdk,
   CtPluginRegistration,
+  PluginNotificationSummary,
   PluginRecordView,
   PluginRightDrawerProps,
   PluginUserLayoutPreferences,
@@ -48,7 +50,7 @@ export interface RightDrawerPluginEntry {
   readonly keepAlive: boolean;
   readonly title: string;
   readonly icon: string | undefined;
-  readonly badgeCount: number;
+  readonly notification: PluginNotificationSummary | null;
 }
 
 export function resolveRightDrawerLayoutMode(isWideViewport: boolean): PluginRightDrawerLayoutMode {
@@ -107,13 +109,15 @@ export function resolveRightDrawerEntries(input: {
     const title =
       registration.rightDrawer?.title ??
       plugin.manifest?.contributes?.rightDrawer?.label ??
-      plugin.manifest?.contributes?.sidebar?.label ??
+      registration.tab?.label ??
+      plugin.manifest?.contributes?.tab?.label ??
       plugin.manifest?.name ??
       plugin.id;
     const icon =
       registration.rightDrawer?.icon ??
       plugin.manifest?.contributes?.rightDrawer?.icon ??
-      plugin.manifest?.contributes?.sidebar?.icon;
+      registration.tab?.icon ??
+      plugin.manifest?.contributes?.tab?.icon;
 
     entries.push({
       plugin,
@@ -128,7 +132,7 @@ export function resolveRightDrawerEntries(input: {
       keepAlive: hasDedicatedDrawer && Boolean(registration.rightDrawer?.keepAlive),
       title,
       icon,
-      badgeCount: runtime.badgeCount ?? 0,
+      notification: runtime.notification,
     });
   }
 
@@ -374,11 +378,7 @@ export const PluginRightDrawer = memo(function PluginRightDrawer() {
                   >
                     <PluginIcon name={entry.icon} className="size-3.5 shrink-0" />
                     <span className="truncate">{entry.title}</span>
-                    {entry.badgeCount > 0 ? (
-                      <span className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-md border border-warning/30 bg-warning/15 px-1 text-3xs leading-none font-medium tabular-nums text-warning">
-                        {entry.badgeCount > 99 ? "99+" : entry.badgeCount}
-                      </span>
-                    ) : null}
+                    <PluginNotificationIndicator notification={entry.notification} />
                   </button>
                 );
               })}

@@ -41,12 +41,13 @@ describe("pluginContract", () => {
       },
       permissions: ["threads", "workspace", "backend", "threads"],
       contributes: {
-        sidebar: {
+        tab: {
           label: "CT Studio",
           icon: "layout-grid",
           shortcut: "Mod+Shift+J",
+          defaultOrder: 10,
         },
-        slots: ["mainView", "threadPanel", "settingsSection", "commands", "mainView"],
+        slots: ["tab", "mainView", "search", "threadPanel", "settings", "commands", "mainView"],
       },
     });
 
@@ -73,12 +74,13 @@ describe("pluginContract", () => {
       },
       permissions: ["threads", "workspace", "backend"],
       contributes: {
-        sidebar: {
+        tab: {
           label: "CT Studio",
           icon: "layout-grid",
           shortcut: "Mod+Shift+J",
+          defaultOrder: 10,
         },
-        slots: ["mainView", "threadPanel", "settingsSection", "commands"],
+        slots: ["tab", "mainView", "search", "threadPanel", "settings", "commands"],
       },
     });
   });
@@ -442,10 +444,12 @@ describe("pluginContract", () => {
           shortcut: "Mod+Shift+A",
         },
         slots: [
+          "tab",
           "mainView",
+          "search",
           "threadPanel",
           "threadBanner",
-          "settingsSection",
+          "settings",
           "commands",
           "rightDrawer",
           "headerAction",
@@ -467,10 +471,12 @@ describe("pluginContract", () => {
         shortcut: "Mod+Shift+A",
       },
       slots: [
+        "tab",
         "mainView",
+        "search",
         "threadPanel",
         "threadBanner",
-        "settingsSection",
+        "settings",
         "commands",
         "rightDrawer",
         "headerAction",
@@ -490,6 +496,63 @@ describe("pluginContract", () => {
       });
       expect(boundaryResult.ok).toBe(true);
     }
+  });
+
+  it("validates contributes.tab fields including defaultOrder and rejects invalid values", () => {
+    const base = {
+      id: "tab-demo",
+      name: "Tab Demo",
+      version: "1.0.0",
+      apiVersion: 1,
+    };
+
+    const valid = parsePluginManifest({
+      ...base,
+      contributes: {
+        tab: {
+          label: "  Studio  ",
+          icon: "layout-grid",
+          shortcut: "Mod+Shift+1",
+          defaultOrder: -5,
+        },
+        slots: ["tab", "mainView", "search"],
+      },
+    });
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.manifest.contributes?.tab).toEqual({
+        label: "Studio",
+        icon: "layout-grid",
+        shortcut: "Mod+Shift+1",
+        defaultOrder: -5,
+      });
+    }
+
+    for (const badTab of [
+      null,
+      "tab",
+      [],
+      {},
+      { label: "   " },
+      { label: 123 },
+      { label: "OK", icon: 123 },
+      { label: "OK", shortcut: true },
+      { label: "OK", defaultOrder: "10" },
+      { label: "OK", defaultOrder: Number.NaN },
+      { label: "OK", defaultOrder: Number.POSITIVE_INFINITY },
+    ]) {
+      const bad = parsePluginManifest({
+        ...base,
+        contributes: { tab: badTab },
+      });
+      expect(bad.ok, `expected tab=${JSON.stringify(badTab)} to fail`).toBe(false);
+    }
+
+    const legacySlot = parsePluginManifest({
+      ...base,
+      contributes: { slots: ["settingsSection"] },
+    });
+    expect(legacySlot.ok).toBe(false);
   });
 
   it("rejects invalid contributes.rightDrawer field types and width bounds", () => {

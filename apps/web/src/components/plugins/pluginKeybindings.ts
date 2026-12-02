@@ -31,9 +31,10 @@ export function buildEnabledPluginToggleCommands(
   for (const plugin of plugins) {
     if (!plugin.enabled) continue;
     const hasToggleableView = Boolean(
-      plugin.manifest?.contributes?.sidebar ||
+      plugin.manifest?.contributes?.tab ||
       plugin.manifest?.contributes?.rightDrawer ||
       plugin.manifest?.contributes?.slots?.includes("mainView") ||
+      plugin.manifest?.contributes?.slots?.includes("tab") ||
       plugin.manifest?.contributes?.slots?.includes("rightDrawer"),
     );
     if (!hasToggleableView) continue;
@@ -50,7 +51,7 @@ function buildPluginDefaultKeybindings(
   for (const plugin of plugins) {
     if (!plugin.enabled) continue;
     const shortcut =
-      plugin.manifest?.contributes?.sidebar?.shortcut?.trim() ||
+      plugin.manifest?.contributes?.tab?.shortcut?.trim() ||
       plugin.manifest?.contributes?.rightDrawer?.shortcut?.trim();
     if (!shortcut) continue;
     const command = commandForPluginToggle(plugin.id);

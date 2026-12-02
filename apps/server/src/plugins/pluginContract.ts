@@ -21,10 +21,12 @@ const PLUGIN_PERMISSIONS = [
 export type PluginPermission = (typeof PLUGIN_PERMISSIONS)[number];
 
 const PLUGIN_SLOTS = [
+  "tab",
   "mainView",
+  "search",
+  "settings",
   "threadPanel",
   "threadBanner",
-  "settingsSection",
   "commands",
   "rightDrawer",
   "headerAction",
@@ -60,10 +62,11 @@ export interface CtPluginBuildConfig {
 const PLUGIN_RIGHT_DRAWER_MIN_WIDTH = 280;
 const PLUGIN_RIGHT_DRAWER_MAX_WIDTH = 720;
 
-export interface CtPluginSidebarConfig {
+export interface CtPluginTabConfig {
   readonly label: string;
   readonly icon?: string | undefined;
   readonly shortcut?: string | undefined;
+  readonly defaultOrder?: number | undefined;
 }
 
 export interface CtPluginRightDrawerConfig {
@@ -74,7 +77,7 @@ export interface CtPluginRightDrawerConfig {
 }
 
 export interface CtPluginContributes {
-  readonly sidebar?: CtPluginSidebarConfig | undefined;
+  readonly tab?: CtPluginTabConfig | undefined;
   readonly rightDrawer?: CtPluginRightDrawerConfig | undefined;
   readonly slots?: ReadonlyArray<PluginSlot> | undefined;
   readonly supportedContainers?: ReadonlyArray<PluginViewContainer> | undefined;
@@ -631,46 +634,55 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
     if (!isRecord(raw.contributes)) {
       return { ok: false, error: "Manifest field 'contributes' must be an object." };
     }
-    let sidebar: CtPluginSidebarConfig | undefined;
-    if (raw.contributes.sidebar !== undefined) {
-      if (!isRecord(raw.contributes.sidebar)) {
-        return { ok: false, error: "Manifest field 'contributes.sidebar' must be an object." };
+    let tab: CtPluginTabConfig | undefined;
+    if (raw.contributes.tab !== undefined) {
+      if (!isRecord(raw.contributes.tab)) {
+        return { ok: false, error: "Manifest field 'contributes.tab' must be an object." };
       }
       if (
-        typeof raw.contributes.sidebar.label !== "string" ||
-        raw.contributes.sidebar.label.trim().length === 0
+        typeof raw.contributes.tab.label !== "string" ||
+        raw.contributes.tab.label.trim().length === 0
       ) {
         return {
           ok: false,
-          error: "Manifest field 'contributes.sidebar.label' must be a non-empty string.",
+          error: "Manifest field 'contributes.tab.label' must be a non-empty string.",
+        };
+      }
+      if (raw.contributes.tab.icon !== undefined && typeof raw.contributes.tab.icon !== "string") {
+        return {
+          ok: false,
+          error: "Manifest field 'contributes.tab.icon' must be a string.",
         };
       }
       if (
-        raw.contributes.sidebar.icon !== undefined &&
-        typeof raw.contributes.sidebar.icon !== "string"
+        raw.contributes.tab.shortcut !== undefined &&
+        typeof raw.contributes.tab.shortcut !== "string"
       ) {
         return {
           ok: false,
-          error: "Manifest field 'contributes.sidebar.icon' must be a string.",
+          error: "Manifest field 'contributes.tab.shortcut' must be a string.",
         };
       }
-      if (
-        raw.contributes.sidebar.shortcut !== undefined &&
-        typeof raw.contributes.sidebar.shortcut !== "string"
-      ) {
-        return {
-          ok: false,
-          error: "Manifest field 'contributes.sidebar.shortcut' must be a string.",
-        };
+      let defaultOrder: number | undefined;
+      if (raw.contributes.tab.defaultOrder !== undefined) {
+        if (
+          typeof raw.contributes.tab.defaultOrder !== "number" ||
+          !Number.isFinite(raw.contributes.tab.defaultOrder)
+        ) {
+          return {
+            ok: false,
+            error: "Manifest field 'contributes.tab.defaultOrder' must be a finite number.",
+          };
+        }
+        defaultOrder = raw.contributes.tab.defaultOrder;
       }
-      sidebar = {
-        label: raw.contributes.sidebar.label.trim(),
-        ...(raw.contributes.sidebar.icon !== undefined
-          ? { icon: raw.contributes.sidebar.icon }
+      tab = {
+        label: raw.contributes.tab.label.trim(),
+        ...(raw.contributes.tab.icon !== undefined ? { icon: raw.contributes.tab.icon } : {}),
+        ...(raw.contributes.tab.shortcut !== undefined
+          ? { shortcut: raw.contributes.tab.shortcut }
           : {}),
-        ...(raw.contributes.sidebar.shortcut !== undefined
-          ? { shortcut: raw.contributes.sidebar.shortcut }
-          : {}),
+        ...(defaultOrder !== undefined ? { defaultOrder } : {}),
       };
     }
 
@@ -778,7 +790,7 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
     }
 
     contributes = {
-      ...(sidebar !== undefined ? { sidebar } : {}),
+      ...(tab !== undefined ? { tab } : {}),
       ...(rightDrawer !== undefined ? { rightDrawer } : {}),
       ...(slots !== undefined ? { slots } : {}),
       ...(supportedContainers !== undefined ? { supportedContainers } : {}),

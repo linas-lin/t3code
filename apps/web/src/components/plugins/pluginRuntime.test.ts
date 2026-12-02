@@ -170,7 +170,7 @@ describe("pluginRuntime", () => {
     }));
 
     const { host, dispose } = createPluginHostSdk("demo-plugin", {
-      setBadge: () => {},
+      setNotification: () => {},
       subscribeNavigate: () => () => {},
     });
 
@@ -201,7 +201,7 @@ describe("pluginRuntime", () => {
     vi.stubGlobal("document", doc);
 
     const { host } = createPluginHostSdk("demo-plugin", {
-      setBadge: () => {},
+      setNotification: () => {},
       subscribeNavigate: () => () => {},
     });
 

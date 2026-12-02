@@ -19,7 +19,7 @@ import {
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { msg, useGT } from "gt-react";
-import { useEffect, useEffectEvent, useRef, type RefObject } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 
 import { useDiffPanelStore } from "~/diffPanelStore";
 import { editorLabelForPlatform } from "~/editorLabels";
@@ -39,7 +39,6 @@ import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { vcsEnvironment } from "~/state/vcs";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
-import { useSidebar } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
 import { createPluginApiFetch } from "./pluginClient";
 import { usePluginStore } from "./pluginStore";
@@ -55,6 +54,7 @@ import {
   type PluginHostThreadStatus,
   type PluginHostWorkspaceSnapshot,
   type PluginNavigationEvent,
+  type PluginNotificationSummary,
   type PluginOpenDiffRequest,
   type PluginOpenDiffResult,
   type PluginOpenInEditorResult,
@@ -525,7 +525,7 @@ class PluginHostBridgeState {
 const pluginHostBridge = new PluginHostBridgeState();
 
 export interface CreatePluginHostSdkHooks {
-  readonly setBadge: (count: number) => void;
+  readonly setNotification: (summary: PluginNotificationSummary | null) => void;
   readonly subscribeNavigate: (handler: (nav: PluginNavigationEvent) => void) => () => void;
   readonly showToast?: (input: PluginToastInput) => void;
 }
@@ -572,7 +572,7 @@ export function createPluginHostSdk(
       subscribeTheme: (listener) => track(pluginHostBridge.subscribeTheme(listener)),
       getHeaderInset: () => pluginHostBridge.getHeaderInset(),
       subscribeHeaderInset: (listener) => track(pluginHostBridge.subscribeHeaderInset(listener)),
-      setBadge: (count) => hooks.setBadge(count),
+      setNotification: (summary) => hooks.setNotification(summary),
       navigateToPlugin: (subpath, search) =>
         pluginHostBridge.actions.navigateToPlugin(pluginId, subpath, search),
       openPluginModal: (subpath, search) =>
@@ -614,7 +614,7 @@ export function createPluginHostSdk(
         // Ignore listener teardown errors on plugin unload.
       }
     }
-    hooks.setBadge(0);
+    hooks.setNotification(null);
   };
 
   return { host, dispose };
@@ -626,8 +626,6 @@ export function createPluginHostSdk(
  */
 export function useSyncPluginHostBridge(options: {
   readonly enabled: boolean;
-  readonly headerInsetProbeRef: RefObject<HTMLDivElement | null>;
-  readonly isAnyPluginMainViewActive: boolean;
   readonly onOpenPluginModal?: (
     pluginId: string,
     subpath?: string,
@@ -648,8 +646,6 @@ export function useSyncPluginHostBridge(options: {
 }): void {
   const {
     enabled,
-    headerInsetProbeRef,
-    isAnyPluginMainViewActive,
     onOpenPluginModal,
     onClosePluginModal,
     onOpenRightDrawer,
@@ -660,7 +656,6 @@ export function useSyncPluginHostBridge(options: {
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
   const { resolvedTheme } = useTheme();
-  const { state: sidebarState, isMobile: isSidebarMobile } = useSidebar();
   const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
   const primaryServerConfig = useAtomValue(primaryServerConfigAtom);
   const providers = useAtomValue(primaryServerProvidersAtom);
@@ -1137,6 +1132,7 @@ export function useSyncPluginHostBridge(options: {
   const handleNavigateToPlugin = useEffectEvent(
     (pluginId: string, subpath?: string, search?: Record<string, string>) => {
       onClosePluginModal?.();
+      usePluginStore.getState().closeWorkspaceSettings();
       const params = new URLSearchParams();
       if (subpath) {
         params.set("subpath", subpath);
@@ -1303,46 +1299,9 @@ export function useSyncPluginHostBridge(options: {
     pluginHostBridge.setTheme(resolvedTheme);
   }, [resolvedTheme]);
 
-  const measureHeaderInset = useEffectEvent((_sidebarState?: string, _isMobile?: boolean) => {
-    if (!isAnyPluginMainViewActive) {
-      pluginHostBridge.setHeaderInset(DEFAULT_HEADER_INSET);
-      return;
-    }
-    const probe = headerInsetProbeRef.current;
-    if (!probe) {
-      pluginHostBridge.setHeaderInset(DEFAULT_HEADER_INSET);
-      return;
-    }
-    const computed = window.getComputedStyle(probe);
-    const left = Math.max(0, Math.round(Number.parseFloat(computed.paddingLeft) || 0));
-    const right = Math.max(0, Math.round(Number.parseFloat(computed.paddingRight) || 0));
-    const rawHeight = Math.round(Number.parseFloat(computed.height) || 0);
-    pluginHostBridge.setHeaderInset(
-      rawHeight > 0 ? { left, right, height: rawHeight } : { left, right },
-    );
-  });
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks host titlebar safe-area insets (collapsed sidebar, macOS traffic lights, Windows WCO) for active plugin main views
+  // CtPluginsTopBar owns the host titlebar safe-area insets, so workspace main views always receive zero inset.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- guarantees zero header inset for workspace-hosted plugins
   useEffect(() => {
-    measureHeaderInset(sidebarState, isSidebarMobile);
-    if (!isAnyPluginMainViewActive) return;
-
-    const onResize = () => measureHeaderInset(sidebarState, isSidebarMobile);
-    window.addEventListener("resize", onResize);
-
-    const wrapper = headerInsetProbeRef.current?.closest('[data-slot="sidebar-wrapper"]');
-    const observer =
-      wrapper && typeof MutationObserver !== "undefined"
-        ? new MutationObserver(() => measureHeaderInset(sidebarState, isSidebarMobile))
-        : null;
-    observer?.observe(wrapper!, {
-      attributes: true,
-      attributeFilter: ["data-sidebar-state", "data-sidebar-drag-state", "style"],
-    });
-
-    return () => {
-      window.removeEventListener("resize", onResize);
-      observer?.disconnect();
-    };
-  }, [headerInsetProbeRef, isAnyPluginMainViewActive, sidebarState, isSidebarMobile]);
+    pluginHostBridge.setHeaderInset(DEFAULT_HEADER_INSET);
+  }, []);
 }
