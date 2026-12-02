@@ -366,6 +366,7 @@ export interface PluginHostThread {
 
 export interface PluginHostWorkspaceSnapshot {
   readonly defaultProjectId?: string | undefined;
+  readonly boundWorkspaceRoot?: string | undefined;
   readonly projects: ReadonlyArray<PluginHostProject>;
   readonly providers: ReadonlyArray<PluginHostProvider>;
   readonly editor: {

@@ -2,6 +2,13 @@
 
 Some plugin backends need a real local checkout of a repo (for example ct-studio plugins read `.agents/skills`, `.config/`, `output/`). A plugin installed from Git lives in the host state dir, so the host binds a separate, user-owned checkout and passes it to the backend as `CT_PLUGIN_WORKSPACE_ROOT`.
 
+## Frontend SDK behavior
+
+When a plugin has an active binding (`workspaceBinding.status === "bound"` with a non-empty `root`), the host also surfaces it through the plugin's frontend SDK (`createPluginHostSdk`):
+
+- `host.workspace.getSnapshot()` exposes `boundWorkspaceRoot` and sets `defaultProjectId` to the matching registered project in `projects` (if present). Binding changes notify subscribers of `host.workspace.subscribe(...)`.
+- `host.threads.start(req)` uses `boundWorkspaceRoot` as the default workspace when neither `req.projectId` nor `req.cwd` is explicitly provided — reusing an existing registered project for that path or registering it automatically. Explicit `projectId` or `cwd` values always take precedence.
+
 ## Declaring it
 
 Add `workspaceBinding` to `ct-plugin-repo.json` (one binding shared by every plugin installed from the collection) or to `ct-plugin.json`. Plugin-level fields override the collection's field by field, but only `repo` and `markers` describe a different checkout: a plugin that declares either (or has no collection binding to share) gets its own binding, while one that only sets `required`, `label`, `onboarding` or `cloneDefaultDir` (for example `{ "required": false }`) keeps sharing the collection's.

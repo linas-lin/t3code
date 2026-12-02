@@ -67,6 +67,7 @@ import {
   type PluginOpenInEditorResult,
   type PluginPrepareWorktreeRequest,
   type PluginPrepareWorktreeResult,
+  type PluginRecordView,
   type PluginSendThreadRequest,
   type PluginSendThreadResult,
   type PluginStartThreadRequest,
@@ -85,6 +86,116 @@ const DRIVER_LABELS: Readonly<Record<string, string>> = {
 
 function normalizePath(path: string | null | undefined): string {
   return path ? path.replaceAll("\\", "/").replace(/\/+$/, "") : "";
+}
+
+function getPluginBoundWorkspaceRoot(
+  plugins: ReadonlyArray<PluginRecordView>,
+  pluginId: string,
+): string | undefined {
+  const plugin = plugins.find((item) => item.id === pluginId);
+  const binding = plugin?.workspaceBinding;
+  if (binding?.status !== "bound") return undefined;
+  const root = binding.root?.trim();
+  return root ? root : undefined;
+}
+
+function applyBoundWorkspaceToSnapshot(
+  base: PluginHostWorkspaceSnapshot,
+  boundWorkspaceRoot: string | undefined,
+): PluginHostWorkspaceSnapshot {
+  if (!boundWorkspaceRoot) {
+    return base;
+  }
+  const normalizedBoundRoot = normalizePath(boundWorkspaceRoot);
+  const matchedProject = normalizedBoundRoot
+    ? base.projects.find((project) => normalizePath(project.cwd) === normalizedBoundRoot)
+    : undefined;
+  return {
+    ...base,
+    boundWorkspaceRoot,
+    ...(matchedProject ? { defaultProjectId: matchedProject.id } : {}),
+  };
+}
+
+export interface PluginStartThreadOptions {
+  readonly defaultWorkspaceRoot?: string | undefined;
+}
+
+export interface ResolvedStartThreadTargetProject {
+  readonly projectId: EnvironmentProject["id"];
+  readonly workspaceRoot: string;
+  readonly defaultModelSelection: ModelSelection | null;
+}
+
+export async function resolveStartThreadTargetProject(params: {
+  readonly req: Pick<PluginStartThreadRequest, "projectId" | "cwd">;
+  readonly defaultWorkspaceRoot?: string | undefined;
+  readonly environmentProjects: ReadonlyArray<
+    Pick<EnvironmentProject, "id" | "workspaceRoot" | "defaultModelSelection">
+  >;
+  readonly defaultProjectId?: string | undefined;
+  readonly ensureProjectForCwd: (cwd: string) => Promise<ResolvedStartThreadTargetProject>;
+}): Promise<ResolvedStartThreadTargetProject | null> {
+  const { req, environmentProjects, defaultProjectId, ensureProjectForCwd } = params;
+  const explicitProjectId = req.projectId?.trim() || undefined;
+  const explicitCwd = req.cwd?.trim() || undefined;
+  const normalizedExplicitCwd = explicitCwd ? normalizePath(explicitCwd) : "";
+
+  const existingExplicitProject =
+    (explicitProjectId
+      ? environmentProjects.find((project) => project.id === explicitProjectId)
+      : undefined) ??
+    (normalizedExplicitCwd
+      ? environmentProjects.find(
+          (project) => normalizePath(project.workspaceRoot) === normalizedExplicitCwd,
+        )
+      : undefined);
+
+  if (existingExplicitProject) {
+    return {
+      projectId: existingExplicitProject.id,
+      workspaceRoot: existingExplicitProject.workspaceRoot,
+      defaultModelSelection: existingExplicitProject.defaultModelSelection,
+    };
+  }
+
+  if (explicitCwd && normalizedExplicitCwd) {
+    return ensureProjectForCwd(explicitCwd);
+  }
+
+  const defaultWorkspaceRoot =
+    !explicitProjectId && !explicitCwd
+      ? params.defaultWorkspaceRoot?.trim() || undefined
+      : undefined;
+  const normalizedDefaultWorkspaceRoot = defaultWorkspaceRoot
+    ? normalizePath(defaultWorkspaceRoot)
+    : "";
+  if (defaultWorkspaceRoot && normalizedDefaultWorkspaceRoot) {
+    const existingBoundProject = environmentProjects.find(
+      (project) => normalizePath(project.workspaceRoot) === normalizedDefaultWorkspaceRoot,
+    );
+    if (existingBoundProject) {
+      return {
+        projectId: existingBoundProject.id,
+        workspaceRoot: existingBoundProject.workspaceRoot,
+        defaultModelSelection: existingBoundProject.defaultModelSelection,
+      };
+    }
+    return ensureProjectForCwd(defaultWorkspaceRoot);
+  }
+
+  const fallbackProject =
+    (defaultProjectId
+      ? environmentProjects.find((project) => project.id === defaultProjectId)
+      : undefined) ?? environmentProjects[0];
+  if (!fallbackProject) {
+    return null;
+  }
+  return {
+    projectId: fallbackProject.id,
+    workspaceRoot: fallbackProject.workspaceRoot,
+    defaultModelSelection: fallbackProject.defaultModelSelection,
+  };
 }
 
 function baseLabelForProvider(provider: ServerProvider): string {
@@ -357,7 +468,10 @@ function pickBestThreadForPluginDiff(
 }
 
 interface HostBridgeActions {
-  startThread: (req: PluginStartThreadRequest) => Promise<PluginStartThreadResult>;
+  startThread: (
+    req: PluginStartThreadRequest,
+    options?: PluginStartThreadOptions,
+  ) => Promise<PluginStartThreadResult>;
   sendThread: (req: PluginSendThreadRequest) => Promise<PluginSendThreadResult>;
   focusThread: (threadId: string, environmentId?: string) => boolean;
   prepareWorktree: (req: PluginPrepareWorktreeRequest) => Promise<PluginPrepareWorktreeResult>;
@@ -631,6 +745,10 @@ export function syncPluginAvailabilitySnapshot(next: ReadonlyArray<PluginAvailab
   pluginHostBridge.setAvailability(next);
 }
 
+export function syncPluginWorkspaceSnapshot(next: PluginHostWorkspaceSnapshot): void {
+  pluginHostBridge.setWorkspace(next);
+}
+
 /** Host-owned UI (e.g. workspace onboarding) reuses the same thread path as plugin `threads.start`. */
 export function startHostThread(req: PluginStartThreadRequest): Promise<PluginStartThreadResult> {
   return pluginHostBridge.actions.startThread(req);
@@ -650,6 +768,10 @@ export interface CreatePluginHostSdkHooks {
     subpath?: string,
     search?: Record<string, string>,
   ) => boolean;
+  readonly startThread?: (
+    req: PluginStartThreadRequest,
+    options?: PluginStartThreadOptions,
+  ) => Promise<PluginStartThreadResult>;
   readonly intercom?: PluginIntercomHub;
 }
 
@@ -690,6 +812,48 @@ export function createPluginHostSdk(
 
   const apiFetch = createPluginApiFetch(pluginId);
 
+  let cachedBaseWorkspace: PluginHostWorkspaceSnapshot | null = null;
+  let cachedBoundWorkspaceRoot: string | undefined;
+  let cachedWorkspaceSnapshot: PluginHostWorkspaceSnapshot | null = null;
+
+  const getWorkspaceSnapshot = (): PluginHostWorkspaceSnapshot => {
+    const base = pluginHostBridge.getWorkspace();
+    const boundWorkspaceRoot = getPluginBoundWorkspaceRoot(
+      usePluginStore.getState().plugins,
+      pluginId,
+    );
+    if (
+      cachedWorkspaceSnapshot !== null &&
+      cachedBaseWorkspace === base &&
+      cachedBoundWorkspaceRoot === boundWorkspaceRoot
+    ) {
+      return cachedWorkspaceSnapshot;
+    }
+    cachedBaseWorkspace = base;
+    cachedBoundWorkspaceRoot = boundWorkspaceRoot;
+    cachedWorkspaceSnapshot = applyBoundWorkspaceToSnapshot(base, boundWorkspaceRoot);
+    return cachedWorkspaceSnapshot;
+  };
+
+  const subscribeWorkspace = (listener: () => void): (() => void) => {
+    let lastBoundWorkspaceRoot = getPluginBoundWorkspaceRoot(
+      usePluginStore.getState().plugins,
+      pluginId,
+    );
+    const unsubscribeBridge = pluginHostBridge.subscribeWorkspace(listener);
+    const unsubscribeStore = usePluginStore.subscribe((state) => {
+      const nextBoundWorkspaceRoot = getPluginBoundWorkspaceRoot(state.plugins, pluginId);
+      if (nextBoundWorkspaceRoot !== lastBoundWorkspaceRoot) {
+        lastBoundWorkspaceRoot = nextBoundWorkspaceRoot;
+        listener();
+      }
+    });
+    return track(() => {
+      unsubscribeBridge();
+      unsubscribeStore();
+    });
+  };
+
   const host: CtPluginHostSdk = {
     apiVersion: CT_PLUGIN_API_VERSION,
     hostInfo: {
@@ -699,14 +863,24 @@ export function createPluginHostSdk(
     threads: {
       getSnapshot: () => pluginHostBridge.getThreads(),
       subscribe: (listener) => track(pluginHostBridge.subscribeThreads(listener)),
-      start: (req) => pluginHostBridge.actions.startThread(req),
+      start: (req) => {
+        const boundWorkspaceRoot = getPluginBoundWorkspaceRoot(
+          usePluginStore.getState().plugins,
+          pluginId,
+        );
+        const startThreadAction = hooks.startThread ?? pluginHostBridge.actions.startThread;
+        return startThreadAction(
+          req,
+          boundWorkspaceRoot ? { defaultWorkspaceRoot: boundWorkspaceRoot } : undefined,
+        );
+      },
       send: (req) => pluginHostBridge.actions.sendThread(req),
       focus: (threadId, environmentId) =>
         pluginHostBridge.actions.focusThread(threadId, environmentId),
     },
     workspace: {
-      getSnapshot: () => pluginHostBridge.getWorkspace(),
-      subscribe: (listener) => track(pluginHostBridge.subscribeWorkspace(listener)),
+      getSnapshot: getWorkspaceSnapshot,
+      subscribe: subscribeWorkspace,
       prepareWorktree: (req) => pluginHostBridge.actions.prepareWorktree(req),
       openDiff: (req) => pluginHostBridge.actions.openDiff(req),
       openInEditor: (path) => pluginHostBridge.actions.openInEditor(path),
@@ -921,7 +1095,10 @@ export function useSyncPluginHostBridge(options: {
   );
 
   const handleStartThread = useEffectEvent(
-    async (req: PluginStartThreadRequest): Promise<PluginStartThreadResult> => {
+    async (
+      req: PluginStartThreadRequest,
+      startOptions?: PluginStartThreadOptions,
+    ): Promise<PluginStartThreadResult> => {
       try {
         if (primaryEnvironmentId === null) {
           throw new Error(gt("No active T3 Code environment is connected."));
@@ -930,45 +1107,22 @@ export function useSyncPluginHostBridge(options: {
           available: editorAvailable,
           ...(editorLabel ? { label: editorLabel } : {}),
         });
-        const normalizedCwd = req.cwd ? normalizePath(req.cwd) : null;
-        let targetProjectId: (typeof environmentProjects)[number]["id"] | null = null;
-        let targetWorkspaceRoot: string | null = null;
-        let targetDefaultModelSelection: ModelSelection | null = null;
+        const resolvedTarget = await resolveStartThreadTargetProject({
+          req,
+          defaultWorkspaceRoot: startOptions?.defaultWorkspaceRoot,
+          environmentProjects,
+          defaultProjectId: workspace.defaultProjectId,
+          ensureProjectForCwd,
+        });
 
-        const existingProject =
-          (req.projectId
-            ? environmentProjects.find((project) => project.id === req.projectId)
-            : undefined) ??
-          (normalizedCwd
-            ? environmentProjects.find(
-                (project) => normalizePath(project.workspaceRoot) === normalizedCwd,
-              )
-            : undefined);
-
-        if (existingProject) {
-          targetProjectId = existingProject.id;
-          targetWorkspaceRoot = existingProject.workspaceRoot;
-          targetDefaultModelSelection = existingProject.defaultModelSelection;
-        } else if (req.cwd && normalizedCwd) {
-          const ensured = await ensureProjectForCwd(req.cwd);
-          targetProjectId = ensured.projectId;
-          targetWorkspaceRoot = ensured.workspaceRoot;
-          targetDefaultModelSelection = ensured.defaultModelSelection;
-        } else {
-          const fallbackProject =
-            (workspace.defaultProjectId
-              ? environmentProjects.find((project) => project.id === workspace.defaultProjectId)
-              : undefined) ?? environmentProjects[0];
-          if (fallbackProject) {
-            targetProjectId = fallbackProject.id;
-            targetWorkspaceRoot = fallbackProject.workspaceRoot;
-            targetDefaultModelSelection = fallbackProject.defaultModelSelection;
-          }
-        }
-
-        if (!targetProjectId || !targetWorkspaceRoot) {
+        if (!resolvedTarget) {
           throw new Error(gt("No project is registered in T3 Code yet."));
         }
+        const {
+          projectId: targetProjectId,
+          workspaceRoot: targetWorkspaceRoot,
+          defaultModelSelection: targetDefaultModelSelection,
+        } = resolvedTarget;
 
         let modelSelection: ModelSelection | null = null;
         if (req.modelSelection) {
@@ -1422,7 +1576,7 @@ export function useSyncPluginHostBridge(options: {
       (project) =>
         project.environmentId === primaryEnvironmentId && !project.archivedAt && !project.isScratch,
     );
-    pluginHostBridge.setWorkspace(
+    syncPluginWorkspaceSnapshot(
       buildPluginHostWorkspaceSnapshot(providers, activeEnvProjects, {
         available: editorAvailable,
         ...(editorLabel ? { label: editorLabel } : {}),

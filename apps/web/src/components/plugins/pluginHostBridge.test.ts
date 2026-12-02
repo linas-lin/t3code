@@ -1,6 +1,6 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   buildPluginHostThreads,
@@ -8,10 +8,13 @@ import {
   collectActivePluginRootThreadIds,
   createPluginHostSdk,
   resolveCrossPluginNavigationTarget,
+  resolveStartThreadTargetProject,
   syncPluginAvailabilitySnapshot,
+  syncPluginWorkspaceSnapshot,
 } from "./pluginHostBridge";
 import { PluginIntercomHub } from "./pluginIntercom";
-import type { PluginRecordView } from "./pluginTypes";
+import { usePluginStore } from "./pluginStore";
+import type { PluginRecordView, PluginWorkspaceBindingView } from "./pluginTypes";
 
 function makeShell(
   overrides: Omit<Partial<EnvironmentThreadShell>, "id"> & { id: string },
@@ -359,5 +362,312 @@ describe("createPluginHostSdk", () => {
     expect(resolveCrossPluginNavigationTarget(baseState, "missing")).toEqual({
       kind: "none",
     });
+  });
+});
+
+function makeBindingView(
+  overrides: Partial<PluginWorkspaceBindingView> = {},
+): PluginWorkspaceBindingView {
+  return {
+    declared: true,
+    required: true,
+    label: "ct-studio",
+    scope: "collection",
+    scopeKey: "repo:chancetop/ct-studio",
+    status: "bound",
+    root: "/Users/me/ct-studio",
+    matchedRemote: "https://github.com/chancetop/ct-studio.git",
+    bindingSource: "auto",
+    invalidReason: null,
+    repos: ["chancetop/ct-studio"],
+    markers: [".agents/skills"],
+    onboarding: null,
+    onboardingAvailable: false,
+    suggestedCloneUrl: null,
+    suggestedCloneDir: null,
+    affectedPluginIds: ["ct-studio"],
+    ...overrides,
+  };
+}
+
+function makePluginRecord(
+  id: string,
+  workspaceBinding?: PluginWorkspaceBindingView | null,
+): PluginRecordView {
+  return {
+    id,
+    source: { kind: "local", path: `/plugins/${id}` },
+    rootDir: `/plugins/${id}`,
+    enabled: true,
+    installedAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    reloadNonce: 1,
+    manifest: { id, name: id, version: "1.0.0", apiVersion: 1 },
+    manifestError: null,
+    uiReady: true,
+    backend: {
+      configured: false,
+      activation: null,
+      status: "none",
+      error: null,
+      startedAt: null,
+    },
+    ...(workspaceBinding !== undefined ? { workspaceBinding } : {}),
+  };
+}
+
+describe("plugin workspace binding in host SDK", () => {
+  afterEach(() => {
+    usePluginStore.setState({ plugins: [], rightDrawerOpen: false });
+    syncPluginWorkspaceSnapshot({
+      projects: [],
+      providers: [],
+      editor: { available: false },
+    });
+  });
+
+  it("exposes boundWorkspaceRoot, overrides defaultProjectId when registered, caches snapshot identity, and notifies on binding changes", () => {
+    syncPluginWorkspaceSnapshot({
+      defaultProjectId: "proj-other",
+      projects: [
+        { id: "proj-other", title: "other", cwd: "/tmp/other" },
+        { id: "proj-studio", title: "ct-studio", cwd: "/Users/me/ct-studio" },
+      ],
+      providers: [],
+      editor: { available: false },
+    });
+    usePluginStore.setState({
+      plugins: [
+        makePluginRecord("ct-studio", makeBindingView({ root: "/Users/me/ct-studio/" })),
+        makePluginRecord("other-plugin", makeBindingView({ status: "unbound", root: null })),
+      ],
+    });
+
+    const { host, dispose } = createPluginHostSdk("ct-studio", {
+      setNotification: () => {},
+      subscribeNavigate: () => () => {},
+    });
+
+    const listener = vi.fn();
+    host.workspace.subscribe(listener);
+
+    const snap1 = host.workspace.getSnapshot();
+    const snap2 = host.workspace.getSnapshot();
+    expect(snap1).toBe(snap2);
+    expect(snap1.boundWorkspaceRoot).toBe("/Users/me/ct-studio/");
+    expect(snap1.defaultProjectId).toBe("proj-studio");
+
+    // Unrelated store updates (UI state or sibling plugin) must neither notify nor churn snapshot identity.
+    usePluginStore.setState({ rightDrawerOpen: true });
+    usePluginStore.setState({
+      plugins: [
+        makePluginRecord("ct-studio", makeBindingView({ root: "/Users/me/ct-studio/" })),
+        makePluginRecord(
+          "other-plugin",
+          makeBindingView({ status: "bound", root: "/Users/me/other" }),
+        ),
+      ],
+    });
+    expect(listener).not.toHaveBeenCalled();
+    expect(host.workspace.getSnapshot()).toBe(snap1);
+
+    // Rebinding to a directory not yet registered in sidebar projects notifies and keeps base defaultProjectId.
+    usePluginStore.setState({
+      plugins: [
+        makePluginRecord("ct-studio", makeBindingView({ root: "/Users/me/unregistered-studio" })),
+      ],
+    });
+    expect(listener).toHaveBeenCalledTimes(1);
+    const snap3 = host.workspace.getSnapshot();
+    expect(snap3).not.toBe(snap1);
+    expect(snap3.boundWorkspaceRoot).toBe("/Users/me/unregistered-studio");
+    expect(snap3.defaultProjectId).toBe("proj-other");
+    expect(host.workspace.getSnapshot()).toBe(snap3);
+
+    // Unbinding notifies and removes boundWorkspaceRoot.
+    usePluginStore.setState({
+      plugins: [makePluginRecord("ct-studio", makeBindingView({ status: "unbound", root: null }))],
+    });
+    expect(listener).toHaveBeenCalledTimes(2);
+    const snap4 = host.workspace.getSnapshot();
+    expect(snap4.boundWorkspaceRoot).toBeUndefined();
+    expect(snap4.defaultProjectId).toBe("proj-other");
+
+    // dispose() tears down both bridge and plugin-store listeners.
+    dispose();
+    usePluginStore.setState({
+      plugins: [makePluginRecord("ct-studio", makeBindingView({ root: "/Users/me/ct-studio" }))],
+    });
+    syncPluginWorkspaceSnapshot({
+      defaultProjectId: "proj-studio",
+      projects: [{ id: "proj-studio", title: "ct-studio", cwd: "/Users/me/ct-studio" }],
+      providers: [],
+      editor: { available: false },
+    });
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it("passes defaultWorkspaceRoot on threads.start and resolves registered or unregistered bound workspaces", async () => {
+    const environmentProjects = [
+      {
+        id: ProjectId.make("proj-other"),
+        workspaceRoot: "/tmp/other",
+        defaultModelSelection: null,
+      },
+      {
+        id: ProjectId.make("proj-studio"),
+        workspaceRoot: "/Users/me/ct-studio",
+        defaultModelSelection: null,
+      },
+    ];
+    const ensureProjectForCwd = vi.fn(async (cwd: string) => ({
+      projectId: ProjectId.make("proj-created"),
+      workspaceRoot: cwd,
+      defaultModelSelection: null,
+    }));
+
+    usePluginStore.setState({
+      plugins: [makePluginRecord("ct-studio", makeBindingView({ root: "/Users/me/ct-studio" }))],
+    });
+
+    const startThreadSpy = vi.fn(async (req, options) => {
+      const target = await resolveStartThreadTargetProject({
+        req,
+        defaultWorkspaceRoot: options?.defaultWorkspaceRoot,
+        environmentProjects,
+        defaultProjectId: "proj-other",
+        ensureProjectForCwd,
+      });
+      return {
+        ok: true as const,
+        threadId: target?.projectId ?? "none",
+        environmentId: "env-1",
+      };
+    });
+
+    const { host, dispose } = createPluginHostSdk("ct-studio", {
+      setNotification: () => {},
+      subscribeNavigate: () => () => {},
+      startThread: startThreadSpy,
+    });
+
+    // Registered bound workspace: reuses existing project without calling ensureProjectForCwd.
+    const registered = await host.threads.start({ title: "T1", prompt: "hello" });
+    expect(startThreadSpy).toHaveBeenLastCalledWith(
+      { title: "T1", prompt: "hello" },
+      { defaultWorkspaceRoot: "/Users/me/ct-studio" },
+    );
+    expect(registered).toEqual({ ok: true, threadId: "proj-studio", environmentId: "env-1" });
+    expect(ensureProjectForCwd).not.toHaveBeenCalled();
+
+    // Unregistered bound workspace: falls through to ensureProjectForCwd.
+    usePluginStore.setState({
+      plugins: [
+        makePluginRecord("ct-studio", makeBindingView({ root: "/Users/me/new-ct-studio" })),
+      ],
+    });
+    const unregistered = await host.threads.start({ title: "T2", prompt: "hello" });
+    expect(ensureProjectForCwd).toHaveBeenCalledWith("/Users/me/new-ct-studio");
+    expect(unregistered).toEqual({ ok: true, threadId: "proj-created", environmentId: "env-1" });
+
+    dispose();
+  });
+
+  it("respects explicit projectId or cwd over boundWorkspaceRoot", async () => {
+    const environmentProjects = [
+      {
+        id: ProjectId.make("proj-other"),
+        workspaceRoot: "/tmp/other",
+        defaultModelSelection: null,
+      },
+      {
+        id: ProjectId.make("proj-studio"),
+        workspaceRoot: "/Users/me/ct-studio",
+        defaultModelSelection: null,
+      },
+    ];
+    const ensureProjectForCwd = vi.fn(async (cwd: string) => ({
+      projectId: ProjectId.make("proj-explicit-cwd"),
+      workspaceRoot: cwd,
+      defaultModelSelection: null,
+    }));
+
+    const byProjectId = await resolveStartThreadTargetProject({
+      req: { projectId: "proj-other" },
+      defaultWorkspaceRoot: "/Users/me/ct-studio",
+      environmentProjects,
+      defaultProjectId: "proj-other",
+      ensureProjectForCwd,
+    });
+    expect(byProjectId?.projectId).toBe("proj-other");
+    expect(ensureProjectForCwd).not.toHaveBeenCalled();
+
+    const byExplicitCwd = await resolveStartThreadTargetProject({
+      req: { cwd: "/Users/me/repos/service-a" },
+      defaultWorkspaceRoot: "/Users/me/ct-studio",
+      environmentProjects,
+      defaultProjectId: "proj-other",
+      ensureProjectForCwd,
+    });
+    expect(ensureProjectForCwd).toHaveBeenCalledWith("/Users/me/repos/service-a");
+    expect(byExplicitCwd).toMatchObject({
+      projectId: "proj-explicit-cwd",
+      workspaceRoot: "/Users/me/repos/service-a",
+    });
+
+    // Unknown explicit projectId without cwd does not silently hijack to boundWorkspaceRoot.
+    const unknownProjectId = await resolveStartThreadTargetProject({
+      req: { projectId: "proj-missing" },
+      defaultWorkspaceRoot: "/Users/me/ct-studio",
+      environmentProjects,
+      defaultProjectId: "proj-other",
+      ensureProjectForCwd,
+    });
+    expect(unknownProjectId?.projectId).toBe("proj-other");
+  });
+
+  it("keeps existing behavior when plugin is unbound or binding is not bound", async () => {
+    syncPluginWorkspaceSnapshot({
+      defaultProjectId: "proj-other",
+      projects: [
+        { id: "proj-other", title: "other", cwd: "/tmp/other" },
+        { id: "proj-studio", title: "ct-studio", cwd: "/Users/me/ct-studio" },
+      ],
+      providers: [],
+      editor: { available: false },
+    });
+
+    const cases: Array<PluginWorkspaceBindingView | null | undefined> = [
+      undefined,
+      null,
+      makeBindingView({ status: "unbound", root: null }),
+      makeBindingView({ status: "invalid", root: "/Users/me/ct-studio", invalidReason: "missing" }),
+      makeBindingView({ status: "bound", root: "" }),
+    ];
+
+    for (const binding of cases) {
+      usePluginStore.setState({
+        plugins: [makePluginRecord("ct-studio", binding)],
+      });
+      const startThreadSpy = vi.fn(async () => ({
+        ok: true as const,
+        threadId: "thr-1",
+        environmentId: "env-1",
+      }));
+      const { host, dispose } = createPluginHostSdk("ct-studio", {
+        setNotification: () => {},
+        subscribeNavigate: () => () => {},
+        startThread: startThreadSpy,
+      });
+
+      const snapshot = host.workspace.getSnapshot();
+      expect(snapshot.boundWorkspaceRoot).toBeUndefined();
+      expect(snapshot.defaultProjectId).toBe("proj-other");
+
+      await host.threads.start({ title: "T", prompt: "hi" });
+      expect(startThreadSpy).toHaveBeenCalledWith({ title: "T", prompt: "hi" }, undefined);
+
+      dispose();
+    }
   });
 });
