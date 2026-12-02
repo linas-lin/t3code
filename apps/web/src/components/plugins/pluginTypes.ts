@@ -440,6 +440,51 @@ export interface PluginToastInput {
   readonly type?: "info" | "success" | "warning" | "error" | undefined;
 }
 
+export interface PluginBusEvent<T = unknown> {
+  readonly from: string;
+  readonly topic: string;
+  readonly payload: T;
+  readonly at: string;
+}
+
+export type PluginBusHandler<T = unknown> = (event: PluginBusEvent<T>) => void;
+
+export interface PluginServiceContext {
+  readonly from: string;
+  readonly signal: AbortSignal;
+}
+
+export type PluginServiceHandler<TPayload = unknown, TResult = unknown> = (
+  payload: TPayload,
+  ctx: PluginServiceContext,
+) => TResult | Promise<TResult>;
+
+export type PluginInvokeErrorCode = "not_installed" | "not_found" | "timeout" | "aborted" | "error";
+
+export interface PluginInvokeOptions {
+  readonly timeoutMs?: number | undefined;
+  readonly signal?: AbortSignal | undefined;
+}
+
+export type PluginInvokeResult<T = unknown> =
+  | {
+      readonly ok: true;
+      readonly data: T;
+    }
+  | {
+      readonly ok: false;
+      readonly code: PluginInvokeErrorCode;
+      readonly error: string;
+    };
+
+export interface PluginAvailabilityInfo {
+  readonly id: string;
+  readonly name: string;
+  readonly version: string;
+  readonly hasMainView: boolean;
+  readonly services: ReadonlyArray<string>;
+}
+
 export interface CtPluginHostSdk {
   readonly apiVersion: 1;
   readonly hostInfo: {
@@ -481,6 +526,22 @@ export interface CtPluginHostSdk {
   };
   readonly events: {
     onNavigate(handler: (nav: PluginNavigationEvent) => void): () => void;
+  };
+  readonly plugins: {
+    isAvailable(pluginId: string): boolean;
+    listAvailable(): ReadonlyArray<PluginAvailabilityInfo>;
+    subscribeAvailability(listener: () => void): () => void;
+    navigate(pluginId: string, subpath?: string, search?: Record<string, string>): boolean;
+    invoke<T = unknown>(
+      pluginId: string,
+      serviceName: string,
+      payload?: unknown,
+      options?: PluginInvokeOptions,
+    ): Promise<PluginInvokeResult<T>>;
+  };
+  readonly bus: {
+    emit(topic: string, payload?: unknown): void;
+    on<T = unknown>(topic: string, handler: PluginBusHandler<T>): () => void;
   };
 }
 
@@ -644,6 +705,7 @@ export interface CtPluginRegistration {
   readonly threadBanner?: ComponentType<PluginThreadBannerProps> | undefined;
   readonly commands?: ReadonlyArray<PluginCommandDefinition> | undefined;
   readonly supportedContainers?: ReadonlyArray<PluginViewContainer> | undefined;
+  readonly services?: Readonly<Record<string, PluginServiceHandler>> | undefined;
 }
 
 export interface CtPluginContext {

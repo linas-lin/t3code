@@ -4,9 +4,14 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   buildPluginHostThreads,
+  buildPluginNavigateHref,
   collectActivePluginRootThreadIds,
   createPluginHostSdk,
+  resolveCrossPluginNavigationTarget,
+  syncPluginAvailabilitySnapshot,
 } from "./pluginHostBridge";
+import { PluginIntercomHub } from "./pluginIntercom";
+import type { PluginRecordView } from "./pluginTypes";
 
 function makeShell(
   overrides: Omit<Partial<EnvironmentThreadShell>, "id"> & { id: string },
@@ -195,5 +200,164 @@ describe("createPluginHostSdk", () => {
 
     dispose();
     expect(setNotification).toHaveBeenLastCalledWith(null);
+  });
+
+  it("wires host.plugins and host.bus and automatically tears down listeners on dispose", async () => {
+    const intercom = new PluginIntercomHub();
+    const navigateSpy = vi.fn(() => true);
+
+    syncPluginAvailabilitySnapshot([
+      {
+        id: "ct-tasks",
+        name: "Tasks",
+        version: "1.0.0",
+        hasMainView: true,
+        services: ["tickets.summary"],
+      },
+    ]);
+
+    const { host: callerHost, dispose: disposeCaller } = createPluginHostSdk("ct-dashboard", {
+      setNotification: () => {},
+      subscribeNavigate: () => () => {},
+      intercom,
+      navigateToTargetPlugin: navigateSpy,
+      resolveTargetPlugin: (id) =>
+        id === "ct-tasks" ? { state: "loaded" } : { state: "not_installed" },
+    });
+
+    const { host: providerHost, dispose: disposeProvider } = createPluginHostSdk("ct-tasks", {
+      setNotification: () => {},
+      subscribeNavigate: () => () => {},
+      intercom,
+      resolveTargetPlugin: () => ({ state: "loaded" }),
+    });
+
+    intercom.registerServices("ct-tasks", {
+      "tickets.summary": (payload, ctx) => ({
+        caller: ctx.from,
+        ticketKey: (payload as { ticketKey: string }).ticketKey,
+      }),
+    });
+
+    const busEvents: unknown[] = [];
+    const availabilityCalls: number[] = [];
+    callerHost.bus.on("ct-tasks:ticket.updated", (ev) => busEvents.push(ev.payload));
+    callerHost.plugins.subscribeAvailability(() => availabilityCalls.push(1));
+
+    expect(callerHost.plugins.isAvailable("ct-tasks")).toBe(true);
+    expect(callerHost.plugins.isAvailable("ct-missing")).toBe(false);
+    expect(callerHost.plugins.listAvailable()).toHaveLength(1);
+
+    expect(callerHost.plugins.navigate("ct-tasks", "ticket", { key: "BLUE-1" })).toBe(true);
+    expect(navigateSpy).toHaveBeenCalledWith("ct-tasks", "ticket", { key: "BLUE-1" });
+
+    const invoked = await callerHost.plugins.invoke("ct-tasks", "tickets.summary", {
+      ticketKey: "BLUE-1",
+    });
+    expect(invoked).toEqual({
+      ok: true,
+      data: { caller: "ct-dashboard", ticketKey: "BLUE-1" },
+    });
+
+    providerHost.bus.emit("ct-tasks:ticket.updated", { key: "BLUE-1" });
+    expect(busEvents).toEqual([{ key: "BLUE-1" }]);
+
+    // Disposing caller automatically removes bus + availability listeners.
+    disposeCaller();
+    providerHost.bus.emit("ct-tasks:ticket.updated", { key: "BLUE-2" });
+    expect(busEvents).toEqual([{ key: "BLUE-1" }]);
+
+    const countBefore = availabilityCalls.length;
+    syncPluginAvailabilitySnapshot([]);
+    expect(availabilityCalls.length).toBe(countBefore);
+
+    disposeProvider();
+  });
+
+  it("builds navigation href with explicit subpath precedence and resolves cross-plugin container targets", () => {
+    expect(
+      buildPluginNavigateHref("ct-tasks", "detail", { subpath: "ignored", ticket: "BLUE-9" }),
+    ).toBe("/plugins/ct-tasks?subpath=detail&ticket=BLUE-9");
+
+    const makeRecord = (id: string, enabled = true): PluginRecordView => ({
+      id,
+      source: { kind: "local", path: `/plugins/${id}` },
+      rootDir: `/plugins/${id}`,
+      enabled,
+      installedAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      reloadNonce: 1,
+      manifest: { id, name: id, version: "1.0.0", apiVersion: 1 },
+      manifestError: null,
+      uiReady: true,
+      backend: {
+        configured: false,
+        activation: null,
+        status: "none",
+        error: null,
+        startedAt: null,
+      },
+    });
+
+    const dummyHost = {} as ReturnType<typeof createPluginHostSdk>["host"];
+    const DummyComp = () => null;
+
+    const baseState = {
+      plugins: [
+        makeRecord("main-only"),
+        makeRecord("drawer-only"),
+        makeRecord("slot-only"),
+        makeRecord("disabled-plugin", false),
+      ],
+      runtimeById: {
+        "main-only": {
+          status: "loaded" as const,
+          error: null,
+          loadedNonce: 1,
+          registration: { mainView: { Component: DummyComp } },
+          host: dummyHost,
+          notification: null,
+          lastLoadedAt: null,
+        },
+        "drawer-only": {
+          status: "loaded" as const,
+          error: null,
+          loadedNonce: 1,
+          registration: { rightDrawer: { Component: DummyComp } },
+          host: dummyHost,
+          notification: null,
+          lastLoadedAt: null,
+        },
+        "slot-only": {
+          status: "loaded" as const,
+          error: null,
+          loadedNonce: 1,
+          registration: {},
+          host: dummyHost,
+          notification: null,
+          lastLoadedAt: null,
+        },
+      },
+      layoutPreferencesById: {},
+      rightDrawerOpen: true,
+      activeRightDrawerPluginId: "main-only",
+    };
+
+    expect(resolveCrossPluginNavigationTarget(baseState, "main-only")).toEqual({
+      kind: "mainView",
+      shouldCloseSharedDrawer: true,
+    });
+    expect(resolveCrossPluginNavigationTarget(baseState, "drawer-only")).toEqual({
+      kind: "rightDrawer",
+    });
+    expect(resolveCrossPluginNavigationTarget(baseState, "slot-only")).toEqual({
+      kind: "none",
+    });
+    expect(resolveCrossPluginNavigationTarget(baseState, "disabled-plugin")).toEqual({
+      kind: "none",
+    });
+    expect(resolveCrossPluginNavigationTarget(baseState, "missing")).toEqual({
+      kind: "none",
+    });
   });
 });

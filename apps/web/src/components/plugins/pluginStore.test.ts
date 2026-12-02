@@ -954,4 +954,127 @@ describe("pluginStore", () => {
       mutedNotificationIds: ["m1"],
     });
   });
+
+  it("supports inter-plugin services, bus events, cold-start invoke wait, and reload/disable cleanup", async () => {
+    const caller = makePlugin("caller-plugin");
+    const provider = makePlugin("provider-plugin");
+    let releaseProvider!: () => void;
+    const providerGate = new Promise<void>((resolve) => {
+      releaseProvider = resolve;
+    });
+
+    let coldStartInvokePromise: Promise<unknown> | null = null;
+    const busReceived: Array<{ from: string; topic: string; payload: unknown }> = [];
+    const availabilityChanges: number[] = [];
+
+    const activateMock = vi.fn(
+      async (options: ActivatePluginOptions): Promise<LoadedPluginInstance> => {
+        if (options.record.id === "caller-plugin") {
+          options.host.bus.on("provider-plugin:*", (event) => {
+            busReceived.push({ from: event.from, topic: event.topic, payload: event.payload });
+          });
+          options.host.plugins.subscribeAvailability(() => {
+            availabilityChanges.push(options.host.plugins.listAvailable().length);
+          });
+          // Kick off invoke while provider-plugin is still loading.
+          coldStartInvokePromise = options.host.plugins.invoke(
+            "provider-plugin",
+            "status.get",
+            { detail: true },
+            { timeoutMs: 2000 },
+          );
+          return {
+            pluginId: options.record.id,
+            manifest: options.record.manifest!,
+            reloadNonce: options.record.reloadNonce,
+            registration: { mainView: { Component: () => null } },
+            host: options.host,
+            deactivate: async () => {
+              options.onCleanup?.();
+            },
+          };
+        }
+
+        // Delay initial activation of provider-plugin to test cold-boot wait.
+        if (options.record.reloadNonce === 1) {
+          await providerGate;
+        }
+        const nonce = options.record.reloadNonce;
+        return {
+          pluginId: options.record.id,
+          manifest: options.record.manifest!,
+          reloadNonce: nonce,
+          registration: {
+            mainView: { Component: () => null },
+            services: {
+              "status.get": (payload, ctx) => ({
+                nonce,
+                from: ctx.from,
+                detail: (payload as { detail?: boolean } | undefined)?.detail === true,
+              }),
+            },
+          },
+          host: options.host,
+          deactivate: async () => {
+            options.onCleanup?.();
+          },
+        };
+      },
+    );
+
+    __setPluginStoreDepsForTests({
+      listPlugins: async () => ({ apiVersion: 1, plugins: [caller, provider] }),
+      reloadPluginRemote: async (id) => ({
+        plugin: makePlugin(id, { reloadNonce: 2 }),
+      }),
+      setPluginEnabled: async (id, enabled) => ({
+        plugin: makePlugin(id, { enabled, reloadNonce: 2 }),
+      }),
+      activatePluginRecord: activateMock,
+    });
+
+    const refreshPromise = usePluginStore.getState().refreshPlugins();
+    setTimeout(() => releaseProvider(), 20);
+    await refreshPromise;
+
+    const coldRes = await coldStartInvokePromise;
+    expect(coldRes).toEqual({
+      ok: true,
+      data: { nonce: 1, from: "caller-plugin", detail: true },
+    });
+
+    const callerHost = usePluginStore.getState().runtimeById["caller-plugin"]!.host!;
+    const providerHost = usePluginStore.getState().runtimeById["provider-plugin"]!.host!;
+    expect(callerHost.plugins.isAvailable("provider-plugin")).toBe(true);
+    expect(
+      callerHost.plugins.listAvailable().find((item) => item.id === "provider-plugin")?.services,
+    ).toEqual(["status.get"]);
+    expect(availabilityChanges.length).toBeGreaterThan(0);
+
+    providerHost.bus.emit("provider-plugin:updated", { seq: 1 });
+    expect(busReceived).toEqual([
+      { from: "provider-plugin", topic: "provider-plugin:updated", payload: { seq: 1 } },
+    ]);
+
+    // Hot reload replaces the service implementation cleanly.
+    await usePluginStore.getState().reloadPlugin("provider-plugin");
+    const afterReload = await callerHost.plugins.invoke("provider-plugin", "status.get", {
+      detail: false,
+    });
+    expect(afterReload).toEqual({
+      ok: true,
+      data: { nonce: 2, from: "caller-plugin", detail: false },
+    });
+
+    // Disabling provider removes availability and makes invoke degrade to not_installed.
+    await usePluginStore.getState().enablePlugin("provider-plugin", false);
+    expect(callerHost.plugins.isAvailable("provider-plugin")).toBe(false);
+    const afterDisable = await callerHost.plugins.invoke("provider-plugin", "status.get");
+    expect(afterDisable).toMatchObject({ ok: false, code: "not_installed" });
+
+    // Disabling caller cleans up its bus listeners automatically.
+    await usePluginStore.getState().enablePlugin("caller-plugin", false);
+    providerHost.bus.emit("provider-plugin:updated", { seq: 2 });
+    expect(busReceived).toHaveLength(1);
+  });
 });

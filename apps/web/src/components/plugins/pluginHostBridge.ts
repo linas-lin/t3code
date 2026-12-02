@@ -41,10 +41,17 @@ import { buildThreadRouteParams } from "~/threadRoutes";
 import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
 import { toastManager } from "../ui/toast";
 import { createPluginApiFetch } from "./pluginClient";
-import { usePluginStore } from "./pluginStore";
+import { pluginIntercom, type PluginIntercomHub, type TargetPluginLookup } from "./pluginIntercom";
+import {
+  resolvePluginAvailableContainers,
+  resolvePluginSlotVisibility,
+  usePluginStore,
+  type PluginStoreState,
+} from "./pluginStore";
 import {
   CT_PLUGIN_API_VERSION,
   type CtPluginHostSdk,
+  type PluginAvailabilityInfo,
   type PluginHeaderInset,
   type PluginHostModel,
   type PluginHostModelOption,
@@ -357,6 +364,11 @@ interface HostBridgeActions {
   openDiff: (req: PluginOpenDiffRequest) => Promise<PluginOpenDiffResult>;
   openInEditor: (path: string) => Promise<PluginOpenInEditorResult>;
   navigateToPlugin: (pluginId: string, subpath?: string, search?: Record<string, string>) => void;
+  navigateToTargetPlugin: (
+    pluginId: string,
+    subpath?: string,
+    search?: Record<string, string>,
+  ) => boolean;
   openPluginModal: (pluginId: string, subpath?: string, search?: Record<string, string>) => void;
   closePluginModal: () => void;
   openRightDrawer: (pluginId: string, subpath?: string, search?: Record<string, string>) => void;
@@ -386,6 +398,67 @@ function canOpenPluginInModal(pluginId: string): boolean {
   return Boolean(runtime.registration?.mainView || runtime.registration?.rightDrawer);
 }
 
+export type CrossPluginNavigationTarget =
+  | { readonly kind: "none" }
+  | { readonly kind: "mainView"; readonly shouldCloseSharedDrawer: boolean }
+  | { readonly kind: "rightDrawer" };
+
+export function resolveCrossPluginNavigationTarget(
+  state: Pick<
+    PluginStoreState,
+    | "plugins"
+    | "runtimeById"
+    | "layoutPreferencesById"
+    | "rightDrawerOpen"
+    | "activeRightDrawerPluginId"
+  >,
+  rawPluginId: string,
+): CrossPluginNavigationTarget {
+  const targetId = typeof rawPluginId === "string" ? rawPluginId.trim() : "";
+  if (!targetId) return { kind: "none" };
+  const plugin = state.plugins.find((item) => item.id === targetId);
+  const runtime = state.runtimeById[targetId];
+  if (!plugin?.enabled || runtime?.status !== "loaded" || !runtime.host) {
+    return { kind: "none" };
+  }
+  const availableContainers = resolvePluginAvailableContainers(
+    runtime.registration,
+    plugin.manifest,
+  );
+  if (availableContainers.includes("mainView")) {
+    const shouldCloseSharedDrawer =
+      state.rightDrawerOpen &&
+      state.activeRightDrawerPluginId === targetId &&
+      (!runtime.registration?.rightDrawer || !runtime.registration?.mainView);
+    return { kind: "mainView", shouldCloseSharedDrawer };
+  }
+  if (
+    availableContainers.includes("rightDrawer") &&
+    resolvePluginSlotVisibility(state.layoutPreferencesById[targetId], "rightDrawer")
+  ) {
+    return { kind: "rightDrawer" };
+  }
+  return { kind: "none" };
+}
+
+export function buildPluginNavigateHref(
+  pluginId: string,
+  subpath?: string,
+  search?: Record<string, string>,
+): string {
+  const params = new URLSearchParams();
+  if (search) {
+    for (const [key, value] of Object.entries(search)) {
+      params.set(key, value);
+    }
+  }
+  if (subpath) {
+    params.set("subpath", subpath);
+  }
+  const query = params.toString();
+  return `/plugins/${encodeURIComponent(pluginId)}${query ? `?${query}` : ""}`;
+}
+
 function buildNavPayload(
   subpath?: string,
   search?: Record<string, string>,
@@ -405,6 +478,7 @@ const DEFAULT_ACTIONS: HostBridgeActions = {
   openDiff: async () => ({ ok: false, error: m(HOST_BRIDGE_NOT_READY_MESSAGE) }),
   openInEditor: async () => ({ ok: false, error: m(HOST_BRIDGE_NOT_READY_MESSAGE) }),
   navigateToPlugin: () => {},
+  navigateToTargetPlugin: () => false,
   openPluginModal: (pluginId, subpath, search) => {
     if (!canOpenPluginInModal(pluginId)) return;
     usePluginStore.getState().openPluginModal(pluginId, buildNavPayload(subpath, search));
@@ -444,6 +518,10 @@ class PluginHostBridgeState {
   private headerInset: PluginHeaderInset = DEFAULT_HEADER_INSET;
   private headerInsetDigest = "0:0:";
   private readonly headerInsetListeners = new Set<() => void>();
+
+  private availability: ReadonlyArray<PluginAvailabilityInfo> = [];
+  private availabilityDigest = "[]";
+  private readonly availabilityListeners = new Set<() => void>();
 
   actions: HostBridgeActions = DEFAULT_ACTIONS;
 
@@ -520,14 +598,69 @@ class PluginHostBridgeState {
       this.headerInsetListeners.delete(listener);
     };
   }
+
+  getAvailability(): ReadonlyArray<PluginAvailabilityInfo> {
+    return this.availability;
+  }
+
+  setAvailability(next: ReadonlyArray<PluginAvailabilityInfo>): void {
+    const digest = JSON.stringify(next);
+    if (digest === this.availabilityDigest) return;
+    this.availability = next;
+    this.availabilityDigest = digest;
+    for (const listener of Array.from(this.availabilityListeners)) {
+      try {
+        listener();
+      } catch (error) {
+        console.error("[ct-plugin] Availability subscriber failed:", error);
+      }
+    }
+  }
+
+  subscribeAvailability(listener: () => void): () => void {
+    this.availabilityListeners.add(listener);
+    return () => {
+      this.availabilityListeners.delete(listener);
+    };
+  }
 }
 
 const pluginHostBridge = new PluginHostBridgeState();
+
+export function syncPluginAvailabilitySnapshot(next: ReadonlyArray<PluginAvailabilityInfo>): void {
+  pluginHostBridge.setAvailability(next);
+}
 
 export interface CreatePluginHostSdkHooks {
   readonly setNotification: (summary: PluginNotificationSummary | null) => void;
   readonly subscribeNavigate: (handler: (nav: PluginNavigationEvent) => void) => () => void;
   readonly showToast?: (input: PluginToastInput) => void;
+  readonly resolveTargetPlugin?: (pluginId: string) => TargetPluginLookup;
+  readonly navigateToTargetPlugin?: (
+    pluginId: string,
+    subpath?: string,
+    search?: Record<string, string>,
+  ) => boolean;
+  readonly intercom?: PluginIntercomHub;
+}
+
+function defaultResolveTargetPlugin(targetId: string): TargetPluginLookup {
+  const state = usePluginStore.getState();
+  const plugin = state.plugins.find((item) => item.id === targetId);
+  if (!plugin?.enabled) {
+    return { state: "not_installed" };
+  }
+  const runtime = state.runtimeById[targetId];
+  if (runtime?.status === "loaded" && runtime.host) {
+    return { state: "loaded" };
+  }
+  if (runtime?.status === "error") {
+    return {
+      state: "error",
+      error: runtime.error ?? plugin.manifestError ?? m(msg("Plugin failed to load.")),
+    };
+  }
+  return { state: "not_installed" };
 }
 
 export function createPluginHostSdk(
@@ -535,6 +668,8 @@ export function createPluginHostSdk(
   hooks: CreatePluginHostSdkHooks,
 ): { readonly host: CtPluginHostSdk; readonly dispose: () => void } {
   const disposers = new Set<() => void>();
+  const intercom = hooks.intercom ?? pluginIntercom;
+  const resolveTarget = hooks.resolveTargetPlugin ?? defaultResolveTargetPlugin;
 
   const track = (unsubscribe: () => void): (() => void) => {
     disposers.add(unsubscribe);
@@ -603,6 +738,32 @@ export function createPluginHostSdk(
     events: {
       onNavigate: (handler) => track(hooks.subscribeNavigate(handler)),
     },
+    plugins: {
+      isAvailable: (targetPluginId) => {
+        const normalized = typeof targetPluginId === "string" ? targetPluginId.trim() : "";
+        if (!normalized) return false;
+        return pluginHostBridge.getAvailability().some((item) => item.id === normalized);
+      },
+      listAvailable: () => pluginHostBridge.getAvailability(),
+      subscribeAvailability: (listener) => track(pluginHostBridge.subscribeAvailability(listener)),
+      navigate: (targetPluginId, subpath, search) => {
+        const nav = hooks.navigateToTargetPlugin ?? pluginHostBridge.actions.navigateToTargetPlugin;
+        return nav(targetPluginId, subpath, search);
+      },
+      invoke: (targetPluginId, serviceName, payload, options) =>
+        intercom.invoke({
+          fromPluginId: pluginId,
+          targetPluginId,
+          serviceName,
+          payload,
+          options,
+          resolveTarget,
+        }),
+    },
+    bus: {
+      emit: (topic, payload) => intercom.emit(pluginId, topic, payload),
+      on: (topic, handler) => track(intercom.subscribe(pluginId, topic, handler)),
+    },
   };
 
   const dispose = () => {
@@ -614,6 +775,7 @@ export function createPluginHostSdk(
         // Ignore listener teardown errors on plugin unload.
       }
     }
+    intercom.unregisterPlugin(pluginId);
     hooks.setNotification(null);
   };
 
@@ -1133,17 +1295,7 @@ export function useSyncPluginHostBridge(options: {
     (pluginId: string, subpath?: string, search?: Record<string, string>) => {
       onClosePluginModal?.();
       usePluginStore.getState().closeWorkspaceSettings();
-      const params = new URLSearchParams();
-      if (subpath) {
-        params.set("subpath", subpath);
-      }
-      if (search) {
-        for (const [key, value] of Object.entries(search)) {
-          params.set(key, value);
-        }
-      }
-      const query = params.toString();
-      const href = `/plugins/${encodeURIComponent(pluginId)}${query ? `?${query}` : ""}`;
+      const href = buildPluginNavigateHref(pluginId, subpath, search);
       void navigate({ href });
     },
   );
@@ -1186,6 +1338,27 @@ export function useSyncPluginHostBridge(options: {
     usePluginStore.getState().closeRightDrawer();
   });
 
+  const handleNavigateToTargetPlugin = useEffectEvent(
+    (pluginId: string, subpath?: string, search?: Record<string, string>): boolean => {
+      const targetId = typeof pluginId === "string" ? pluginId.trim() : "";
+      if (!targetId) return false;
+      const storeState = usePluginStore.getState();
+      const resolved = resolveCrossPluginNavigationTarget(storeState, targetId);
+      if (resolved.kind === "none") return false;
+      if (resolved.kind === "mainView") {
+        if (resolved.shouldCloseSharedDrawer) {
+          handleCloseRightDrawer();
+        }
+        handleNavigateToPlugin(targetId, subpath, search);
+        return true;
+      }
+      onClosePluginModal?.();
+      storeState.closeWorkspaceSettings();
+      handleOpenRightDrawer(targetId, subpath, search);
+      return true;
+    },
+  );
+
   const handleToggleRightDrawer = useEffectEvent(
     (pluginId: string, subpath?: string, search?: Record<string, string>) => {
       if (onToggleRightDrawer) {
@@ -1219,6 +1392,7 @@ export function useSyncPluginHostBridge(options: {
       openDiff: handleOpenDiff,
       openInEditor: handleOpenInEditor,
       navigateToPlugin: handleNavigateToPlugin,
+      navigateToTargetPlugin: handleNavigateToTargetPlugin,
       openPluginModal: handleOpenPluginModal,
       closePluginModal: handleClosePluginModal,
       openRightDrawer: handleOpenRightDrawer,

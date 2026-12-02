@@ -12,7 +12,8 @@ import {
   uninstallPlugin as uninstallPluginApi,
   updatePlugin as updatePluginApi,
 } from "./pluginClient";
-import { createPluginHostSdk } from "./pluginHostBridge";
+import { createPluginHostSdk, syncPluginAvailabilitySnapshot } from "./pluginHostBridge";
+import { pluginIntercom, type TargetPluginLookup } from "./pluginIntercom";
 import {
   activatePluginRecord,
   ensurePluginRuntimeGlobal,
@@ -23,6 +24,7 @@ import type {
   CtPluginHostSdk,
   CtPluginManifest,
   CtPluginRegistration,
+  PluginAvailabilityInfo,
   PluginInspectRequest,
   PluginInspectResult,
   PluginInstallRequest,
@@ -876,8 +878,63 @@ function computeReconciledContainerPatch(
   };
 }
 
+function buildPluginAvailabilitySnapshot(
+  plugins: ReadonlyArray<PluginRecordView>,
+  runtimeById: Readonly<Record<string, PluginRuntimeEntry>>,
+): ReadonlyArray<PluginAvailabilityInfo> {
+  const result: PluginAvailabilityInfo[] = [];
+  for (const plugin of plugins) {
+    if (!plugin.enabled) continue;
+    const runtime = runtimeById[plugin.id];
+    if (runtime?.status !== "loaded" || !runtime.host) continue;
+    const containers = resolvePluginAvailableContainers(runtime.registration, plugin.manifest);
+    result.push({
+      id: plugin.id,
+      name: plugin.manifest?.name ?? plugin.id,
+      version: plugin.manifest?.version ?? "0.0.0",
+      hasMainView: containers.includes("mainView"),
+      services: pluginIntercom.getServiceNames(plugin.id),
+    });
+  }
+  return result;
+}
+
+function resolveStoreTargetPlugin(
+  state: Pick<PluginStoreState, "plugins" | "runtimeById">,
+  pluginId: string,
+): TargetPluginLookup {
+  const plugin = state.plugins.find((item) => item.id === pluginId);
+  if (!plugin?.enabled) {
+    return { state: "not_installed" };
+  }
+  const runtime = state.runtimeById[pluginId];
+  if (runtime?.status === "loaded" && runtime.host) {
+    return { state: "loaded" };
+  }
+  const inFlight = inFlightLoads.get(pluginId);
+  if (inFlight || runtime?.status === "loading") {
+    return {
+      state: "loading",
+      waitForLoad: async () => {
+        const current = inFlightLoads.get(pluginId);
+        if (current) {
+          await current;
+        }
+      },
+    };
+  }
+  if (runtime?.status === "error") {
+    return {
+      state: "error",
+      error: runtime.error ?? plugin.manifestError ?? m(msg("Plugin failed to load.")),
+    };
+  }
+  return { state: "not_installed" };
+}
+
 async function deactivateLocalPlugin(pluginId: string): Promise<void> {
   nextLoadGeneration(pluginId);
+  pluginIntercom.unregisterPlugin(pluginId);
   const existing = activeInstances.get(pluginId);
   if (existing) {
     activeInstances.delete(pluginId);
@@ -925,6 +982,13 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     }
   };
 
+  const syncAvailability = () => {
+    const state = get();
+    syncPluginAvailabilitySnapshot(
+      buildPluginAvailabilitySnapshot(state.plugins, state.runtimeById),
+    );
+  };
+
   const setRuntimeEntry = (pluginId: string, entry: PluginRuntimeEntry) => {
     set((state) => ({
       runtimeById: {
@@ -932,6 +996,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
         [pluginId]: entry,
       },
     }));
+    syncAvailability();
   };
 
   const removeRuntimeEntry = (pluginId: string) => {
@@ -968,6 +1033,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     if (layoutChanged) {
       persistCurrentLayout();
     }
+    syncAvailability();
   };
 
   const loadSinglePlugin = async (record: PluginRecordView, forceReload = false): Promise<void> => {
@@ -994,6 +1060,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     const task = (async () => {
       if (existingInstance) {
         activeInstances.delete(record.id);
+        pluginIntercom.unregisterPlugin(record.id);
         await existingInstance.deactivate();
       }
 
@@ -1016,6 +1083,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
           get().setPluginNotification(record.id, summary);
         },
         subscribeNavigate: (handler) => get().subscribePluginNavigation(record.id, handler),
+        resolveTargetPlugin: (targetId) => resolveStoreTargetPlugin(get(), targetId),
       });
 
       try {
@@ -1030,6 +1098,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
           return;
         }
 
+        pluginIntercom.registerServices(record.id, instance.registration.services);
         activeInstances.set(record.id, instance);
         const currentNotification = get().runtimeById[record.id]?.notification ?? null;
         setRuntimeEntry(record.id, {
@@ -1043,6 +1112,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
         });
       } catch (error) {
         if (loadGenerationById.get(record.id) !== generation) return;
+        pluginIntercom.unregisterPlugin(record.id);
         setRuntimeEntry(record.id, {
           status: "error",
           error: errorToMessage(error),
@@ -1341,6 +1411,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
       if (workspacePrefsChanged) {
         savePersistedWorkspacePreferences(get().workspacePreferences);
       }
+      syncAvailability();
     },
 
     setPluginNotification: (pluginId, summary) => {
@@ -1746,6 +1817,8 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
       loadGenerationById.clear();
       navigateListenersById.clear();
       pendingNavigationById.clear();
+      pluginIntercom.resetForTests();
+      syncPluginAvailabilitySnapshot([]);
       navSequence = 0;
       clearPersistedPluginLayout();
       clearPersistedWorkspacePreferences();
