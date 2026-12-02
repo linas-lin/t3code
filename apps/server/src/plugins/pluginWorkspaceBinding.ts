@@ -55,6 +55,32 @@ export function resolveEffectiveWorkspaceBinding(input: {
   };
 }
 
+export interface WorkspaceBindingScope {
+  readonly scope: "collection" | "plugin";
+  readonly scopeKey: string;
+}
+
+/**
+ * Only `repo` and `markers` describe a different checkout. A plugin that overrides nothing else
+ * (`required`, `label`, `onboarding`, `cloneDefaultDir`) shares the collection's binding.
+ */
+export function resolveWorkspaceBindingScope(input: {
+  readonly collection?: CtPluginWorkspaceBindingDeclaration | undefined;
+  readonly plugin?: CtPluginWorkspaceBindingDeclaration | undefined;
+  readonly collectionScopeKey: string | null;
+  readonly pluginId: string;
+}): WorkspaceBindingScope {
+  const ownIdentity =
+    input.plugin !== undefined &&
+    (input.collection === undefined ||
+      input.plugin.repo !== undefined ||
+      input.plugin.markers !== undefined);
+  if (input.collectionScopeKey !== null && !ownIdentity) {
+    return { scope: "collection", scopeKey: input.collectionScopeKey };
+  }
+  return { scope: "plugin", scopeKey: `plugin:${input.pluginId}` };
+}
+
 function hasWorkspaceMatchCriteria(binding: EffectiveWorkspaceBinding): boolean {
   return binding.repoIdentities.length > 0 || binding.markers.length > 0;
 }

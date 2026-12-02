@@ -6,6 +6,25 @@ export function isPluginWorkspaceBlocked(plugin: PluginRecordView | undefined): 
   return Boolean(binding?.required && binding.status !== "bound");
 }
 
+/**
+ * An optional plugin sharing a collection binding defers to a required sibling's card. Returns
+ * that sibling, or null when this plugin should render the full card itself.
+ */
+export function findSharedWorkspaceBindingOwner(
+  plugin: PluginRecordView,
+  plugins: ReadonlyArray<PluginRecordView>,
+): PluginRecordView | null {
+  const binding = plugin.workspaceBinding;
+  if (!binding || binding.scope !== "collection" || binding.required) return null;
+  for (const id of binding.affectedPluginIds) {
+    if (id === plugin.id) continue;
+    const sibling = plugins.find((item) => item.id === id);
+    const siblingBinding = sibling?.workspaceBinding;
+    if (siblingBinding?.required && siblingBinding.scopeKey === binding.scopeKey) return sibling!;
+  }
+  return null;
+}
+
 export function buildWorkspaceOnboardingThread(
   binding: PluginWorkspaceBindingView,
   pluginNames: ReadonlyArray<string>,

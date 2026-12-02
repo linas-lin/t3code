@@ -29,7 +29,7 @@ import type {
   PluginWorkspaceBindingView,
   PluginWorkspaceClonePreview,
 } from "./pluginTypes";
-import { buildWorkspaceOnboardingThread } from "./pluginWorkspace";
+import { buildWorkspaceOnboardingThread, findSharedWorkspaceBindingOwner } from "./pluginWorkspace";
 
 type BusyAction = "detect" | "bind" | "unbind" | "preview" | "clone" | "onboarding";
 
@@ -40,6 +40,54 @@ function errorMessage(error: unknown): string {
 export interface PluginWorkspaceBindingCardProps {
   readonly plugin: PluginRecordView;
   readonly binding: PluginWorkspaceBindingView;
+}
+
+export interface PluginWorkspaceBindingSectionProps extends PluginWorkspaceBindingCardProps {
+  readonly onOpenPlugin: (pluginId: string) => void;
+}
+
+/** Settings entry point: optional plugins sharing a collection binding only show its status. */
+export function PluginWorkspaceBindingSection({
+  plugin,
+  binding,
+  onOpenPlugin,
+}: PluginWorkspaceBindingSectionProps) {
+  const gt = useGT();
+  const plugins = usePluginStore((state) => state.plugins);
+  const owner = findSharedWorkspaceBindingOwner(plugin, plugins);
+  if (owner === null) return <PluginWorkspaceBindingCard plugin={plugin} binding={binding} />;
+
+  const ownerName = owner.manifest?.name ?? owner.id;
+  const label = owner.workspaceBinding?.label ?? binding.label;
+  return (
+    <div
+      data-slot="plugin-workspace-shared-status"
+      data-status={binding.status}
+      className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-xl border border-border/70 bg-card/50 px-4 py-2.5"
+    >
+      <FolderGit2Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <p className="text-xs text-foreground">
+          {binding.status === "bound"
+            ? gt("Uses the shared {label} workspace", { label })
+            : gt("Optional: runs without the shared {label} workspace until it is bound", {
+                label,
+              })}
+        </p>
+        {binding.status === "bound" && binding.root ? (
+          <p className="break-all font-mono text-3xs text-muted-foreground">{binding.root}</p>
+        ) : null}
+      </div>
+      <Button
+        size="xs"
+        variant="ghost"
+        data-slot="plugin-workspace-shared-manage"
+        onClick={() => onOpenPlugin(owner.id)}
+      >
+        {gt("Manage in {name}", { name: ownerName })}
+      </Button>
+    </div>
+  );
 }
 
 export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceBindingCardProps) {

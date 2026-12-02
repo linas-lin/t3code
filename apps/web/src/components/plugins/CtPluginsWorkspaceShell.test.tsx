@@ -119,6 +119,7 @@ import { Select } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { CtPluginsSettingsPanel } from "./CtPluginsSettingsPanel";
 import { CtPluginsWorkspaceShell } from "./CtPluginsWorkspaceShell";
+import { PluginWorkspaceBindingSection } from "./PluginWorkspaceBindingCard";
 import type { ActivatePluginOptions, LoadedPluginInstance } from "./pluginRuntime";
 import { __setPluginStoreDepsForTests, usePluginStore } from "./pluginStore";
 import type {
@@ -555,5 +556,63 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
     expect(html).toContain('data-slot="plugin-workspace-onboarding"');
     expect(html).toContain("Unbind");
     expect(html).not.toContain("Clone repository");
+  });
+
+  it("shows optional plugins sharing a collection binding as a status line that points to the owner", async () => {
+    const shared = { affectedPluginIds: ["tasks", "inbox"] };
+    await seedPlugins([
+      {
+        record: makePlugin("tasks", "Tasks", {
+          workspaceBinding: workspaceBinding({
+            ...shared,
+            status: "bound",
+            root: "/home/me/ct-studio",
+          }),
+        }),
+        registration: {},
+      },
+      {
+        record: makePlugin("inbox", "Inbox", {
+          workspaceBinding: workspaceBinding({
+            ...shared,
+            required: false,
+            label: "Inbox override",
+            status: "bound",
+            root: "/home/me/ct-studio",
+          }),
+        }),
+        registration: {},
+      },
+    ]);
+
+    const html = renderToStaticMarkup(
+      createElement(CtPluginsSettingsPanel, {
+        canClose: true,
+        onClose: () => {},
+        initialSection: { kind: "plugin", pluginId: "inbox" },
+      }),
+    );
+    expect(html).toContain('data-slot="plugin-workspace-shared-status"');
+    expect(html).not.toContain('data-slot="plugin-workspace-binding"');
+    expect(html).toContain("Uses the shared ct-studio workspace");
+    expect(html).toContain("/home/me/ct-studio");
+    expect(html).toContain("Manage in Tasks");
+    expect(html).not.toContain("Unbind");
+
+    const renderPanel = () =>
+      hookRuntime.withInstance("shared-panel", () =>
+        CtPluginsSettingsPanel({
+          canClose: true,
+          onClose: () => {},
+          initialSection: { kind: "plugin", pluginId: "inbox" },
+        }),
+      );
+    const section = findElements(renderPanel(), (el) => el.type === PluginWorkspaceBindingSection);
+    (section[0]!.props.onOpenPlugin as (pluginId: string) => void)("tasks");
+    const opened = findElements(
+      renderPanel(),
+      (el) => el.props["data-slot"] === "ct-plugins-settings-plugin",
+    )[0];
+    expect(opened?.props["data-plugin-id"]).toBe("tasks");
   });
 });

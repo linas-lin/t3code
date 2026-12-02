@@ -79,6 +79,7 @@ import {
   expandWorkspaceHomePath,
   findMissingWorkspaceMarkers,
   resolveEffectiveWorkspaceBinding,
+  resolveWorkspaceBindingScope,
   suggestWorkspaceClone,
 } from "./pluginWorkspaceBinding.ts";
 
@@ -562,11 +563,13 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
       fallbackLabel: collectionManifest?.name ?? manifest?.name ?? record.id,
     });
     if (binding === null) return null;
-    const collectionKey = collectionScopeKeyFor(record);
-    const isCollectionScope = pluginDeclaration === undefined && collectionKey !== null;
     return {
-      scope: isCollectionScope ? "collection" : "plugin",
-      scopeKey: isCollectionScope ? collectionKey : `plugin:${record.id}`,
+      ...resolveWorkspaceBindingScope({
+        collection: collectionManifest?.workspaceBinding,
+        plugin: pluginDeclaration,
+        collectionScopeKey: collectionScopeKeyFor(record),
+        pluginId: record.id,
+      }),
       binding,
       localInstallDir: record.source.kind === "local" ? record.source.path : null,
       sourceUrl,
@@ -2626,6 +2629,30 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
       }),
     );
   });
+
+  // Earlier builds gave any plugin-level declaration its own `plugin:<id>` scope; plugins that now
+  // share the collection scope hand a legacy binding to it (if still unbound) and drop their own.
+  let migratedWorkspaceBindings = false;
+  for (const record of records.values()) {
+    const legacyKey = `plugin:${record.id}`;
+    const legacy = workspaceBindings.get(legacyKey);
+    const manifest = manifestCache.get(record.id)?.manifest ?? null;
+    if (legacy === undefined || manifest === null) continue;
+    const context = yield* resolveWorkspaceContext(record, manifest);
+    if (context?.scope !== "collection") continue;
+    if (!workspaceBindings.has(context.scopeKey)) workspaceBindings.set(context.scopeKey, legacy);
+    workspaceBindings.delete(legacyKey);
+    migratedWorkspaceBindings = true;
+  }
+  if (migratedWorkspaceBindings) {
+    yield* persistRegistry().pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Failed to persist migrated plugin workspace bindings.", {
+          error: error.message,
+        }),
+      ),
+    );
+  }
 
   // Launch enabled `startup` plugin backends in the background so server boot is never blocked.
   // Unambiguous workspace bindings are detected first so required bindings can start too.

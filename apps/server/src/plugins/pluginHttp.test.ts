@@ -1442,4 +1442,182 @@ describe("pluginHttp", () => {
         }),
       ).pipe(Effect.provide(testUtilLayer)),
   );
+
+  it.live(
+    "shares the collection binding with plugins that only override required/label/onboarding and migrates their legacy plugin scopes",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const pathApi = yield* Path.Path;
+          const temp = yield* fs.realPath(
+            yield* fs.makeTempDirectoryScoped({ prefix: "plugin-ws-share-test-" }),
+          );
+          const serverBaseDir = pathApi.join(temp, "server-home");
+          const collectionDir = pathApi.join(temp, "collection");
+          const registryPath = pathApi.join(serverBaseDir, "userdata", "plugins", "registry.json");
+          const collectionKey = `local:${collectionDir}`;
+          const serverSource = yield* fs.readFileString(
+            pathApi.resolve(import.meta.dirname, "__fixtures__/demo-plugin/server.mjs"),
+          );
+          const plugins = {
+            "ws-req": undefined,
+            "ws-opt": { required: false, label: "Optional WS" },
+            "ws-own": { required: false, markers: ["own"] },
+          } as const;
+          yield* fs.makeDirectory(serverBaseDir, { recursive: true });
+          yield* fs.makeDirectory(collectionDir, { recursive: true });
+          yield* fs.writeFileString(
+            pathApi.join(collectionDir, "ct-plugin-repo.json"),
+            JSON.stringify({
+              apiVersion: 1,
+              name: "WS Collection",
+              workspaceBinding: { label: "Demo WS", markers: [".agents/skills"] },
+              plugins: Object.keys(plugins).map((id) => ({ id, path: `plugins/${id}` })),
+            }),
+          );
+          for (const [id, workspaceBinding] of Object.entries(plugins)) {
+            const dir = pathApi.join(collectionDir, "plugins", id);
+            yield* fs.makeDirectory(dir, { recursive: true });
+            yield* fs.writeFileString(pathApi.join(dir, "server.mjs"), serverSource);
+            yield* fs.writeFileString(
+              pathApi.join(dir, "ct-plugin.json"),
+              JSON.stringify({
+                id,
+                name: id,
+                version: "1.0.0",
+                apiVersion: 1,
+                backend: { activation: "startup", command: ["node", "server.mjs"] },
+                ...(workspaceBinding ? { workspaceBinding } : {}),
+              }),
+            );
+          }
+          const workspaces = ["ws-a", "ws-b"].map((name) => pathApi.join(temp, "code", name));
+          for (const workspace of workspaces) {
+            yield* fs.makeDirectory(pathApi.join(workspace, ".agents", "skills"), {
+              recursive: true,
+            });
+          }
+
+          const post = (
+            handler: (request: Request) => Promise<Response>,
+            path: string,
+            body = {},
+          ) =>
+            handler(
+              new Request(`http://127.0.0.1:3773/api/plugins${path}`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(body),
+              }),
+            );
+          const listPlugins = async (handler: (request: Request) => Promise<Response>) => {
+            const res = await handler(new Request("http://127.0.0.1:3773/api/plugins"));
+            const body = (await res.json()) as { plugins: PluginRecordView[] };
+            return new Map(body.plugins.map((plugin) => [plugin.id, plugin]));
+          };
+          const pingRoot = async (handler: (request: Request) => Promise<Response>, id: string) => {
+            const res = await handler(
+              new Request(`http://127.0.0.1:3773/api/plugins/${id}/api/api/ping`),
+            );
+            return res.status === 200
+              ? ((await res.json()) as { workspaceRoot: string | null }).workspaceRoot
+              : res.status;
+          };
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const { handler } = yield* acquireTestWebHandler({
+                baseDir: serverBaseDir,
+                workspaceSearchRoots: [pathApi.join(temp, "not-yet")],
+              });
+              yield* Effect.promise(async () => {
+                const installRes = await post(handler, "/install", {
+                  source: "local",
+                  path: collectionDir,
+                  subpaths: Object.keys(plugins).map((id) => `plugins/${id}`),
+                });
+                expect(installRes.status).toBe(200);
+
+                const installed = await listPlugins(handler);
+                expect(installed.get("ws-req")?.workspaceBinding).toMatchObject({
+                  required: true,
+                  scope: "collection",
+                  scopeKey: collectionKey,
+                  affectedPluginIds: ["ws-req", "ws-opt"],
+                });
+                expect(installed.get("ws-opt")?.workspaceBinding).toMatchObject({
+                  required: false,
+                  label: "Optional WS",
+                  scope: "collection",
+                  scopeKey: collectionKey,
+                  status: "unbound",
+                  markers: [".agents/skills"],
+                });
+                expect(installed.get("ws-own")?.workspaceBinding).toMatchObject({
+                  scope: "plugin",
+                  scopeKey: "plugin:ws-own",
+                  markers: ["own"],
+                  affectedPluginIds: ["ws-own"],
+                });
+                expect(installed.get("ws-opt")?.backend.status).toBe("running");
+                expect(await pingRoot(handler, "ws-opt")).toBeNull();
+                expect(await pingRoot(handler, "ws-req")).toBe(409);
+
+                expect(
+                  (await post(handler, "/ws-req/workspace/bind", { root: workspaces[0] })).status,
+                ).toBe(200);
+                expect(await pingRoot(handler, "ws-req")).toBe(workspaces[0]);
+                expect(await pingRoot(handler, "ws-opt")).toBe(workspaces[0]);
+                expect(await pingRoot(handler, "ws-own")).toBeNull();
+
+                // Rebinding through the optional plugin updates the shared scope for everyone.
+                expect(
+                  (await post(handler, "/ws-opt/workspace/bind", { root: workspaces[1] })).status,
+                ).toBe(200);
+                expect(await pingRoot(handler, "ws-req")).toBe(workspaces[1]);
+                expect(await pingRoot(handler, "ws-opt")).toBe(workspaces[1]);
+              });
+            }),
+          );
+
+          // Simulate a registry written when `{ required: false }` still meant its own scope.
+          const registry = JSON.parse(yield* fs.readFileString(registryPath)) as {
+            workspaceBindings: Record<string, unknown>;
+          };
+          expect(Object.keys(registry.workspaceBindings)).toEqual([collectionKey]);
+          registry.workspaceBindings = {
+            "plugin:ws-opt": {
+              root: workspaces[0],
+              boundAt: "2026-01-01T00:00:00.000Z",
+              source: "auto",
+            },
+          };
+          yield* fs.writeFileString(registryPath, JSON.stringify(registry));
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const { handler } = yield* acquireTestWebHandler({
+                baseDir: serverBaseDir,
+                workspaceSearchRoots: [pathApi.join(temp, "not-yet")],
+              });
+              yield* Effect.promise(async () => {
+                const migrated = await listPlugins(handler);
+                expect(migrated.get("ws-req")?.workspaceBinding).toMatchObject({
+                  status: "bound",
+                  root: workspaces[0],
+                });
+                expect(migrated.get("ws-opt")?.workspaceBinding?.root).toBe(workspaces[0]);
+              });
+              const persisted = JSON.parse(yield* fs.readFileString(registryPath)) as {
+                workspaceBindings: Record<string, { root: string }>;
+              };
+              expect(persisted.workspaceBindings).toEqual({
+                [collectionKey]: expect.objectContaining({ root: workspaces[0] }),
+              });
+            }),
+          );
+        }),
+      ).pipe(Effect.provide(testUtilLayer)),
+  );
 });

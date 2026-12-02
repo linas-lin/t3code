@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import type { PluginRecordView, PluginWorkspaceBindingView } from "./pluginTypes";
-import { buildWorkspaceOnboardingThread, isPluginWorkspaceBlocked } from "./pluginWorkspace";
+import {
+  buildWorkspaceOnboardingThread,
+  findSharedWorkspaceBindingOwner,
+  isPluginWorkspaceBlocked,
+} from "./pluginWorkspace";
 
 const binding: PluginWorkspaceBindingView = {
   declared: true,
@@ -49,6 +53,21 @@ describe("pluginWorkspace", () => {
     expect(isPluginWorkspaceBlocked(record({ ...binding, status: "invalid" }))).toBe(true);
     expect(isPluginWorkspaceBlocked(record({ ...binding, status: "bound" }))).toBe(false);
     expect(isPluginWorkspaceBlocked(record({ ...binding, required: false }))).toBe(false);
+  });
+
+  it("finds a required sibling that owns a shared collection binding", () => {
+    const shared = { ...binding, affectedPluginIds: ["opt", "req"] };
+    const opt = { ...record({ ...shared, required: false }), id: "opt" };
+    const req = { ...record(shared), id: "req" };
+    expect(findSharedWorkspaceBindingOwner(opt, [opt, req])).toBe(req);
+    // Required plugins, own scopes and all-optional collections keep their full card.
+    expect(findSharedWorkspaceBindingOwner(req, [opt, req])).toBeNull();
+    const ownScope = { ...record({ ...shared, required: false, scope: "plugin" }), id: "opt" };
+    expect(findSharedWorkspaceBindingOwner(ownScope, [ownScope, req])).toBeNull();
+    const optionalSibling = { ...record({ ...shared, required: false }), id: "req" };
+    expect(findSharedWorkspaceBindingOwner(opt, [opt, optionalSibling])).toBeNull();
+    const otherScope = { ...record({ ...shared, scopeKey: "repo:other" }), id: "req" };
+    expect(findSharedWorkspaceBindingOwner(opt, [opt, otherScope])).toBeNull();
   });
 
   it("builds the onboarding prompt from the declared guide and affected plugins", () => {

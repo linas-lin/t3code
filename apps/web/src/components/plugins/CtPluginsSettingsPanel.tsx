@@ -33,7 +33,7 @@ import {
 import { shortcutLabelForPluginToggle } from "./pluginKeybindings";
 import { PluginNotificationIndicator, PluginStatusDot } from "./pluginNotificationBadge";
 import { PluginIcon } from "./pluginRuntime";
-import { PluginWorkspaceBindingCard } from "./PluginWorkspaceBindingCard";
+import { PluginWorkspaceBindingSection } from "./PluginWorkspaceBindingCard";
 import {
   resolveOrderedTabPlugins,
   resolvePluginTabMeta,
@@ -532,10 +532,11 @@ export function CtPluginsSettingsPanel({
               </div>
 
               {selectedPlugin.workspaceBinding ? (
-                <PluginWorkspaceBindingCard
+                <PluginWorkspaceBindingSection
                   key={selectedPlugin.workspaceBinding.scopeKey}
                   plugin={selectedPlugin}
                   binding={selectedPlugin.workspaceBinding}
+                  onOpenPlugin={(pluginId) => setSection({ kind: "plugin", pluginId })}
                 />
               ) : null}
 

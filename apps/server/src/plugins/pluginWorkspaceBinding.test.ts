@@ -15,6 +15,7 @@ import {
   parseGitConfigRemoteUrls,
   readGitRemoteUrls,
   resolveEffectiveWorkspaceBinding,
+  resolveWorkspaceBindingScope,
   suggestWorkspaceClone,
 } from "./pluginWorkspaceBinding.ts";
 
@@ -64,6 +65,37 @@ const makeCheckout = Effect.fn("test.makeCheckout")(function* (
   for (const marker of options.markers ?? []) {
     yield* fs.makeDirectory(pathApi.join(dir, marker), { recursive: true });
   }
+});
+
+describe("resolveWorkspaceBindingScope", () => {
+  const collection = { label: "ct-studio", repo: ["ct-studio"], markers: [".agents/skills"] };
+  const scopeOf = (
+    plugin: Parameters<typeof resolveWorkspaceBindingScope>[0]["plugin"],
+    options: { collection?: typeof collection | undefined; key?: string | null } = {},
+  ) =>
+    resolveWorkspaceBindingScope({
+      collection: "collection" in options ? options.collection : collection,
+      plugin,
+      collectionScopeKey: options.key === undefined ? "repo:abc" : options.key,
+      pluginId: "p",
+    });
+
+  it("keeps presentation-only plugin overrides in the collection scope", () => {
+    const shared = { scope: "collection", scopeKey: "repo:abc" };
+    expect(scopeOf(undefined)).toEqual(shared);
+    expect(scopeOf({ required: false })).toEqual(shared);
+    expect(
+      scopeOf({ required: false, label: "x", onboarding: "a.md", cloneDefaultDir: "~/code" }),
+    ).toEqual(shared);
+  });
+
+  it("gives plugins their own scope when they declare identity or nothing to share", () => {
+    const own = { scope: "plugin", scopeKey: "plugin:p" };
+    expect(scopeOf({ repo: ["other"] })).toEqual(own);
+    expect(scopeOf({ required: false, markers: ["own"] })).toEqual(own);
+    expect(scopeOf({ required: false }, { collection: undefined })).toEqual(own);
+    expect(scopeOf({ required: false }, { key: null })).toEqual(own);
+  });
 });
 
 describe("resolveEffectiveWorkspaceBinding", () => {
