@@ -579,6 +579,21 @@ export function CtPluginsSearchBox({
       inputRef.current?.blur();
       return;
     }
+    if (
+      event.key === "Tab" &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      open &&
+      activePluginId !== null
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      setScope((prev) => (prev === "all" ? "current" : "all"));
+      setHighlightedIndex(0);
+      return;
+    }
     if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       setOpen(true);
       return;
@@ -742,7 +757,7 @@ export function CtPluginsSearchBox({
           data-slot="ct-plugins-search-popover"
           className="dropdown-glass absolute top-full right-0 left-0 z-[130] mt-1.5 flex max-h-[min(420px,70vh)] flex-col overflow-hidden rounded-lg border border-border/80 bg-popover text-popover-foreground shadow-lg"
         >
-          {trimmedQuery.length > 0 ? (
+          {trimmedQuery.length > 0 || activePluginId !== null ? (
             <div
               data-slot="ct-plugins-search-scope-bar"
               className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1.5"
@@ -752,6 +767,7 @@ export function CtPluginsSearchBox({
                   type="button"
                   data-search-scope="all"
                   aria-pressed={effectiveScope === "all"}
+                  onMouseDown={(event) => event.preventDefault()}
                   onClick={() => {
                     setScope("all");
                     setHighlightedIndex(0);
@@ -770,6 +786,7 @@ export function CtPluginsSearchBox({
                     type="button"
                     data-search-scope="current"
                     aria-pressed={effectiveScope === "current"}
+                    onMouseDown={(event) => event.preventDefault()}
                     onClick={() => {
                       setScope("current");
                       setHighlightedIndex(0);
@@ -787,6 +804,10 @@ export function CtPluginsSearchBox({
               </div>
               {searching ? (
                 <span className="text-3xs text-muted-foreground">{gt("Searching...")}</span>
+              ) : activePluginId !== null ? (
+                <kbd className="pointer-events-none rounded border border-border/70 bg-background/80 px-1 py-0.5 font-sans text-3xs leading-none text-muted-foreground">
+                  Tab
+                </kbd>
               ) : null}
             </div>
           ) : null}

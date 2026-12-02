@@ -543,4 +543,99 @@ describe("CtPluginsSearchBox search engine & UI", () => {
     expect(onCandidateSelect).toHaveBeenCalledTimes(1);
     cleanup();
   });
+
+  it("toggles search scope between all and current plugin when pressing Tab while open", () => {
+    const pA = makePlugin("ct-tasks", "Tasks");
+    const pB = makePlugin("ct-inbox", "Inbox");
+    const runtimeById: Record<string, PluginRuntimeEntry> = {
+      "ct-tasks": makeRuntime({
+        mainView: { Component: () => null },
+        search: { placeholder: "Search Jira tickets...", search: vi.fn(async () => []) },
+      }),
+      "ct-inbox": makeRuntime({
+        mainView: { Component: () => null },
+        search: { search: vi.fn(async () => []) },
+      }),
+    };
+
+    const props: CtPluginsSearchBoxProps = {
+      isWorkspaceActive: true,
+      plugins: [pA, pB],
+      orderedTabPlugins: [pA, pB],
+      runtimeById,
+      activePluginId: "ct-tasks",
+      onSelectPlugin: vi.fn(),
+      onOpenSettings: vi.fn(),
+    };
+
+    const renderBox = () => {
+      hookRuntime.beginRender();
+      return CtPluginsSearchBox(props);
+    };
+
+    let tree = renderBox();
+    const input = findElements(
+      tree,
+      (el) => el.props["data-slot"] === "ct-plugins-search-input",
+    )[0]!;
+    (input.props.onFocus as () => void)();
+
+    tree = renderBox();
+    const allBtnBefore = findElements(tree, (el) => el.props["data-search-scope"] === "all")[0]!;
+    const currentBtnBefore = findElements(
+      tree,
+      (el) => el.props["data-search-scope"] === "current",
+    )[0]!;
+    expect(allBtnBefore.props["aria-pressed"]).toBe(true);
+    expect(currentBtnBefore.props["aria-pressed"]).toBe(false);
+
+    const preventDefault = vi.fn();
+    const stopPropagation = vi.fn();
+    const focusedInput = findElements(
+      tree,
+      (el) => el.props["data-slot"] === "ct-plugins-search-input",
+    )[0]!;
+    (focusedInput.props.onKeyDown as (event: Record<string, unknown>) => void)({
+      key: "Tab",
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      nativeEvent: { isComposing: false },
+      preventDefault,
+      stopPropagation,
+    });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(stopPropagation).toHaveBeenCalledTimes(1);
+
+    tree = renderBox();
+    const allBtnAfter = findElements(tree, (el) => el.props["data-search-scope"] === "all")[0]!;
+    const currentBtnAfter = findElements(
+      tree,
+      (el) => el.props["data-search-scope"] === "current",
+    )[0]!;
+    const updatedInput = findElements(
+      tree,
+      (el) => el.props["data-slot"] === "ct-plugins-search-input",
+    )[0]!;
+    expect(allBtnAfter.props["aria-pressed"]).toBe(false);
+    expect(currentBtnAfter.props["aria-pressed"]).toBe(true);
+    expect(updatedInput.props.placeholder).toBe("Search Jira tickets...");
+
+    // Pressing Tab again switches back to all plugins.
+    (updatedInput.props.onKeyDown as (event: Record<string, unknown>) => void)({
+      key: "Tab",
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      nativeEvent: { isComposing: false },
+      preventDefault,
+      stopPropagation,
+    });
+    tree = renderBox();
+    expect(
+      findElements(tree, (el) => el.props["data-search-scope"] === "all")[0]!.props["aria-pressed"],
+    ).toBe(true);
+  });
 });
