@@ -96,6 +96,19 @@ export interface CtPluginMcpConfig {
   readonly tools: ReadonlyArray<CtPluginMcpToolDeclaration>;
 }
 
+/**
+ * A local checkout the plugin backend needs (exposed as `CT_PLUGIN_WORKSPACE_ROOT`).
+ * Fields stay optional here so a plugin-level declaration can override a collection-level one.
+ */
+export interface CtPluginWorkspaceBindingDeclaration {
+  readonly required?: boolean | undefined;
+  readonly label?: string | undefined;
+  readonly repo?: ReadonlyArray<string> | undefined;
+  readonly markers?: ReadonlyArray<string> | undefined;
+  readonly onboarding?: string | undefined;
+  readonly cloneDefaultDir?: string | undefined;
+}
+
 export interface CtPluginManifest {
   readonly id: string;
   readonly name: string;
@@ -108,6 +121,7 @@ export interface CtPluginManifest {
   readonly permissions?: ReadonlyArray<PluginPermission> | undefined;
   readonly contributes?: CtPluginContributes | undefined;
   readonly mcp?: CtPluginMcpConfig | undefined;
+  readonly workspaceBinding?: CtPluginWorkspaceBindingDeclaration | undefined;
 }
 
 export interface CtPluginRepoEntry {
@@ -121,6 +135,7 @@ export interface CtPluginRepoManifest {
   readonly description?: string | undefined;
   readonly setup?: { readonly command?: ReadonlyArray<string> | undefined } | undefined;
   readonly plugins: ReadonlyArray<CtPluginRepoEntry>;
+  readonly workspaceBinding?: CtPluginWorkspaceBindingDeclaration | undefined;
 }
 
 export type PluginSource =
@@ -148,9 +163,68 @@ export interface PluginRegistryRecord {
   readonly reloadNonce: number;
 }
 
+export type PluginWorkspaceBindingSource = "auto" | "manual" | "clone";
+
+export interface PluginWorkspaceBindingRecord {
+  readonly root: string;
+  readonly boundAt: string;
+  readonly source: PluginWorkspaceBindingSource;
+  readonly matchedRemote?: string | undefined;
+}
+
 export interface PluginRegistryFile {
   readonly version: 1;
   readonly plugins: ReadonlyArray<PluginRegistryRecord>;
+  /** Keyed by binding scope: `repo:<repoKey>`, `local:<collection path>`, or `plugin:<id>`. */
+  readonly workspaceBindings?: Readonly<Record<string, PluginWorkspaceBindingRecord>> | undefined;
+}
+
+export type PluginWorkspaceBindingStatus = "bound" | "unbound" | "invalid";
+
+export interface PluginWorkspaceBindingView {
+  readonly declared: true;
+  readonly required: boolean;
+  readonly label: string;
+  readonly scope: "collection" | "plugin";
+  readonly scopeKey: string;
+  readonly status: PluginWorkspaceBindingStatus;
+  readonly root: string | null;
+  readonly matchedRemote: string | null;
+  readonly bindingSource: PluginWorkspaceBindingSource | null;
+  readonly invalidReason: string | null;
+  readonly repos: ReadonlyArray<string>;
+  readonly markers: ReadonlyArray<string>;
+  readonly onboarding: string | null;
+  readonly onboardingAvailable: boolean;
+  readonly suggestedCloneUrl: string | null;
+  readonly suggestedCloneDir: string | null;
+  /** Installed plugin ids sharing this binding scope (including this plugin). */
+  readonly affectedPluginIds: ReadonlyArray<string>;
+}
+
+export interface PluginWorkspaceCandidate {
+  readonly root: string;
+  readonly matchedRemote: string | null;
+  readonly rank: "exact" | "name" | "markers";
+  readonly origin: "install" | "binding" | "project" | "scan";
+}
+
+export interface PluginWorkspaceDetectResult {
+  readonly plugin: PluginRecordView;
+  readonly candidates: ReadonlyArray<PluginWorkspaceCandidate>;
+  readonly autoBound: boolean;
+}
+
+export interface PluginWorkspaceClonePreview {
+  readonly url: string;
+  readonly targetDir: string;
+  readonly command: ReadonlyArray<string>;
+  readonly targetExists: boolean;
+}
+
+export interface PluginWorkspaceCloneResult {
+  readonly plugin: PluginRecordView;
+  readonly root: string;
 }
 
 export interface PluginBackendStateView {
@@ -173,6 +247,7 @@ export interface PluginRecordView {
   readonly manifestError: string | null;
   readonly uiReady: boolean;
   readonly backend: PluginBackendStateView;
+  readonly workspaceBinding: PluginWorkspaceBindingView | null;
 }
 
 export type PluginInstallRequest =
@@ -267,6 +342,7 @@ export const PluginErrorCode = Schema.Literals([
   "git_error",
   "build_error",
   "backend_error",
+  "workspace_required",
   "internal_error",
 ]);
 export type PluginErrorCode = typeof PluginErrorCode.Type;
@@ -290,6 +366,7 @@ export function pluginErrorHttpStatus(error: PluginError): number {
     case "not_found":
       return 404;
     case "conflict":
+    case "workspace_required":
       return 409;
     case "backend_error":
       return 502;
@@ -477,6 +554,212 @@ function validateCommandArray(
     command.push(item);
   }
   return { ok: true, command };
+}
+
+export interface GitRepoIdentity {
+  readonly host: string | null;
+  readonly owner: string | null;
+  readonly name: string;
+}
+
+const URL_SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
+const CONTROL_OR_SPACE_PATTERN = /[\s\0\p{Cc}]/u;
+const SCP_REMOTE_PATTERN = /^(?:[^@/\s]+@)?([A-Za-z0-9._-]+):(?!\/\/)(.+)$/;
+
+/**
+ * Normalizes remotes and declared repo ids (`git@alias:owner/name.git`, https/ssh URLs,
+ * `host/owner/name`, `owner/name`, `name`) to lowercase owner/name. Hosts are kept only for
+ * display: SSH host aliases make them unreliable for matching.
+ */
+export function parseGitRepoIdentifier(raw: string): GitRepoIdentity | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || CONTROL_OR_SPACE_PATTERN.test(trimmed)) {
+    return null;
+  }
+
+  let host: string | null = null;
+  let repoPath: string;
+  if (URL_SCHEME_PATTERN.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      host = parsed.protocol === "file:" ? null : parsed.hostname.toLowerCase() || null;
+      repoPath = decodeURIComponent(parsed.pathname);
+    } catch {
+      return null;
+    }
+  } else {
+    const scp = SCP_REMOTE_PATTERN.exec(trimmed);
+    if (scp && !WINDOWS_DRIVE_PREFIX.test(trimmed)) {
+      host = scp[1]!.toLowerCase();
+      repoPath = scp[2]!;
+    } else {
+      repoPath = trimmed;
+    }
+  }
+
+  const segments = repoPath
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter((segment) => segment.length > 0 && segment !== ".");
+  if (segments.length === 0 || segments.includes("..")) {
+    return null;
+  }
+  if (host === null && !URL_SCHEME_PATTERN.test(trimmed) && segments.length >= 3) {
+    if (segments[0]!.includes(".")) {
+      host = segments.shift()!.toLowerCase();
+    }
+  }
+  const name = segments
+    .pop()!
+    .replace(/\.git$/i, "")
+    .toLowerCase();
+  if (name.length === 0) {
+    return null;
+  }
+  const owner = segments.length > 0 ? segments.join("/").toLowerCase() : null;
+  return { host, owner, name };
+}
+
+/** Same repo name matches regardless of owner/host (forks); owner/name equality ranks higher. */
+export function matchGitRepoIdentity(
+  declared: ReadonlyArray<GitRepoIdentity>,
+  remote: GitRepoIdentity,
+): "exact" | "name" | null {
+  let best: "exact" | "name" | null = null;
+  for (const candidate of declared) {
+    if (candidate.name !== remote.name) continue;
+    if (candidate.owner !== null && remote.owner !== null && candidate.owner === remote.owner) {
+      return "exact";
+    }
+    best = "name";
+  }
+  return best;
+}
+
+const WORKSPACE_BINDING_MAX_MARKERS = 16;
+const WORKSPACE_BINDING_MAX_REPOS = 8;
+const WORKSPACE_BINDING_MAX_LABEL = 80;
+
+export type WorkspaceBindingParseResult =
+  | { readonly ok: true; readonly workspaceBinding: CtPluginWorkspaceBindingDeclaration }
+  | { readonly ok: false; readonly error: string };
+
+export function parseWorkspaceBindingDeclaration(
+  raw: unknown,
+  fieldPrefix = "workspaceBinding",
+): WorkspaceBindingParseResult {
+  if (!isRecord(raw)) {
+    return { ok: false, error: `Manifest field '${fieldPrefix}' must be an object.` };
+  }
+
+  if (raw.required !== undefined && typeof raw.required !== "boolean") {
+    return { ok: false, error: `Manifest field '${fieldPrefix}.required' must be a boolean.` };
+  }
+
+  let label: string | undefined;
+  if (raw.label !== undefined) {
+    if (typeof raw.label !== "string" || raw.label.trim().length === 0) {
+      return {
+        ok: false,
+        error: `Manifest field '${fieldPrefix}.label' must be a non-empty string.`,
+      };
+    }
+    label = raw.label.trim().slice(0, WORKSPACE_BINDING_MAX_LABEL);
+  }
+
+  let repo: ReadonlyArray<string> | undefined;
+  if (raw.repo !== undefined) {
+    const rawRepos = typeof raw.repo === "string" ? [raw.repo] : raw.repo;
+    if (!Array.isArray(rawRepos) || rawRepos.length === 0) {
+      return {
+        ok: false,
+        error: `Manifest field '${fieldPrefix}.repo' must be a string or a non-empty array of strings.`,
+      };
+    }
+    if (rawRepos.length > WORKSPACE_BINDING_MAX_REPOS) {
+      return {
+        ok: false,
+        error: `Manifest field '${fieldPrefix}.repo' accepts at most ${WORKSPACE_BINDING_MAX_REPOS} entries.`,
+      };
+    }
+    const repos: string[] = [];
+    for (let i = 0; i < rawRepos.length; i += 1) {
+      const item: unknown = rawRepos[i];
+      if (typeof item !== "string" || parseGitRepoIdentifier(item) === null) {
+        return {
+          ok: false,
+          error: `Manifest field '${fieldPrefix}.repo[${i}]' must be a repository identifier such as "owner/name" or a Git URL.`,
+        };
+      }
+      repos.push(item.trim());
+    }
+    repo = repos;
+  }
+
+  let markers: ReadonlyArray<string> | undefined;
+  if (raw.markers !== undefined) {
+    if (!Array.isArray(raw.markers)) {
+      return { ok: false, error: `Manifest field '${fieldPrefix}.markers' must be an array.` };
+    }
+    if (raw.markers.length > WORKSPACE_BINDING_MAX_MARKERS) {
+      return {
+        ok: false,
+        error: `Manifest field '${fieldPrefix}.markers' accepts at most ${WORKSPACE_BINDING_MAX_MARKERS} entries.`,
+      };
+    }
+    const deduped = new Set<string>();
+    for (let i = 0; i < raw.markers.length; i += 1) {
+      const check = validatePluginRelativePath(raw.markers[i], `${fieldPrefix}.markers[${i}]`);
+      if (!check.ok) {
+        return { ok: false, error: check.error };
+      }
+      deduped.add(check.normalized);
+    }
+    markers = [...deduped];
+  }
+
+  let onboarding: string | undefined;
+  if (raw.onboarding !== undefined) {
+    const check = validatePluginRelativePath(raw.onboarding, `${fieldPrefix}.onboarding`);
+    if (!check.ok) {
+      return { ok: false, error: check.error };
+    }
+    onboarding = check.normalized;
+  }
+
+  let cloneDefaultDir: string | undefined;
+  if (raw.cloneDefaultDir !== undefined) {
+    const value = raw.cloneDefaultDir;
+    if (
+      typeof value !== "string" ||
+      value.trim().length === 0 ||
+      value.includes("\0") ||
+      !(
+        value.trim() === "~" ||
+        value.trim().startsWith("~/") ||
+        value.trim().startsWith("/") ||
+        WINDOWS_DRIVE_PREFIX.test(value.trim())
+      )
+    ) {
+      return {
+        ok: false,
+        error: `Manifest field '${fieldPrefix}.cloneDefaultDir' must be an absolute path or start with '~/'.`,
+      };
+    }
+    cloneDefaultDir = value.trim();
+  }
+
+  return {
+    ok: true,
+    workspaceBinding: {
+      ...(raw.required !== undefined ? { required: raw.required } : {}),
+      ...(label !== undefined ? { label } : {}),
+      ...(repo !== undefined ? { repo } : {}),
+      ...(markers !== undefined ? { markers } : {}),
+      ...(onboarding !== undefined ? { onboarding } : {}),
+      ...(cloneDefaultDir !== undefined ? { cloneDefaultDir } : {}),
+    },
+  };
 }
 
 export function parsePluginManifest(raw: unknown): ManifestParseResult {
@@ -806,6 +1089,15 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
     mcp = mcpResult.mcp;
   }
 
+  let workspaceBinding: CtPluginWorkspaceBindingDeclaration | undefined;
+  if (raw.workspaceBinding !== undefined) {
+    const bindingResult = parseWorkspaceBindingDeclaration(raw.workspaceBinding);
+    if (!bindingResult.ok) {
+      return { ok: false, error: bindingResult.error };
+    }
+    workspaceBinding = bindingResult.workspaceBinding;
+  }
+
   return {
     ok: true,
     manifest: {
@@ -820,6 +1112,7 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
       ...(permissions !== undefined ? { permissions } : {}),
       ...(contributes !== undefined ? { contributes } : {}),
       ...(mcp !== undefined ? { mcp } : {}),
+      ...(workspaceBinding !== undefined ? { workspaceBinding } : {}),
     },
   };
 }
@@ -1070,6 +1363,15 @@ export function parsePluginRepoManifest(raw: unknown): RepoManifestParseResult {
     });
   }
 
+  let workspaceBinding: CtPluginWorkspaceBindingDeclaration | undefined;
+  if (raw.workspaceBinding !== undefined) {
+    const bindingResult = parseWorkspaceBindingDeclaration(raw.workspaceBinding);
+    if (!bindingResult.ok) {
+      return { ok: false, error: bindingResult.error.replace(/^Manifest/, "Repository manifest") };
+    }
+    workspaceBinding = bindingResult.workspaceBinding;
+  }
+
   return {
     ok: true,
     manifest: {
@@ -1078,6 +1380,7 @@ export function parsePluginRepoManifest(raw: unknown): RepoManifestParseResult {
       ...(description !== undefined ? { description } : {}),
       ...(setup !== undefined ? { setup } : {}),
       plugins: entries,
+      ...(workspaceBinding !== undefined ? { workspaceBinding } : {}),
     },
   };
 }

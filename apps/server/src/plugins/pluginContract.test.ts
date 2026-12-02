@@ -8,10 +8,13 @@ import { describe, expect } from "vite-plus/test";
 import {
   isPathWithinRoot,
   isValidPluginId,
+  matchGitRepoIdentity,
+  parseGitRepoIdentifier,
   parsePluginManifest,
   parsePluginManifestJson,
   parsePluginRepoManifest,
   parsePluginRepoManifestJson,
+  parseWorkspaceBindingDeclaration,
   PLUGIN_MCP_MAX_TOOLS,
   resolveSafePluginSubpath,
   validatePluginRelativePath,
@@ -753,5 +756,104 @@ describe("pluginContract", () => {
 
     // Invalid JSON
     expect(parsePluginRepoManifestJson("{bad-json").ok).toBe(false);
+  });
+});
+
+describe("workspaceBinding declarations", () => {
+  const baseManifest = { id: "ws-plugin", name: "WS", version: "1.0.0", apiVersion: 1 };
+  const baseRepo = { apiVersion: 1, name: "Collection", plugins: [{ id: "a", path: "plugins/a" }] };
+
+  it("parses a full declaration at plugin and collection level", () => {
+    const declaration = {
+      required: false,
+      label: "  ct-studio 仓库  ",
+      repo: ["github.com/chancetop/ct-studio", "ct-studio"],
+      markers: ["./.agents/skills", ".agents/skills", "repos"],
+      onboarding: "docs/ct-plugins-onboarding.md",
+      cloneDefaultDir: "~/projects",
+    };
+    const expected = {
+      required: false,
+      label: "ct-studio 仓库",
+      repo: ["github.com/chancetop/ct-studio", "ct-studio"],
+      markers: [".agents/skills", "repos"],
+      onboarding: "docs/ct-plugins-onboarding.md",
+      cloneDefaultDir: "~/projects",
+    };
+
+    const plugin = parsePluginManifest({ ...baseManifest, workspaceBinding: declaration });
+    expect(plugin.ok && plugin.manifest.workspaceBinding).toEqual(expected);
+
+    const repo = parsePluginRepoManifest({ ...baseRepo, workspaceBinding: declaration });
+    expect(repo.ok && repo.manifest.workspaceBinding).toEqual(expected);
+  });
+
+  it("keeps omitted fields absent so plugin-level overrides can merge", () => {
+    const parsed = parseWorkspaceBindingDeclaration({ repo: "owner/name" });
+    expect(parsed).toEqual({ ok: true, workspaceBinding: { repo: ["owner/name"] } });
+    expect(parseWorkspaceBindingDeclaration({})).toEqual({ ok: true, workspaceBinding: {} });
+    const withoutBinding = parsePluginManifest(baseManifest);
+    expect(withoutBinding.ok && "workspaceBinding" in withoutBinding.manifest).toBe(false);
+  });
+
+  it.each([
+    [[], "must be an object"],
+    [{ required: "yes" }, "required' must be a boolean"],
+    [{ label: "  " }, "label' must be a non-empty string"],
+    [{ repo: [] }, "repo' must be a string or a non-empty array"],
+    [{ repo: ["has space/x"] }, "repo[0]' must be a repository identifier"],
+    [{ repo: [42] }, "repo[0]' must be a repository identifier"],
+    [{ markers: ".agents" }, "markers' must be an array"],
+    [{ markers: ["../outside"] }, "must not traverse outside"],
+    [{ markers: ["/abs"] }, "must be a relative path"],
+    [{ onboarding: "../x.md" }, "must not traverse outside"],
+    [{ cloneDefaultDir: "relative/dir" }, "cloneDefaultDir' must be an absolute path"],
+  ])("rejects invalid declaration %j", (declaration, message) => {
+    const plugin = parsePluginManifest({ ...baseManifest, workspaceBinding: declaration });
+    expect(plugin.ok).toBe(false);
+    if (!plugin.ok) expect(plugin.error).toContain(message);
+
+    const repo = parsePluginRepoManifest({ ...baseRepo, workspaceBinding: declaration });
+    expect(repo.ok).toBe(false);
+    if (!repo.ok) {
+      expect(repo.error).toContain(message);
+    }
+  });
+
+  it("names repository-manifest errors after the repository manifest", () => {
+    const repo = parsePluginRepoManifest({ ...baseRepo, workspaceBinding: { required: 1 } });
+    expect(repo.ok).toBe(false);
+    if (!repo.ok) expect(repo.error).toMatch(/^Repository manifest field 'workspaceBinding/);
+  });
+});
+
+describe("git repo identifiers", () => {
+  it.each([
+    ["git@github.com:chancetop/ct-studio.git", "github.com", "chancetop", "ct-studio"],
+    ["git@github-linas:Linas-Lin/CT-Studio.git", "github-linas", "linas-lin", "ct-studio"],
+    ["ssh://git@github.com:22/chancetop/ct-studio.git", "github.com", "chancetop", "ct-studio"],
+    ["https://github.com/chancetop/ct-studio", "github.com", "chancetop", "ct-studio"],
+    ["https://gitlab.com/group/sub/ct-studio.git/", "gitlab.com", "group/sub", "ct-studio"],
+    ["github.com/chancetop/ct-studio", "github.com", "chancetop", "ct-studio"],
+    ["chancetop/ct-studio", null, "chancetop", "ct-studio"],
+    ["ct-studio", null, null, "ct-studio"],
+    ["file:///Users/me/repos/ct-studio.git", null, "users/me/repos", "ct-studio"],
+  ])("normalizes %s", (raw, host, owner, name) => {
+    expect(parseGitRepoIdentifier(raw)).toEqual({ host, owner, name });
+  });
+
+  it.each(["", "  ", "has space", "../escape/x", "https://"])("rejects %j", (raw) => {
+    expect(parseGitRepoIdentifier(raw)).toBeNull();
+  });
+
+  it("matches forks by repo name and ranks exact owner/name higher", () => {
+    const declared = [parseGitRepoIdentifier("chancetop/ct-studio")!];
+    const upstream = parseGitRepoIdentifier("git@github.com:chancetop/ct-studio.git")!;
+    const fork = parseGitRepoIdentifier("git@github-linas:linas-lin/ct-studio.git")!;
+    const other = parseGitRepoIdentifier("git@github.com:chancetop/t3code.git")!;
+    expect(matchGitRepoIdentity(declared, upstream)).toBe("exact");
+    expect(matchGitRepoIdentity(declared, fork)).toBe("name");
+    expect(matchGitRepoIdentity(declared, other)).toBeNull();
+    expect(matchGitRepoIdentity([parseGitRepoIdentifier("ct-studio")!], upstream)).toBe("name");
   });
 });

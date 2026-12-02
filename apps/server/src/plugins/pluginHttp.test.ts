@@ -31,6 +31,7 @@ function makeAuthLayer(scopes: ReadonlyArray<AuthEnvironmentScope>) {
 function createTestWebHandler(options?: {
   readonly baseDir?: string;
   readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
+  readonly workspaceSearchRoots?: ReadonlyArray<string>;
 }) {
   const baseLayer = Layer.mergeAll(
     NodeServices.layer,
@@ -46,6 +47,7 @@ function createTestWebHandler(options?: {
   const pluginServiceLayer = PluginService.PluginService.layerWithOptions({
     startupTimeoutMs: 10_000,
     pollIntervalMs: 40,
+    workspaceSearchRoots: options?.workspaceSearchRoots ?? [],
   }).pipe(Layer.provide(configLayer), Layer.provide(baseLayer));
 
   const appLayer = Layer.mergeAll(
@@ -65,6 +67,7 @@ const testUtilLayer = Layer.mergeAll(
 function acquireTestWebHandler(options?: {
   readonly baseDir?: string;
   readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
+  readonly workspaceSearchRoots?: ReadonlyArray<string>;
 }) {
   return Effect.acquireRelease(
     Effect.sync(() => createTestWebHandler(options)),
@@ -1194,6 +1197,248 @@ describe("pluginHttp", () => {
             expect(res.status).toBe(200);
           });
           expect(yield* fs.exists(sharedRepoDir)).toBe(false);
+        }),
+      ).pipe(Effect.provide(testUtilLayer)),
+  );
+
+  it.live(
+    "gates required workspace bindings: blocks backends until bound, injects CT_PLUGIN_WORKSPACE_ROOT, supports unbind/bind/clone and persists",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const pathApi = yield* Path.Path;
+          const runner = yield* ProcessRunner.ProcessRunner;
+          const temp = yield* fs.realPath(
+            yield* fs.makeTempDirectoryScoped({ prefix: "plugin-ws-test-" }),
+          );
+          const serverBaseDir = pathApi.join(temp, "server-home");
+          const collectionDir = pathApi.join(temp, "collection");
+          const pluginDir = pathApi.join(collectionDir, "plugins", "ws-demo");
+          const scanRoot = pathApi.join(temp, "code");
+          yield* fs.makeDirectory(serverBaseDir, { recursive: true });
+          yield* fs.makeDirectory(pluginDir, { recursive: true });
+          yield* fs.makeDirectory(scanRoot, { recursive: true });
+          yield* fs.writeFileString(
+            pathApi.join(collectionDir, "ct-plugin-repo.json"),
+            JSON.stringify({
+              apiVersion: 1,
+              name: "WS Collection",
+              workspaceBinding: {
+                label: "Demo WS",
+                markers: [".agents/skills"],
+                onboarding: "docs/onboarding.md",
+              },
+              plugins: [{ id: "ws-demo", path: "plugins/ws-demo" }],
+            }),
+          );
+          yield* fs.writeFileString(
+            pathApi.join(pluginDir, "server.mjs"),
+            yield* fs.readFileString(
+              pathApi.resolve(import.meta.dirname, "__fixtures__/demo-plugin/server.mjs"),
+            ),
+          );
+          yield* fs.writeFileString(
+            pathApi.join(pluginDir, "ct-plugin.json"),
+            JSON.stringify({
+              id: "ws-demo",
+              name: "WS Demo",
+              version: "1.0.0",
+              apiVersion: 1,
+              backend: { activation: "startup", command: ["node", "server.mjs"] },
+            }),
+          );
+
+          const post = (
+            handler: (request: Request) => Promise<Response>,
+            path: string,
+            body = {},
+          ) =>
+            handler(
+              new Request(`http://127.0.0.1:3773/api/plugins${path}`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(body),
+              }),
+            );
+          const ping = async (handler: (request: Request) => Promise<Response>) => {
+            const res = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/ws-demo/api/api/ping"),
+            );
+            return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+          };
+
+          const workspace = pathApi.join(scanRoot, "demo-ws");
+          yield* fs.makeDirectory(pathApi.join(workspace, ".agents", "skills"), {
+            recursive: true,
+          });
+          yield* fs.makeDirectory(pathApi.join(workspace, "docs"), { recursive: true });
+          yield* fs.writeFileString(pathApi.join(workspace, "docs", "onboarding.md"), "# Setup\n");
+
+          const cloneSource = pathApi.join(temp, "clone-source");
+          yield* fs.makeDirectory(pathApi.join(cloneSource, ".agents", "skills"), {
+            recursive: true,
+          });
+          yield* fs.writeFileString(pathApi.join(cloneSource, ".agents", "skills", "a.md"), "a\n");
+          for (const args of [
+            ["init", "-q"],
+            ["add", "."],
+            ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"],
+          ]) {
+            yield* runner.run({ command: "git", args: ["-C", cloneSource, ...args] });
+          }
+          const cloneTarget = pathApi.join(temp, "clones", "demo-ws");
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              // Scan root is created after install so install-time auto-detection finds nothing.
+              const { handler } = yield* acquireTestWebHandler({
+                baseDir: serverBaseDir,
+                workspaceSearchRoots: [pathApi.join(temp, "not-yet")],
+              });
+              yield* Effect.promise(async () => {
+                const installRes = await post(handler, "/install", {
+                  source: "local",
+                  path: collectionDir,
+                  subpaths: ["plugins/ws-demo"],
+                });
+                expect(installRes.status).toBe(200);
+                const { plugin } = (await installRes.json()) as { plugin: PluginRecordView };
+                expect(plugin.backend.status).toBe("stopped");
+                expect(plugin.workspaceBinding).toMatchObject({
+                  declared: true,
+                  required: true,
+                  label: "Demo WS",
+                  scope: "collection",
+                  scopeKey: `local:${collectionDir}`,
+                  status: "unbound",
+                  root: null,
+                  markers: [".agents/skills"],
+                  onboarding: "docs/onboarding.md",
+                  onboardingAvailable: false,
+                  affectedPluginIds: ["ws-demo"],
+                });
+
+                const blocked = await ping(handler);
+                expect(blocked.status).toBe(409);
+                expect(blocked.body.code).toBe("workspace_required");
+
+                const badBind = await post(handler, "/ws-demo/workspace/bind", { root: temp });
+                expect(badBind.status).toBe(400);
+                expect(((await badBind.json()) as { error: string }).error).toContain(
+                  "missing .agents/skills",
+                );
+
+                const bindRes = await post(handler, "/ws-demo/workspace/bind", {
+                  root: workspace,
+                });
+                expect(bindRes.status).toBe(200);
+                const bound = ((await bindRes.json()) as { plugin: PluginRecordView }).plugin;
+                expect(bound.workspaceBinding).toMatchObject({
+                  status: "bound",
+                  root: workspace,
+                  bindingSource: "manual",
+                  onboardingAvailable: true,
+                });
+                expect(bound.backend.status).toBe("running");
+                const allowed = await ping(handler);
+                expect(allowed.status).toBe(200);
+                expect(allowed.body.workspaceRoot).toBe(workspace);
+
+                const unbindRes = await post(handler, "/ws-demo/workspace/unbind");
+                const unbound = ((await unbindRes.json()) as { plugin: PluginRecordView }).plugin;
+                expect(unbound.workspaceBinding?.status).toBe("unbound");
+                expect(unbound.backend.status).toBe("stopped");
+                expect((await ping(handler)).status).toBe(409);
+
+                const detectRes = await post(handler, "/ws-demo/workspace/detect", {
+                  projectDirs: [workspace],
+                });
+                expect(detectRes.status).toBe(200);
+                const detected = (await detectRes.json()) as {
+                  plugin: PluginRecordView;
+                  autoBound: boolean;
+                  candidates: Array<{ root: string; origin: string }>;
+                };
+                expect(detected.autoBound).toBe(true);
+                expect(detected.candidates).toEqual([
+                  { root: workspace, matchedRemote: null, rank: "markers", origin: "project" },
+                ]);
+                expect(detected.plugin.workspaceBinding?.bindingSource).toBe("auto");
+                expect((await ping(handler)).body.workspaceRoot).toBe(workspace);
+
+                const cloneRequest = { url: `file://${cloneSource}`, targetDir: cloneTarget };
+                const previewRes = await post(
+                  handler,
+                  "/ws-demo/workspace/clone/preview",
+                  cloneRequest,
+                );
+                expect(previewRes.status).toBe(200);
+                expect(await previewRes.json()).toEqual({
+                  url: `file://${cloneSource}`,
+                  targetDir: cloneTarget,
+                  command: ["git", "clone", "--", `file://${cloneSource}`, cloneTarget],
+                  targetExists: false,
+                });
+                const unconfirmed = await post(handler, "/ws-demo/workspace/clone", cloneRequest);
+                expect(unconfirmed.status).toBe(400);
+                const badUrl = await post(handler, "/ws-demo/workspace/clone/preview", {
+                  url: "--upload-pack=touch",
+                  targetDir: cloneTarget,
+                });
+                expect(badUrl.status).toBe(400);
+
+                const cloneRes = await post(handler, "/ws-demo/workspace/clone", {
+                  ...cloneRequest,
+                  confirm: true,
+                });
+                expect(cloneRes.status).toBe(200);
+                const cloned = (await cloneRes.json()) as {
+                  plugin: PluginRecordView;
+                  root: string;
+                };
+                expect(cloned.root).toBe(cloneTarget);
+                expect(cloned.plugin.workspaceBinding).toMatchObject({
+                  status: "bound",
+                  root: cloneTarget,
+                  bindingSource: "clone",
+                });
+                expect((await ping(handler)).body.workspaceRoot).toBe(cloneTarget);
+
+                const again = await post(handler, "/ws-demo/workspace/clone", {
+                  ...cloneRequest,
+                  confirm: true,
+                });
+                expect(again.status).toBe(409);
+              });
+            }),
+          );
+
+          yield* fs.remove(pathApi.join(cloneTarget, ".agents"), { recursive: true });
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const { handler } = yield* acquireTestWebHandler({
+                baseDir: serverBaseDir,
+                workspaceSearchRoots: [scanRoot],
+              });
+              yield* Effect.promise(async () => {
+                // The persisted binding became invalid; boot detection rebinds the only valid match.
+                await expect
+                  .poll(
+                    async () => {
+                      const listRes = await handler(
+                        new Request("http://127.0.0.1:3773/api/plugins"),
+                      );
+                      const body = (await listRes.json()) as { plugins: PluginRecordView[] };
+                      const plugin = body.plugins.find((item) => item.id === "ws-demo");
+                      return [plugin?.workspaceBinding?.root, plugin?.backend.status];
+                    },
+                    { timeout: 5_000, interval: 50 },
+                  )
+                  .toEqual([workspace, "running"]);
+              });
+            }),
+          );
         }),
       ).pipe(Effect.provide(testUtilLayer)),
   );

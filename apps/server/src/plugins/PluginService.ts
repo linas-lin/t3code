@@ -1,3 +1,4 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -42,6 +43,11 @@ import {
   type PluginUninstallRequest,
   type PluginUpdateRequest,
   type PluginUpdateResult,
+  type PluginWorkspaceBindingRecord,
+  type PluginWorkspaceBindingView,
+  type PluginWorkspaceClonePreview,
+  type PluginWorkspaceCloneResult,
+  type PluginWorkspaceDetectResult,
   resolveSafePluginSubpath,
   safeParseJson,
   safeStringifyJson,
@@ -63,6 +69,18 @@ import {
   type PluginBackendLaunchSpec,
   type PluginProcessManagerOptions,
 } from "./pluginProcessManager.ts";
+import {
+  buildWorkspaceCloneArgs,
+  cloneWorkspaceRepository,
+  DEFAULT_WORKSPACE_SEARCH_DIRS,
+  describeWorkspaceRemote,
+  detectWorkspaceCandidates,
+  type EffectiveWorkspaceBinding,
+  expandWorkspaceHomePath,
+  findMissingWorkspaceMarkers,
+  resolveEffectiveWorkspaceBinding,
+  suggestWorkspaceClone,
+} from "./pluginWorkspaceBinding.ts";
 
 export interface EnabledMcpPlugin {
   readonly pluginId: string;
@@ -72,6 +90,13 @@ export interface EnabledMcpPlugin {
 
 export interface PluginServiceOptions extends PluginProcessManagerOptions {
   readonly resolveHostCallbackUrl?: (() => string) | undefined;
+  /** Overrides the common code roots scanned for workspace bindings (defaults under $HOME). */
+  readonly workspaceSearchRoots?: ReadonlyArray<string> | undefined;
+}
+
+export interface PluginWorkspaceCloneRequest {
+  readonly url?: string | undefined;
+  readonly targetDir?: string | undefined;
 }
 
 export interface PluginServiceShape {
@@ -114,7 +139,63 @@ export interface PluginServiceShape {
     toolName: string,
     args: Record<string, unknown>,
   ) => Effect.Effect<unknown, PluginError>;
+  readonly detectWorkspace: (
+    pluginId: string,
+    options?: { readonly projectDirs?: ReadonlyArray<string> | undefined },
+  ) => Effect.Effect<PluginWorkspaceDetectResult, PluginError>;
+  readonly bindWorkspace: (
+    pluginId: string,
+    root: string,
+  ) => Effect.Effect<PluginRecordView, PluginError>;
+  readonly unbindWorkspace: (pluginId: string) => Effect.Effect<PluginRecordView, PluginError>;
+  readonly previewWorkspaceClone: (
+    pluginId: string,
+    request?: PluginWorkspaceCloneRequest,
+  ) => Effect.Effect<PluginWorkspaceClonePreview, PluginError>;
+  readonly cloneWorkspace: (
+    pluginId: string,
+    request: PluginWorkspaceCloneRequest,
+  ) => Effect.Effect<PluginWorkspaceCloneResult, PluginError>;
   readonly subscribe: (listener: () => void) => () => void;
+}
+
+interface WorkspaceBindingContext {
+  readonly scope: "collection" | "plugin";
+  readonly scopeKey: string;
+  readonly binding: EffectiveWorkspaceBinding;
+  readonly localInstallDir: string | null;
+  readonly sourceUrl: string | undefined;
+}
+
+const WORKSPACE_BINDING_KEY_PATTERN = /^(?:repo|local|plugin):.+/;
+const WORKSPACE_BINDING_SOURCES = new Set(["auto", "manual", "clone"]);
+
+function normalizeWorkspaceBindings(raw: unknown): Map<string, PluginWorkspaceBindingRecord> {
+  const bindings = new Map<string, PluginWorkspaceBindingRecord>();
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return bindings;
+  const value = (raw as Partial<PluginRegistryFile>).workspaceBindings;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return bindings;
+  for (const [key, entry] of Object.entries(value)) {
+    if (!WORKSPACE_BINDING_KEY_PATTERN.test(key)) continue;
+    if (typeof entry !== "object" || entry === null) continue;
+    const record = entry as Partial<PluginWorkspaceBindingRecord>;
+    if (
+      typeof record.root !== "string" ||
+      record.root.length === 0 ||
+      typeof record.boundAt !== "string" ||
+      typeof record.source !== "string" ||
+      !WORKSPACE_BINDING_SOURCES.has(record.source)
+    ) {
+      continue;
+    }
+    bindings.set(key, {
+      root: record.root,
+      boundAt: record.boundAt,
+      source: record.source,
+      ...(typeof record.matchedRemote === "string" ? { matchedRemote: record.matchedRemote } : {}),
+    });
+  }
+  return bindings;
 }
 
 interface LoadedManifestState {
@@ -248,9 +329,16 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
     { concurrency: "unbounded", discard: true },
   ).pipe(Effect.ignore);
 
+  const homeDir = yield* HostProcess.HomeDirectory;
+  const workspaceSearchRoots =
+    processOptions?.workspaceSearchRoots ??
+    DEFAULT_WORKSPACE_SEARCH_DIRS.map((name) => pathApi.join(homeDir, name));
+
   const mutationLock = Semaphore.makeUnsafe(1);
   const records = new Map<string, PluginRegistryRecord>();
   const manifestCache = new Map<string, LoadedManifestState>();
+  const workspaceBindings = new Map<string, PluginWorkspaceBindingRecord>();
+  const repoManifestCache = new Map<string, CtPluginRepoManifest | null>();
   const changeListeners = new Set<() => void>();
 
   const notifyChanged = (): void => {
@@ -284,19 +372,6 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
     }
     return `${resolveLocalOrigin(serverConfig.host, serverConfig.port)}/api/plugins/_host`;
   };
-
-  const buildLaunchSpec = (
-    record: PluginRegistryRecord,
-    manifest: CtPluginManifest,
-  ): PluginBackendLaunchSpec => ({
-    pluginId: record.id,
-    rootDir: record.rootDir,
-    dataDir: pluginDataDirFor(record.id),
-    backend: manifest.backend!,
-    ...(manifest.permissions?.includes("host-callback")
-      ? { hostCallback: { url: resolveHostCallbackUrl() } }
-      : {}),
-  });
 
   const readManifestFromDisk = Effect.fn("PluginService.readManifestFromDisk")(function* (
     rootDir: string,
@@ -390,6 +465,9 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
     const payload: PluginRegistryFile = {
       version: 1,
       plugins: [...records.values()],
+      ...(workspaceBindings.size > 0
+        ? { workspaceBindings: Object.fromEntries(workspaceBindings) }
+        : {}),
     };
     yield* fs.makeDirectory(pluginsDir, { recursive: true, mode: 0o700 }).pipe(
       Effect.mapError(
@@ -436,6 +514,191 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
       manifestError: cached.manifestError,
       uiReady,
       backend,
+      workspaceBinding: yield* buildWorkspaceBindingView(record, cached.manifest),
+    };
+  });
+
+  const collectionRootFor = (record: PluginRegistryRecord): string | null => {
+    if (record.source.kind === "git") {
+      return record.source.repoKey !== undefined
+        ? pathApi.join(reposDir, record.source.repoKey)
+        : null;
+    }
+    return record.source.subpath !== undefined ? record.source.path : null;
+  };
+
+  const collectionScopeKeyFor = (record: PluginRegistryRecord): string | null => {
+    if (record.source.kind === "git") {
+      return record.source.repoKey !== undefined ? `repo:${record.source.repoKey}` : null;
+    }
+    return record.source.subpath !== undefined ? `local:${record.source.path}` : null;
+  };
+
+  const loadCollectionManifest = Effect.fn("PluginService.loadCollectionManifest")(function* (
+    collectionRoot: string,
+  ) {
+    if (repoManifestCache.has(collectionRoot)) {
+      return repoManifestCache.get(collectionRoot) ?? null;
+    }
+    const result = yield* readRepoManifestFromDisk(collectionRoot);
+    const manifest = result.exists && result.ok ? result.manifest : null;
+    repoManifestCache.set(collectionRoot, manifest);
+    return manifest;
+  });
+
+  const resolveWorkspaceContext = Effect.fn("PluginService.resolveWorkspaceContext")(function* (
+    record: PluginRegistryRecord,
+    manifest: CtPluginManifest | null,
+  ): Effect.fn.Return<WorkspaceBindingContext | null> {
+    const collectionRoot = collectionRootFor(record);
+    const collectionManifest =
+      collectionRoot !== null ? yield* loadCollectionManifest(collectionRoot) : null;
+    const pluginDeclaration = manifest?.workspaceBinding;
+    const sourceUrl = record.source.kind === "git" ? record.source.url : undefined;
+    const binding = resolveEffectiveWorkspaceBinding({
+      collection: collectionManifest?.workspaceBinding,
+      plugin: pluginDeclaration,
+      fallbackRepoUrl: sourceUrl,
+      fallbackLabel: collectionManifest?.name ?? manifest?.name ?? record.id,
+    });
+    if (binding === null) return null;
+    const collectionKey = collectionScopeKeyFor(record);
+    const isCollectionScope = pluginDeclaration === undefined && collectionKey !== null;
+    return {
+      scope: isCollectionScope ? "collection" : "plugin",
+      scopeKey: isCollectionScope ? collectionKey : `plugin:${record.id}`,
+      binding,
+      localInstallDir: record.source.kind === "local" ? record.source.path : null,
+      sourceUrl,
+    };
+  });
+
+  const manifestFor = Effect.fn("PluginService.manifestFor")(function* (
+    record: PluginRegistryRecord,
+  ) {
+    const cached =
+      manifestCache.get(record.id) ?? (yield* readManifestFromDisk(record.rootDir, record.id));
+    manifestCache.set(record.id, cached);
+    return cached.manifest;
+  });
+
+  const evaluateWorkspaceBinding = Effect.fn("PluginService.evaluateWorkspaceBinding")(function* (
+    context: WorkspaceBindingContext,
+  ) {
+    const stored = workspaceBindings.get(context.scopeKey) ?? null;
+    if (stored === null) {
+      return { status: "unbound" as const, stored, invalidReason: null };
+    }
+    const info = yield* fs.stat(stored.root).pipe(Effect.orElseSucceed(() => null));
+    if (!info || info.type !== "Directory") {
+      return {
+        status: "invalid" as const,
+        stored,
+        invalidReason: `Directory not found: ${stored.root}`,
+      };
+    }
+    const missing = yield* withRuntime(
+      findMissingWorkspaceMarkers(stored.root, context.binding.markers),
+    );
+    if (missing.length > 0) {
+      return {
+        status: "invalid" as const,
+        stored,
+        invalidReason: `Missing required paths: ${missing.join(", ")}`,
+      };
+    }
+    return { status: "bound" as const, stored, invalidReason: null };
+  });
+
+  const pluginIdsInWorkspaceScope = Effect.fn("PluginService.pluginIdsInWorkspaceScope")(function* (
+    scopeKey: string,
+  ) {
+    const ids: string[] = [];
+    for (const record of records.values()) {
+      const context = yield* resolveWorkspaceContext(record, yield* manifestFor(record));
+      if (context?.scopeKey === scopeKey) ids.push(record.id);
+    }
+    return ids;
+  });
+
+  const buildWorkspaceBindingView = Effect.fn("PluginService.buildWorkspaceBindingView")(function* (
+    record: PluginRegistryRecord,
+    manifest: CtPluginManifest | null,
+  ): Effect.fn.Return<PluginWorkspaceBindingView | null> {
+    const context = yield* resolveWorkspaceContext(record, manifest);
+    if (context === null) return null;
+    const evaluation = yield* evaluateWorkspaceBinding(context);
+    let onboardingAvailable = false;
+    if (evaluation.status === "bound" && context.binding.onboarding !== null) {
+      const resolved = yield* resolveSafePluginSubpath(
+        evaluation.stored.root,
+        context.binding.onboarding,
+        "workspaceBinding.onboarding",
+        fs,
+        pathApi,
+        { requireExisting: true },
+      ).pipe(Effect.option);
+      if (Option.isSome(resolved)) {
+        onboardingAvailable = yield* isExistingFile(resolved.value.resolvedPath);
+      }
+    }
+    const suggestion = suggestWorkspaceClone({
+      binding: context.binding,
+      collectionSourceUrl: context.sourceUrl,
+      homeDir,
+      joinPath: (...segments) => pathApi.join(...segments),
+    });
+    return {
+      declared: true,
+      required: context.binding.required,
+      label: context.binding.label,
+      scope: context.scope,
+      scopeKey: context.scopeKey,
+      status: evaluation.status,
+      root: evaluation.stored?.root ?? null,
+      matchedRemote: evaluation.stored?.matchedRemote ?? null,
+      bindingSource: evaluation.stored?.source ?? null,
+      invalidReason: evaluation.invalidReason,
+      repos: context.binding.repos,
+      markers: context.binding.markers,
+      onboarding: context.binding.onboarding,
+      onboardingAvailable,
+      suggestedCloneUrl: suggestion.url,
+      suggestedCloneDir: suggestion.targetDir,
+      affectedPluginIds: yield* pluginIdsInWorkspaceScope(context.scopeKey),
+    };
+  });
+
+  const resolveLaunchSpec = Effect.fn("PluginService.resolveLaunchSpec")(function* (
+    record: PluginRegistryRecord,
+    manifest: CtPluginManifest,
+  ): Effect.fn.Return<PluginBackendLaunchSpec, PluginError> {
+    let workspaceRoot: string | undefined;
+    const context = yield* resolveWorkspaceContext(record, manifest);
+    if (context !== null) {
+      const evaluation = yield* evaluateWorkspaceBinding(context);
+      if (evaluation.status === "bound") {
+        workspaceRoot = evaluation.stored.root;
+      } else if (context.binding.required) {
+        return yield* new PluginError({
+          code: "workspace_required",
+          message:
+            evaluation.status === "invalid"
+              ? `Plugin "${record.id}" needs a valid ${context.binding.label} workspace before its backend can start (${evaluation.invalidReason}).`
+              : `Plugin "${record.id}" needs a bound ${context.binding.label} workspace before its backend can start.`,
+          status: 409,
+        });
+      }
+    }
+    return {
+      pluginId: record.id,
+      rootDir: record.rootDir,
+      dataDir: pluginDataDirFor(record.id),
+      backend: manifest.backend!,
+      ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
+      ...(manifest.permissions?.includes("host-callback")
+        ? { hostCallback: { url: resolveHostCallbackUrl() } }
+        : {}),
     };
   });
 
@@ -446,14 +709,149 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
     if (!record.enabled || !manifest?.backend || manifest.backend.activation !== "startup") {
       return;
     }
-    yield* processManager.ensureRunning(buildLaunchSpec(record, manifest)).pipe(
+    yield* resolveLaunchSpec(record, manifest).pipe(
+      Effect.flatMap((spec) => processManager.ensureRunning(spec)),
       Effect.catch((error) =>
-        Effect.logWarning(`Failed to start startup backend for plugin "${record.id}".`, {
+        error.code === "workspace_required"
+          ? Effect.logInfo(`Skipping startup backend for plugin "${record.id}".`, {
+              pluginId: record.id,
+              reason: error.message,
+            })
+          : Effect.logWarning(`Failed to start startup backend for plugin "${record.id}".`, {
+              pluginId: record.id,
+              error: error.message,
+            }),
+      ),
+    );
+  });
+
+  /** Restarts a backend that is running (or should run at startup) so it picks up new state. */
+  const refreshBackend = Effect.fn("PluginService.refreshBackend")(function* (
+    record: PluginRegistryRecord,
+    manifest: CtPluginManifest | null,
+    wasActive: boolean,
+    reason: string,
+  ) {
+    if (!record.enabled || !manifest?.backend) {
+      yield* processManager.stop(record.id);
+      return;
+    }
+    if (!wasActive && manifest.backend.activation !== "startup") {
+      return;
+    }
+    const spec = yield* resolveLaunchSpec(record, manifest).pipe(Effect.result);
+    if (spec._tag === "Failure") {
+      yield* processManager.stop(record.id);
+      yield* Effect.logInfo(`Backend for plugin "${record.id}" stays stopped ${reason}.`, {
+        pluginId: record.id,
+        reason: spec.failure.message,
+      });
+      return;
+    }
+    yield* processManager.restart(spec.success).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning(`Failed to restart backend for plugin "${record.id}" ${reason}.`, {
           pluginId: record.id,
           error: error.message,
         }),
       ),
     );
+  });
+
+  const storeWorkspaceBinding = Effect.fn("PluginService.storeWorkspaceBinding")(function* (
+    scopeKey: string,
+    next: Omit<PluginWorkspaceBindingRecord, "boundAt"> | null,
+  ) {
+    const previous = workspaceBindings.get(scopeKey);
+    if (next === null) {
+      workspaceBindings.delete(scopeKey);
+    } else {
+      workspaceBindings.set(scopeKey, {
+        root: next.root,
+        boundAt: DateTime.formatIso(yield* DateTime.now),
+        source: next.source,
+        ...(next.matchedRemote ? { matchedRemote: next.matchedRemote } : {}),
+      });
+    }
+    yield* persistRegistry().pipe(
+      Effect.tapError(() =>
+        Effect.sync(() => {
+          if (previous) workspaceBindings.set(scopeKey, previous);
+          else workspaceBindings.delete(scopeKey);
+        }),
+      ),
+    );
+    for (const record of records.values()) {
+      const manifest = yield* manifestFor(record);
+      const context = yield* resolveWorkspaceContext(record, manifest);
+      if (context?.scopeKey !== scopeKey) continue;
+      yield* refreshBackend(
+        record,
+        manifest,
+        processManager.isActive(record.id),
+        "after workspace binding change",
+      );
+    }
+  });
+
+  const runWorkspaceDetection = Effect.fn("PluginService.runWorkspaceDetection")(function* (
+    record: PluginRegistryRecord,
+    manifest: CtPluginManifest | null,
+    options: { readonly projectDirs: ReadonlyArray<string>; readonly onlyIfUnbound: boolean },
+  ) {
+    const context = yield* resolveWorkspaceContext(record, manifest);
+    if (context === null) return null;
+    const evaluation = yield* evaluateWorkspaceBinding(context);
+    if (evaluation.status === "bound" && options.onlyIfUnbound) {
+      return { context, candidates: [], autoBound: false };
+    }
+    const preferredDirs: Array<{ dir: string; origin: "install" | "binding" }> = [];
+    if (context.localInstallDir !== null) {
+      preferredDirs.push({ dir: context.localInstallDir, origin: "install" });
+    }
+    for (const [key, stored] of workspaceBindings) {
+      if (key !== context.scopeKey) preferredDirs.push({ dir: stored.root, origin: "binding" });
+    }
+    const detection = yield* withRuntime(
+      detectWorkspaceCandidates({
+        binding: context.binding,
+        preferredDirs,
+        projectDirs: options.projectDirs,
+        searchRoots: workspaceSearchRoots,
+      }),
+    );
+    if (evaluation.status === "bound") {
+      return { context, candidates: detection.candidates, autoBound: false };
+    }
+    const pick =
+      detection.preferred ?? (detection.candidates.length === 1 ? detection.candidates[0]! : null);
+    if (pick === null) {
+      return { context, candidates: detection.candidates, autoBound: false };
+    }
+    yield* storeWorkspaceBinding(context.scopeKey, {
+      root: pick.root,
+      source: "auto",
+      matchedRemote: pick.matchedRemote ?? undefined,
+    });
+    return { context, candidates: detection.candidates, autoBound: true };
+  });
+
+  /** Install/enable/boot path: bind an unbound workspace when detection is unambiguous. */
+  const activatePluginRecord = Effect.fn("PluginService.activatePluginRecord")(function* (
+    record: PluginRegistryRecord,
+    manifest: CtPluginManifest | null,
+  ) {
+    if (record.enabled) {
+      yield* runWorkspaceDetection(record, manifest, { projectDirs: [], onlyIfUnbound: true }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning(`Workspace auto-detection failed for plugin "${record.id}".`, {
+            pluginId: record.id,
+            error: error.message,
+          }),
+        ),
+      );
+    }
+    yield* maybeStartStartupBackend(record, manifest);
   });
 
   const requireRecord = Effect.fn("PluginService.requireRecord")(function* (pluginId: string) {
@@ -479,24 +877,20 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
   const registryExists = yield* fs.exists(registryPath).pipe(Effect.orElseSucceed(() => false));
   if (registryExists) {
     const rawRegistry = yield* fs.readFileString(registryPath).pipe(Effect.orElseSucceed(() => ""));
-    const loadedRecords = normalizeRegistryFile(safeParseJson<unknown>(rawRegistry, {}));
+    const parsedRegistry = safeParseJson<unknown>(rawRegistry, {});
+    const loadedRecords = normalizeRegistryFile(parsedRegistry);
     for (const record of loadedRecords) {
       records.set(record.id, record);
       const manifestState = yield* readManifestFromDisk(record.rootDir, record.id);
       manifestCache.set(record.id, manifestState);
     }
+    for (const [key, binding] of normalizeWorkspaceBindings(parsedRegistry)) {
+      workspaceBindings.set(key, binding);
+    }
   }
 
   // Ensure every plugin backend child process stops gracefully when CT Code server shuts down.
   yield* Effect.addFinalizer(() => processManager.stopAll());
-
-  // Launch enabled `startup` plugin backends in the background so server boot is never blocked.
-  for (const record of records.values()) {
-    const manifestState = manifestCache.get(record.id);
-    if (record.enabled && manifestState?.manifest?.backend?.activation === "startup") {
-      yield* maybeStartStartupBackend(record, manifestState.manifest).pipe(Effect.forkScoped);
-    }
-  }
 
   const list: PluginServiceShape["list"] = Effect.fn("PluginService.list")(function* () {
     const current = [...records.values()];
@@ -1034,7 +1428,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
       );
 
       for (const entry of created) {
-        yield* maybeStartStartupBackend(entry.record, entry.manifest);
+        yield* activatePluginRecord(entry.record, entry.manifest);
       }
 
       notifyChanged();
@@ -1103,6 +1497,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
         Effect.gen(function* () {
           const nowIso = DateTime.formatIso(yield* DateTime.now);
           const requestedSubpaths = yield* normalizeRequestedSubpaths(input);
+          repoManifestCache.clear();
 
           if (input.source === "local") {
             const baseDir = yield* withRuntime(validateLocalDirectory(input.path));
@@ -1192,7 +1587,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
                 }),
               ),
             );
-            yield* maybeStartStartupBackend(record, refreshed.manifest);
+            yield* activatePluginRecord(record, refreshed.manifest);
             notifyChanged();
             return [yield* toRecordView(record)];
           }
@@ -1403,7 +1798,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
                 }),
               ),
             );
-            yield* maybeStartStartupBackend(record, refreshed.manifest);
+            yield* activatePluginRecord(record, refreshed.manifest);
             notifyChanged();
             return [yield* toRecordView(record)];
           }
@@ -1460,7 +1855,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
               manifestCache.get(pluginId) ??
               (yield* readManifestFromDisk(updatedRecord.rootDir, pluginId));
             manifestCache.set(pluginId, cached);
-            yield* maybeStartStartupBackend(updatedRecord, cached.manifest);
+            yield* activatePluginRecord(updatedRecord, cached.manifest);
           }
 
           notifyChanged();
@@ -1589,22 +1984,9 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
           yield* syncSiblingCommits(repoKey, gitResult.commit, nowIso, pluginId, resolvedRoots);
         }
         yield* persistRegistry();
+        repoManifestCache.clear();
 
-        if (!updatedRecord.enabled || !refreshed.manifest?.backend) {
-          yield* processManager.stop(pluginId);
-        } else if (wasActive || refreshed.manifest.backend.activation === "startup") {
-          yield* processManager.restart(buildLaunchSpec(updatedRecord, refreshed.manifest)).pipe(
-            Effect.catch((error) =>
-              Effect.logWarning(
-                `Failed to restart backend for plugin "${pluginId}" after update.`,
-                {
-                  pluginId,
-                  error: error.message,
-                },
-              ),
-            ),
-          );
-        }
+        yield* refreshBackend(updatedRecord, refreshed.manifest, wasActive, "after update");
 
         notifyChanged();
         const view = yield* toRecordView(updatedRecord);
@@ -1658,19 +2040,9 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
         };
         records.set(pluginId, updatedRecord);
         yield* persistRegistry();
+        repoManifestCache.clear();
 
-        if (!updatedRecord.enabled || !refreshed.manifest?.backend) {
-          yield* processManager.stop(pluginId);
-        } else if (wasActive || refreshed.manifest.backend.activation === "startup") {
-          yield* processManager.restart(buildLaunchSpec(updatedRecord, refreshed.manifest)).pipe(
-            Effect.catch((error) =>
-              Effect.logWarning(`Failed to restart backend for plugin "${pluginId}" on reload.`, {
-                pluginId,
-                error: error.message,
-              }),
-            ),
-          );
-        }
+        yield* refreshBackend(updatedRecord, refreshed.manifest, wasActive, "on reload");
 
         notifyChanged();
         return yield* toRecordView(updatedRecord);
@@ -1687,6 +2059,14 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
 
           records.delete(pluginId);
           manifestCache.delete(pluginId);
+          const scopesInUse = new Set<string>();
+          for (const record of records.values()) {
+            const context = yield* resolveWorkspaceContext(record, yield* manifestFor(record));
+            if (context !== null) scopesInUse.add(context.scopeKey);
+          }
+          for (const scopeKey of workspaceBindings.keys()) {
+            if (!scopesInUse.has(scopeKey)) workspaceBindings.delete(scopeKey);
+          }
           yield* persistRegistry();
 
           if (existing.source.kind === "git") {
@@ -1835,7 +2215,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
       });
     }
 
-    return yield* processManager.ensureRunning(buildLaunchSpec(record, cached.manifest));
+    return yield* processManager.ensureRunning(yield* resolveLaunchSpec(record, cached.manifest));
   });
 
   const verifyHostCallback: PluginServiceShape["verifyHostCallback"] = Effect.fn(
@@ -2036,6 +2416,248 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
     return (body as Record<string, unknown>).result;
   });
 
+  const requireWorkspaceContext = Effect.fn("PluginService.requireWorkspaceContext")(function* (
+    pluginId: string,
+  ) {
+    const record = yield* requireRecord(pluginId);
+    const manifest = yield* manifestFor(record);
+    const context = yield* resolveWorkspaceContext(record, manifest);
+    if (context === null) {
+      return yield* new PluginError({
+        code: "invalid_request",
+        message: `Plugin "${pluginId}" does not declare a workspaceBinding.`,
+        status: 400,
+      });
+    }
+    return { record, manifest, context };
+  });
+
+  const resolveUserDirectory = Effect.fn("PluginService.resolveUserDirectory")(function* (
+    raw: string,
+    fieldName: string,
+  ) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || trimmed.includes("\0")) {
+      return yield* new PluginError({
+        code: "invalid_request",
+        message: `Field '${fieldName}' must be a non-empty path.`,
+        status: 400,
+      });
+    }
+    const expanded = expandWorkspaceHomePath(trimmed, homeDir, pathApi);
+    if (!pathApi.isAbsolute(expanded)) {
+      return yield* new PluginError({
+        code: "invalid_request",
+        message: `Field '${fieldName}' must be an absolute path or start with '~/'.`,
+        status: 400,
+      });
+    }
+    return pathApi.resolve(expanded);
+  });
+
+  const detectWorkspace: PluginServiceShape["detectWorkspace"] = Effect.fn(
+    "PluginService.detectWorkspace",
+  )(function* (pluginId, options) {
+    return yield* mutationLock.withPermits(1)(
+      Effect.gen(function* () {
+        const { record, manifest } = yield* requireWorkspaceContext(pluginId);
+        const result = yield* runWorkspaceDetection(record, manifest, {
+          projectDirs: options?.projectDirs ?? [],
+          onlyIfUnbound: false,
+        });
+        if (result?.autoBound) notifyChanged();
+        return {
+          plugin: yield* toRecordView(record),
+          candidates: result?.candidates ?? [],
+          autoBound: result?.autoBound ?? false,
+        } satisfies PluginWorkspaceDetectResult;
+      }),
+    );
+  });
+
+  const bindWorkspace: PluginServiceShape["bindWorkspace"] = Effect.fn(
+    "PluginService.bindWorkspace",
+  )(function* (pluginId, rawRoot) {
+    return yield* mutationLock.withPermits(1)(
+      Effect.gen(function* () {
+        const { record, context } = yield* requireWorkspaceContext(pluginId);
+        const requested = yield* resolveUserDirectory(rawRoot, "root");
+        const info = yield* fs.stat(requested).pipe(Effect.orElseSucceed(() => null));
+        if (!info || info.type !== "Directory") {
+          return yield* new PluginError({
+            code: "invalid_request",
+            message: `Directory does not exist: ${requested}`,
+            status: 400,
+          });
+        }
+        const root = yield* fs.realPath(requested).pipe(Effect.orElseSucceed(() => requested));
+        const missing = yield* withRuntime(
+          findMissingWorkspaceMarkers(root, context.binding.markers),
+        );
+        if (missing.length > 0) {
+          return yield* new PluginError({
+            code: "invalid_request",
+            message: `${root} is not a ${context.binding.label} workspace: missing ${missing.join(", ")}.`,
+            status: 400,
+          });
+        }
+        const matchedRemote = yield* withRuntime(describeWorkspaceRemote(root, context.binding));
+        yield* storeWorkspaceBinding(context.scopeKey, {
+          root,
+          source: "manual",
+          matchedRemote: matchedRemote ?? undefined,
+        });
+        notifyChanged();
+        return yield* toRecordView(record);
+      }),
+    );
+  });
+
+  const unbindWorkspace: PluginServiceShape["unbindWorkspace"] = Effect.fn(
+    "PluginService.unbindWorkspace",
+  )(function* (pluginId) {
+    return yield* mutationLock.withPermits(1)(
+      Effect.gen(function* () {
+        const { record, context } = yield* requireWorkspaceContext(pluginId);
+        if (workspaceBindings.has(context.scopeKey)) {
+          yield* storeWorkspaceBinding(context.scopeKey, null);
+          notifyChanged();
+        }
+        return yield* toRecordView(record);
+      }),
+    );
+  });
+
+  const previewWorkspaceClone: PluginServiceShape["previewWorkspaceClone"] = Effect.fn(
+    "PluginService.previewWorkspaceClone",
+  )(function* (pluginId, request) {
+    const { context } = yield* requireWorkspaceContext(pluginId);
+    const suggestion = suggestWorkspaceClone({
+      binding: context.binding,
+      collectionSourceUrl: context.sourceUrl,
+      homeDir,
+      joinPath: (...segments) => pathApi.join(...segments),
+    });
+    const rawUrl = request?.url?.trim() || suggestion.url;
+    if (!rawUrl) {
+      return yield* new PluginError({
+        code: "invalid_request",
+        message: `No repository URL is known for ${context.binding.label}; enter one to clone.`,
+        status: 400,
+      });
+    }
+    const urlCheck = validateAndNormalizeGitUrl(rawUrl);
+    if (!urlCheck.ok) {
+      return yield* new PluginError({
+        code: "invalid_request",
+        message: urlCheck.error,
+        status: 400,
+      });
+    }
+    const rawTarget = request?.targetDir?.trim() || suggestion.targetDir;
+    if (!rawTarget) {
+      return yield* new PluginError({
+        code: "invalid_request",
+        message: "Enter a target directory to clone into.",
+        status: 400,
+      });
+    }
+    const targetDir = yield* resolveUserDirectory(rawTarget, "targetDir");
+    const existing = yield* fs.readDirectory(targetDir).pipe(Effect.option);
+    const targetIsFile = yield* isExistingFile(targetDir);
+    const targetExists = targetIsFile || (Option.isSome(existing) && existing.value.length > 0);
+    return {
+      url: urlCheck.url,
+      targetDir,
+      command: ["git", ...buildWorkspaceCloneArgs(urlCheck.url, targetDir)],
+      targetExists,
+    } satisfies PluginWorkspaceClonePreview;
+  });
+
+  const cloneWorkspace: PluginServiceShape["cloneWorkspace"] = Effect.fn(
+    "PluginService.cloneWorkspace",
+  )(function* (pluginId, request) {
+    const preview = yield* previewWorkspaceClone(pluginId, request);
+    if (preview.targetExists) {
+      return yield* new PluginError({
+        code: "conflict",
+        message: `Target directory already exists and is not empty: ${preview.targetDir}. Choose it as an existing workspace or pick another directory.`,
+        status: 409,
+      });
+    }
+    yield* fs.makeDirectory(pathApi.dirname(preview.targetDir), { recursive: true }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new PluginError({
+            code: "internal_error",
+            message: `Failed to create parent directory: ${cause.message}`,
+            status: 500,
+          }),
+      ),
+    );
+    // Cloning can take minutes; only the binding step takes the mutation lock.
+    yield* withRuntime(
+      cloneWorkspaceRepository({ url: preview.url, targetDir: preview.targetDir }),
+    );
+
+    return yield* mutationLock.withPermits(1)(
+      Effect.gen(function* () {
+        const { record, context } = yield* requireWorkspaceContext(pluginId);
+        const root = yield* fs
+          .realPath(preview.targetDir)
+          .pipe(Effect.orElseSucceed(() => preview.targetDir));
+        const missing = yield* withRuntime(
+          findMissingWorkspaceMarkers(root, context.binding.markers),
+        );
+        if (missing.length > 0) {
+          return yield* new PluginError({
+            code: "invalid_request",
+            message: `Cloned into ${root}, but it is missing ${missing.join(", ")}; it was not bound.`,
+            status: 400,
+          });
+        }
+        yield* storeWorkspaceBinding(context.scopeKey, {
+          root,
+          source: "clone",
+          matchedRemote: preview.url,
+        });
+        notifyChanged();
+        return { plugin: yield* toRecordView(record), root } satisfies PluginWorkspaceCloneResult;
+      }),
+    );
+  });
+
+  // Launch enabled `startup` plugin backends in the background so server boot is never blocked.
+  // Unambiguous workspace bindings are detected first so required bindings can start too.
+  yield* Effect.gen(function* () {
+    yield* mutationLock.withPermits(1)(
+      Effect.forEach(
+        [...records.values()],
+        (record) =>
+          Effect.gen(function* () {
+            if (!record.enabled) return;
+            yield* runWorkspaceDetection(record, yield* manifestFor(record), {
+              projectDirs: [],
+              onlyIfUnbound: true,
+            });
+          }).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning(`Workspace auto-detection failed for plugin "${record.id}".`, {
+                pluginId: record.id,
+                error: error.message,
+              }),
+            ),
+          ),
+        { discard: true },
+      ),
+    );
+    yield* Effect.forEach(
+      [...records.values()],
+      (record) => maybeStartStartupBackend(record, manifestCache.get(record.id)?.manifest ?? null),
+      { concurrency: "unbounded", discard: true },
+    );
+  }).pipe(Effect.forkScoped);
+
   return PluginService.of({
     list,
     inspect,
@@ -2050,6 +2672,11 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
     verifyHostCallback,
     listEnabledMcpPlugins,
     callPluginMcpTool,
+    detectWorkspace,
+    bindWorkspace,
+    unbindWorkspace,
+    previewWorkspaceClone,
+    cloneWorkspace,
     subscribe,
   });
 });

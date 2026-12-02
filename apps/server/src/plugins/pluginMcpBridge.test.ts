@@ -56,6 +56,11 @@ function makeFakePluginService(initial: PluginService.EnabledMcpPlugin[] = []) {
     uninstall: () => Effect.die("unused"),
     readAsset: () => Effect.die("unused"),
     ensureBackendReady: () => Effect.die("unused"),
+    detectWorkspace: () => Effect.die("unused"),
+    bindWorkspace: () => Effect.die("unused"),
+    unbindWorkspace: () => Effect.die("unused"),
+    previewWorkspaceClone: () => Effect.die("unused"),
+    cloneWorkspace: () => Effect.die("unused"),
     verifyHostCallback: () => Effect.void,
     listEnabledMcpPlugins: () => Effect.sync(() => [...enabledPlugins]),
     callPluginMcpTool: (pluginId, toolName, args) => {

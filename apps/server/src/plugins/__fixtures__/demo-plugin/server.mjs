@@ -6,6 +6,7 @@ const expectedToken = process.env.CT_PLUGIN_TOKEN || "";
 const pluginId = process.env.CT_PLUGIN_ID || "demo-plugin";
 const dataDir = process.env.CT_PLUGIN_DATA_DIR || "";
 const rootDir = process.env.CT_PLUGIN_ROOT || "";
+const workspaceRoot = process.env.CT_PLUGIN_WORKSPACE_ROOT ?? null;
 
 function isAuthorized(req) {
   if (!expectedToken) return true;
@@ -64,6 +65,7 @@ const server = NodeHttp.createServer(async (req, res) => {
       },
       dataDir,
       rootDir,
+      workspaceRoot,
     });
     return;
   }

@@ -39,6 +39,7 @@ export interface PluginBackendLaunchSpec {
   readonly rootDir: string;
   readonly dataDir: string;
   readonly backend: CtPluginBackendConfig;
+  readonly workspaceRoot?: string | undefined;
   readonly hostCallback?:
     | {
         readonly url: string;
@@ -331,6 +332,7 @@ export const makePluginProcessManager = Effect.fn("plugins.makePluginProcessMana
       CT_PLUGIN_TOKEN: token,
       CT_PLUGIN_DATA_DIR: spec.dataDir,
       CT_PLUGIN_ROOT: cwdResolution.success.realRoot,
+      ...(spec.workspaceRoot !== undefined ? { CT_PLUGIN_WORKSPACE_ROOT: spec.workspaceRoot } : {}),
       ...(spec.hostCallback !== undefined && hostCallbackToken !== null
         ? {
             CT_HOST_CALLBACK_URL: spec.hostCallback.url,

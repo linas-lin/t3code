@@ -292,6 +292,43 @@ function parseInstallRequest(body: unknown): PluginInstallRequest | PluginError 
   });
 }
 
+const WORKSPACE_MAX_PROJECT_DIRS = 64;
+
+function invalidWorkspaceField(message: string): PluginError {
+  return new PluginError({ code: "invalid_request", message, status: 400 });
+}
+
+function parseWorkspaceProjectDirs(raw: unknown): ReadonlyArray<string> | PluginError {
+  if (raw === undefined) return [];
+  if (
+    !Array.isArray(raw) ||
+    raw.length > WORKSPACE_MAX_PROJECT_DIRS ||
+    raw.some((entry) => typeof entry !== "string" || entry.length === 0 || entry.includes("\0"))
+  ) {
+    return invalidWorkspaceField(
+      `Field 'projectDirs' must be an array of at most ${WORKSPACE_MAX_PROJECT_DIRS} paths.`,
+    );
+  }
+  return raw as ReadonlyArray<string>;
+}
+
+function parseWorkspaceCloneRequest(
+  body: Record<string, unknown>,
+): { readonly url?: string; readonly targetDir?: string } | PluginError {
+  for (const field of ["url", "targetDir"] as const) {
+    if (body[field] !== undefined && typeof body[field] !== "string") {
+      return invalidWorkspaceField(`Field '${field}' must be a string.`);
+    }
+  }
+  const url = typeof body.url === "string" && body.url.trim() ? body.url : undefined;
+  const targetDir =
+    typeof body.targetDir === "string" && body.targetDir.trim() ? body.targetDir : undefined;
+  return {
+    ...(url !== undefined ? { url } : {}),
+    ...(targetDir !== undefined ? { targetDir } : {}),
+  };
+}
+
 function extractRawPathname(request: HttpServerRequest.HttpServerRequest): string {
   const rawUrl = request.originalUrl || request.url;
   const withoutQuery = rawUrl.split("?", 1)[0] ?? rawUrl;
@@ -634,6 +671,74 @@ export const layer = Layer.unwrap(
       }),
     );
 
+    const workspaceRoute = (
+      action: string,
+      handle: (
+        pluginId: string,
+        body: Record<string, unknown>,
+      ) => Effect.Effect<unknown, PluginError> | PluginError,
+    ) =>
+      HttpRouter.add(
+        "POST",
+        `${ROUTE_PREFIX}/:id/workspace/${action}`,
+        Effect.gen(function* () {
+          yield* requireOperateSession;
+          const params = yield* HttpRouter.params;
+          const pluginId = params.id;
+          if (!pluginId) {
+            return jsonNoStore({ error: "Missing plugin id.", code: "invalid_request" }, 400);
+          }
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const body = yield* request.json.pipe(Effect.orElseSucceed(() => ({})));
+          if (!isRecord(body)) {
+            return jsonNoStore({ error: "Invalid request body.", code: "invalid_request" }, 400);
+          }
+          const handled = handle(pluginId, body);
+          if (isPluginError(handled)) {
+            return pluginErrorResponse(handled);
+          }
+          return yield* handled.pipe(
+            Effect.map((result) => jsonNoStore(result)),
+            Effect.catchTags({
+              PluginError: (error) => Effect.succeed(pluginErrorResponse(error)),
+            }),
+          );
+        }),
+      );
+
+    const workspaceDetectRoute = workspaceRoute("detect", (pluginId, body) => {
+      const projectDirs = parseWorkspaceProjectDirs(body.projectDirs);
+      if (isPluginError(projectDirs)) return projectDirs;
+      return service.detectWorkspace(pluginId, { projectDirs });
+    });
+    const workspaceBindRoute = workspaceRoute("bind", (pluginId, body) => {
+      if (typeof body.root !== "string" || body.root.trim().length === 0) {
+        return invalidWorkspaceField("Field 'root' must be a non-empty string.");
+      }
+      return service.bindWorkspace(pluginId, body.root).pipe(Effect.map((plugin) => ({ plugin })));
+    });
+    const workspaceUnbindRoute = workspaceRoute("unbind", (pluginId) =>
+      service.unbindWorkspace(pluginId).pipe(Effect.map((plugin) => ({ plugin }))),
+    );
+    const workspaceClonePreviewRoute = workspaceRoute("clone/preview", (pluginId, body) => {
+      const cloneRequest = parseWorkspaceCloneRequest(body);
+      if (isPluginError(cloneRequest)) return cloneRequest;
+      return service.previewWorkspaceClone(pluginId, cloneRequest);
+    });
+    const workspaceCloneRoute = workspaceRoute("clone", (pluginId, body) => {
+      if (body.confirm !== true) {
+        return invalidWorkspaceField(
+          "Cloning requires explicit confirmation ('confirm: true') after previewing the command.",
+        );
+      }
+      const cloneRequest = parseWorkspaceCloneRequest(body);
+      if (isPluginError(cloneRequest)) return cloneRequest;
+      if (cloneRequest.url === undefined || cloneRequest.targetDir === undefined) {
+        return invalidWorkspaceField("Clone requires the previewed 'url' and 'targetDir'.");
+      }
+      return service.cloneWorkspace(pluginId, cloneRequest);
+    });
+
     const assetsRoute = HttpRouter.add(
       "GET",
       `${ROUTE_PREFIX}/:id/assets/*`,
@@ -685,6 +790,11 @@ export const layer = Layer.unwrap(
       updateRoute,
       reloadRoute,
       uninstallRoute,
+      workspaceDetectRoute,
+      workspaceBindRoute,
+      workspaceUnbindRoute,
+      workspaceClonePreviewRoute,
+      workspaceCloneRoute,
       assetsRoute,
       ...apiWildcardRoutes,
       ...apiRootRoutes,
