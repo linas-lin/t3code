@@ -229,8 +229,42 @@ export async function executePluginWorkspaceSearch(options: {
     activePluginId,
   });
 
-  if (!trimmed || signal.aborted) {
+  if (signal.aborted) {
     return { query: trimmed, pluginMatches, groups: [] };
+  }
+
+  if (!trimmed) {
+    if (scope !== "current" || activePluginId === null) {
+      return { query: trimmed, pluginMatches, groups: [] };
+    }
+    const activeTargets = orderSearchablePlugins({
+      plugins,
+      orderedTabPlugins,
+      runtimeById,
+      scope: "current",
+      activePluginId,
+    });
+    if (activeTargets.length === 0) {
+      return { query: trimmed, pluginMatches, groups: [] };
+    }
+    const settled = await Promise.all(
+      activeTargets.map((plugin) =>
+        runSinglePluginSearch({
+          plugin,
+          runtime: runtimeById[plugin.id]!,
+          query: "",
+          activePluginId,
+          signal,
+          timeoutMs,
+          limit: limitPerPlugin,
+        }),
+      ),
+    );
+    return {
+      query: trimmed,
+      pluginMatches,
+      groups: settled.filter((group) => group.items.length > 0),
+    };
   }
 
   const targets = orderSearchablePlugins({
@@ -309,15 +343,48 @@ export function CtPluginsSearchBox({
 
   const effectiveScope: PluginSearchScope = activePluginId === null ? "all" : scope;
   const trimmedQuery = query.trim();
-  const currentSearchKey =
-    open && trimmedQuery.length > 0
-      ? `${effectiveScope}:${activePluginId ?? ""}:${trimmedQuery}`
-      : null;
+  const activePluginSearchable =
+    activePluginId !== null &&
+    plugins.some((plugin) => plugin.id === activePluginId && plugin.enabled) &&
+    runtimeById[activePluginId]?.status === "loaded" &&
+    typeof runtimeById[activePluginId]?.registration?.search?.search === "function";
+  const searchablePluginIdsKey = plugins
+    .filter(
+      (plugin) =>
+        plugin.enabled &&
+        runtimeById[plugin.id]?.status === "loaded" &&
+        typeof runtimeById[plugin.id]?.registration?.search?.search === "function",
+    )
+    .map((plugin) => plugin.id)
+    .join(",");
+  const currentSearchKey = !open
+    ? null
+    : trimmedQuery.length > 0
+      ? `${effectiveScope}:${activePluginId ?? ""}:${trimmedQuery}:${searchablePluginIdsKey}`
+      : activePluginSearchable
+        ? `empty:${activePluginId}:${searchablePluginIdsKey}`
+        : null;
   const response =
     currentSearchKey !== null && resolvedSearch?.key === currentSearchKey
       ? resolvedSearch.response
       : null;
   const searching = currentSearchKey !== null && response === null;
+  const searchContextRef = useRef({
+    plugins,
+    orderedTabPlugins,
+    runtimeById,
+    activePluginId,
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest workspace snapshot readable by debounced search without aborting in-flight queries on unrelated store updates
+  useEffect(() => {
+    searchContextRef.current = {
+      plugins,
+      orderedTabPlugins,
+      runtimeById,
+      activePluginId,
+    };
+  }, [plugins, orderedTabPlugins, runtimeById, activePluginId]);
   const isMac = isMacPlatform();
   const activeSearchPlaceholder =
     activePluginId !== null
@@ -383,36 +450,39 @@ export function CtPluginsSearchBox({
     const controller = new AbortController();
     abortRef.current = controller;
     const expectedKey = currentSearchKey;
+    const isEmptyCandidateSearch = trimmedQuery.length === 0;
 
-    const timer = setTimeout(() => {
+    const runSearch = () => {
+      const ctx = searchContextRef.current;
       void executePluginWorkspaceSearch({
         query: trimmedQuery,
-        scope: effectiveScope,
-        plugins,
-        orderedTabPlugins,
-        runtimeById,
-        activePluginId,
+        scope: isEmptyCandidateSearch ? "current" : effectiveScope,
+        plugins: ctx.plugins,
+        orderedTabPlugins: ctx.orderedTabPlugins,
+        runtimeById: ctx.runtimeById,
+        activePluginId: ctx.activePluginId,
         signal: controller.signal,
       }).then((nextResponse) => {
         if (controller.signal.aborted || searchSeqRef.current !== seq) return;
         setResolvedSearch({ key: expectedKey, response: nextResponse });
         setHighlightedIndex(0);
       });
-    }, PLUGIN_SEARCH_DEBOUNCE_MS);
+    };
+
+    if (isEmptyCandidateSearch) {
+      runSearch();
+      return () => {
+        controller.abort();
+      };
+    }
+
+    const timer = setTimeout(runSearch, PLUGIN_SEARCH_DEBOUNCE_MS);
 
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [
-    currentSearchKey,
-    trimmedQuery,
-    effectiveScope,
-    plugins,
-    orderedTabPlugins,
-    runtimeById,
-    activePluginId,
-  ]);
+  }, [currentSearchKey, trimmedQuery, effectiveScope]);
 
   const emptyQuickSwitchMatches =
     trimmedQuery.length === 0
@@ -427,10 +497,21 @@ export function CtPluginsSearchBox({
 
   const activePluginMatches =
     trimmedQuery.length === 0 ? emptyQuickSwitchMatches : (response?.pluginMatches ?? []);
-  const activeSearchGroups = trimmedQuery.length === 0 ? [] : (response?.groups ?? []);
+  const activeSearchGroups = response?.groups ?? [];
 
   const rows: SearchActionRow[] = [];
   if (trimmedQuery.length === 0) {
+    for (const group of activeSearchGroups) {
+      for (const item of group.items) {
+        rows.push({
+          kind: "search-item",
+          key: `item:${group.pluginId}:${item.id}`,
+          pluginId: group.pluginId,
+          isTabPlugin: group.isTabPlugin,
+          item,
+        });
+      }
+    }
     for (const match of activePluginMatches) {
       rows.push({ kind: "switch-plugin", key: `switch:${match.plugin.id}`, match });
     }
@@ -526,6 +607,76 @@ export function CtPluginsSearchBox({
   };
 
   const settingsRowIndex = rowIndexByKey.get("action:open-settings") ?? -1;
+
+  const renderSearchGroup = (group: PluginSearchGroupResult) => (
+    <div
+      key={group.pluginId}
+      data-slot="ct-plugins-search-group"
+      data-plugin-id={group.pluginId}
+      className="space-y-0.5"
+    >
+      <div className="flex items-center gap-1.5 px-2 py-1 text-3xs font-medium text-muted-foreground">
+        <PluginIcon name={group.pluginIcon} className="size-3 shrink-0" />
+        <span className="truncate">{group.pluginLabel}</span>
+      </div>
+      {group.items.map((item) => {
+        const index = rowIndexByKey.get(`item:${group.pluginId}:${item.id}`) ?? -1;
+        const isHighlighted = index === clampedHighlight;
+        return (
+          <button
+            key={`${group.pluginId}:${item.id}`}
+            type="button"
+            role="option"
+            aria-selected={isHighlighted}
+            data-slot="ct-plugins-search-item"
+            data-plugin-id={group.pluginId}
+            data-item-id={item.id}
+            onMouseEnter={() => setHighlightedIndex(index)}
+            onClick={() =>
+              executeRow({
+                kind: "search-item",
+                key: `item:${group.pluginId}:${item.id}`,
+                pluginId: group.pluginId,
+                isTabPlugin: group.isTabPlugin,
+                item,
+              })
+            }
+            className={cn(
+              "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
+              isHighlighted ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
+            )}
+          >
+            <span className="flex min-w-0 flex-1 items-center gap-2">
+              <PluginIcon
+                name={item.icon ?? group.pluginIcon}
+                className="size-3.5 shrink-0 text-muted-foreground"
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium">{item.title}</span>
+                {item.subtitle ? (
+                  <span className="block truncate text-3xs text-muted-foreground">
+                    {item.subtitle}
+                  </span>
+                ) : null}
+              </span>
+            </span>
+            <span className="flex shrink-0 items-center gap-1.5">
+              {item.category ? (
+                <span className="rounded bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">
+                  {item.category}
+                </span>
+              ) : null}
+              {item.badge ? (
+                <span className="rounded border border-border/70 px-1.5 py-0.5 text-3xs text-foreground">
+                  {item.badge}
+                </span>
+              ) : null}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
 
   return (
     <div
@@ -642,9 +793,20 @@ export function CtPluginsSearchBox({
 
           <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
             {trimmedQuery.length === 0 ? (
-              <div className="space-y-1">
+              <div className="space-y-1.5">
+                {activeSearchGroups.length > 0 ? (
+                  <div className="space-y-1">
+                    {activeSearchGroups.map((group) => renderSearchGroup(group))}
+                  </div>
+                ) : null}
+
                 {activePluginMatches.length > 0 ? (
-                  <div className="space-y-0.5">
+                  <div
+                    className={cn(
+                      "space-y-0.5",
+                      activeSearchGroups.length > 0 && "border-t border-border/50 pt-1",
+                    )}
+                  >
                     <div className="px-2 py-1 text-3xs font-medium text-muted-foreground">
                       {gt("Quick switch plugins")}
                     </div>
@@ -767,77 +929,7 @@ export function CtPluginsSearchBox({
                   </div>
                 ) : null}
 
-                {activeSearchGroups.map((group) => (
-                  <div
-                    key={group.pluginId}
-                    data-slot="ct-plugins-search-group"
-                    data-plugin-id={group.pluginId}
-                    className="space-y-0.5"
-                  >
-                    <div className="flex items-center gap-1.5 px-2 py-1 text-3xs font-medium text-muted-foreground">
-                      <PluginIcon name={group.pluginIcon} className="size-3 shrink-0" />
-                      <span className="truncate">{group.pluginLabel}</span>
-                    </div>
-                    {group.items.map((item) => {
-                      const index = rowIndexByKey.get(`item:${group.pluginId}:${item.id}`) ?? -1;
-                      const isHighlighted = index === clampedHighlight;
-                      return (
-                        <button
-                          key={`${group.pluginId}:${item.id}`}
-                          type="button"
-                          role="option"
-                          aria-selected={isHighlighted}
-                          data-slot="ct-plugins-search-item"
-                          data-plugin-id={group.pluginId}
-                          data-item-id={item.id}
-                          onMouseEnter={() => setHighlightedIndex(index)}
-                          onClick={() =>
-                            executeRow({
-                              kind: "search-item",
-                              key: `item:${group.pluginId}:${item.id}`,
-                              pluginId: group.pluginId,
-                              isTabPlugin: group.isTabPlugin,
-                              item,
-                            })
-                          }
-                          className={cn(
-                            "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
-                            isHighlighted
-                              ? "bg-accent text-accent-foreground"
-                              : "hover:bg-accent/60",
-                          )}
-                        >
-                          <span className="flex min-w-0 flex-1 items-center gap-2">
-                            <PluginIcon
-                              name={item.icon ?? group.pluginIcon}
-                              className="size-3.5 shrink-0 text-muted-foreground"
-                            />
-                            <span className="min-w-0 flex-1">
-                              <span className="block truncate font-medium">{item.title}</span>
-                              {item.subtitle ? (
-                                <span className="block truncate text-3xs text-muted-foreground">
-                                  {item.subtitle}
-                                </span>
-                              ) : null}
-                            </span>
-                          </span>
-                          <span className="flex shrink-0 items-center gap-1.5">
-                            {item.category ? (
-                              <span className="rounded bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">
-                                {item.category}
-                              </span>
-                            ) : null}
-                            {item.badge ? (
-                              <span className="rounded border border-border/70 px-1.5 py-0.5 text-3xs text-foreground">
-                                {item.badge}
-                              </span>
-                            ) : null}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ))}
+                {activeSearchGroups.map((group) => renderSearchGroup(group))}
 
                 {!searching && rows.length === 0 ? (
                   <div

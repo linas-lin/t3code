@@ -463,4 +463,84 @@ describe("CtPluginsSearchBox search engine & UI", () => {
       process.off("unhandledRejection", onUnhandledRejection);
     }
   });
+
+  it("loads and renders empty-query candidate items for the active plugin immediately on focus", async () => {
+    vi.useFakeTimers();
+    const onSelectPlugin = vi.fn();
+    const onOpenSettings = vi.fn();
+    const onCandidateSelect = vi.fn();
+    const activeSearchSpy = vi.fn(async (q: string) =>
+      q === ""
+        ? [
+            {
+              id: "recent-1",
+              title: "BLUE-101 Fix top bar",
+              subtitle: "In Progress",
+              onSelect: onCandidateSelect,
+            },
+          ]
+        : [],
+    );
+    const otherSearchSpy = vi.fn(async () => [
+      { id: "other-1", title: "Other plugin item", onSelect: vi.fn() },
+    ]);
+
+    const pA = makePlugin("ct-tasks", "Tasks");
+    const pB = makePlugin("ct-inbox", "Inbox");
+    const runtimeById: Record<string, PluginRuntimeEntry> = {
+      "ct-tasks": makeRuntime({
+        mainView: { Component: () => null },
+        search: { search: activeSearchSpy },
+      }),
+      "ct-inbox": makeRuntime({
+        mainView: { Component: () => null },
+        search: { search: otherSearchSpy },
+      }),
+    };
+
+    const props: CtPluginsSearchBoxProps = {
+      isWorkspaceActive: true,
+      plugins: [pA, pB],
+      orderedTabPlugins: [pA, pB],
+      runtimeById,
+      activePluginId: "ct-tasks",
+      onSelectPlugin,
+      onOpenSettings,
+    };
+
+    const renderBox = () => {
+      hookRuntime.beginRender();
+      return CtPluginsSearchBox(props);
+    };
+
+    let tree = renderBox();
+    const input = findElements(
+      tree,
+      (el) => el.props["data-slot"] === "ct-plugins-search-input",
+    )[0]!;
+    (input.props.onFocus as () => void)();
+
+    tree = renderBox();
+    const cleanup = hookRuntime.flushEffects();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(activeSearchSpy).toHaveBeenCalledWith(
+      "",
+      expect.objectContaining({ activePluginId: "ct-tasks" }),
+    );
+    expect(otherSearchSpy).not.toHaveBeenCalled();
+
+    tree = renderBox();
+    const candidateItems = findElements(
+      tree,
+      (el) => el.props["data-slot"] === "ct-plugins-search-item",
+    );
+    expect(candidateItems).toHaveLength(1);
+    expect(candidateItems[0]?.props["data-item-id"]).toBe("recent-1");
+
+    (candidateItems[0]!.props.onClick as () => void)();
+    await Promise.resolve();
+    expect(onCandidateSelect).toHaveBeenCalledTimes(1);
+    cleanup();
+  });
 });
