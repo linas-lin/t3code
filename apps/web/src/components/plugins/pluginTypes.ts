@@ -127,6 +127,64 @@ export interface CtPluginManifest {
       }
     | undefined;
   readonly mcp?: CtPluginMcpConfig | undefined;
+  readonly workspaceBinding?: CtPluginWorkspaceBindingDeclaration | undefined;
+}
+
+export interface CtPluginWorkspaceBindingDeclaration {
+  readonly required?: boolean | undefined;
+  readonly label?: string | undefined;
+  readonly repo?: ReadonlyArray<string> | undefined;
+  readonly markers?: ReadonlyArray<string> | undefined;
+  readonly onboarding?: string | undefined;
+  readonly cloneDefaultDir?: string | undefined;
+}
+
+export type PluginWorkspaceBindingStatus = "bound" | "unbound" | "invalid";
+
+/** Host-resolved binding state; `root` is exposed to the backend as `CT_PLUGIN_WORKSPACE_ROOT`. */
+export interface PluginWorkspaceBindingView {
+  readonly declared: true;
+  readonly required: boolean;
+  readonly label: string;
+  readonly scope: "collection" | "plugin";
+  readonly scopeKey: string;
+  readonly status: PluginWorkspaceBindingStatus;
+  readonly root: string | null;
+  readonly matchedRemote: string | null;
+  readonly bindingSource: "auto" | "manual" | "clone" | null;
+  readonly invalidReason: string | null;
+  readonly repos: ReadonlyArray<string>;
+  readonly markers: ReadonlyArray<string>;
+  readonly onboarding: string | null;
+  readonly onboardingAvailable: boolean;
+  readonly suggestedCloneUrl: string | null;
+  readonly suggestedCloneDir: string | null;
+  readonly affectedPluginIds: ReadonlyArray<string>;
+}
+
+export interface PluginWorkspaceCandidate {
+  readonly root: string;
+  readonly matchedRemote: string | null;
+  readonly rank: "exact" | "name" | "markers";
+  readonly origin: "install" | "binding" | "project" | "scan";
+}
+
+export interface PluginWorkspaceDetectResponse {
+  readonly plugin: PluginRecordView;
+  readonly candidates: ReadonlyArray<PluginWorkspaceCandidate>;
+  readonly autoBound: boolean;
+}
+
+export interface PluginWorkspaceClonePreview {
+  readonly url: string;
+  readonly targetDir: string;
+  readonly command: ReadonlyArray<string>;
+  readonly targetExists: boolean;
+}
+
+export interface PluginWorkspaceCloneResponse {
+  readonly plugin: PluginRecordView;
+  readonly root: string;
 }
 
 export type PluginRecordSource =
@@ -164,6 +222,8 @@ export interface PluginRecordView {
     readonly error: string | null;
     readonly startedAt: string | null;
   };
+  /** Absent when the connected server predates workspace bindings. */
+  readonly workspaceBinding?: PluginWorkspaceBindingView | null | undefined;
 }
 
 export interface PluginListResponse {

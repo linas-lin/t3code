@@ -33,6 +33,8 @@ import {
   usePluginStore,
 } from "./pluginStore";
 import { PLUGIN_UI_KIT } from "./pluginUiKit";
+import { isPluginWorkspaceBlocked } from "./pluginWorkspace";
+import { PluginWorkspaceBindingCard } from "./PluginWorkspaceBindingCard";
 
 export type PluginRouteSearch = Record<string, string>;
 
@@ -168,7 +170,7 @@ export function CtPluginsWorkspaceShell({
   }, [showSettingsOverlay, canCloseSettings, closeWorkspaceSettings]);
 
   const keepAliveEntries = plugins.flatMap((plugin) => {
-    if (!plugin.enabled) return [];
+    if (!plugin.enabled || isPluginWorkspaceBlocked(plugin)) return [];
     const runtime = runtimeById[plugin.id];
     const mainView = runtime?.registration?.mainView;
     if (runtime?.status !== "loaded" || !mainView?.keepAlive || !runtime.host) return [];
@@ -248,6 +250,35 @@ export function CtPluginsWorkspaceShell({
 
     const plugin = activePluginRecord;
     const runtime = activePluginRuntime;
+
+    if (plugin?.enabled && plugin.workspaceBinding && isPluginWorkspaceBlocked(plugin)) {
+      return (
+        <div
+          data-slot="ct-plugin-workspace-required"
+          data-plugin-id={plugin.id}
+          className="flex flex-1 items-start justify-center overflow-y-auto scrollbar-gutter-both p-6 pt-16"
+        >
+          <div className="w-full max-w-xl space-y-3">
+            <div className="space-y-1 text-center">
+              <h2 className="text-sm font-semibold text-foreground">
+                {gt("{name} needs a workspace", { name: plugin.manifest?.name ?? plugin.id })}
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                {gt("Bind a local checkout of {label} so this plugin's backend can start.", {
+                  label: plugin.workspaceBinding.label,
+                })}
+              </p>
+            </div>
+            <PluginWorkspaceBindingCard
+              key={plugin.workspaceBinding.scopeKey}
+              plugin={plugin}
+              binding={plugin.workspaceBinding}
+            />
+          </div>
+        </div>
+      );
+    }
+
     const availableContainers =
       plugin?.enabled && runtime?.status === "loaded"
         ? resolvePluginAvailableContainers(runtime.registration, plugin.manifest)

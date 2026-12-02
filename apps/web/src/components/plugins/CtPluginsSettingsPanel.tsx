@@ -33,6 +33,7 @@ import {
 import { shortcutLabelForPluginToggle } from "./pluginKeybindings";
 import { PluginNotificationIndicator, PluginStatusDot } from "./pluginNotificationBadge";
 import { PluginIcon } from "./pluginRuntime";
+import { PluginWorkspaceBindingCard } from "./PluginWorkspaceBindingCard";
 import {
   resolveOrderedTabPlugins,
   resolvePluginTabMeta,
@@ -529,6 +530,14 @@ export function CtPluginsSettingsPanel({
                   <span>{gt("Reload")}</span>
                 </Button>
               </div>
+
+              {selectedPlugin.workspaceBinding ? (
+                <PluginWorkspaceBindingCard
+                  key={selectedPlugin.workspaceBinding.scopeKey}
+                  plugin={selectedPlugin}
+                  binding={selectedPlugin.workspaceBinding}
+                />
+              ) : null}
 
               {selectedPluginRuntime?.status === "loaded" &&
               selectedPluginRuntime.registration?.settings?.Component &&

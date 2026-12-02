@@ -9,6 +9,9 @@ import type {
   PluginSingleResponse,
   PluginUninstallResponse,
   PluginUpdateResponse,
+  PluginWorkspaceClonePreview,
+  PluginWorkspaceCloneResponse,
+  PluginWorkspaceDetectResponse,
 } from "./pluginTypes";
 
 const PLUGINS_ROUTE_PREFIX = "/api/plugins";
@@ -116,6 +119,54 @@ export function uninstallPlugin(
   return requestPluginJson<PluginUninstallResponse>(`/${encodeURIComponent(pluginId)}/uninstall`, {
     method: "POST",
     body: options,
+  });
+}
+
+function workspacePath(pluginId: string, action: string): string {
+  return `/${encodeURIComponent(pluginId)}/workspace/${action}`;
+}
+
+export function detectPluginWorkspace(
+  pluginId: string,
+  options: { readonly projectDirs?: ReadonlyArray<string> } = {},
+): Promise<PluginWorkspaceDetectResponse> {
+  return requestPluginJson<PluginWorkspaceDetectResponse>(workspacePath(pluginId, "detect"), {
+    method: "POST",
+    body: options,
+  });
+}
+
+export function bindPluginWorkspace(pluginId: string, root: string): Promise<PluginSingleResponse> {
+  return requestPluginJson<PluginSingleResponse>(workspacePath(pluginId, "bind"), {
+    method: "POST",
+    body: { root },
+  });
+}
+
+export function unbindPluginWorkspace(pluginId: string): Promise<PluginSingleResponse> {
+  return requestPluginJson<PluginSingleResponse>(workspacePath(pluginId, "unbind"), {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function previewPluginWorkspaceClone(
+  pluginId: string,
+  request: { readonly url?: string; readonly targetDir?: string },
+): Promise<PluginWorkspaceClonePreview> {
+  return requestPluginJson<PluginWorkspaceClonePreview>(workspacePath(pluginId, "clone/preview"), {
+    method: "POST",
+    body: request,
+  });
+}
+
+export function clonePluginWorkspace(
+  pluginId: string,
+  request: { readonly url: string; readonly targetDir: string },
+): Promise<PluginWorkspaceCloneResponse> {
+  return requestPluginJson<PluginWorkspaceCloneResponse>(workspacePath(pluginId, "clone"), {
+    method: "POST",
+    body: { ...request, confirm: true },
   });
 }
 

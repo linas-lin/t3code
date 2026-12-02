@@ -812,6 +812,23 @@ function PluginRowCard({
                   {gt("Backend: {status}", { status: plugin.backend.status })}
                 </Badge>
               ) : null}
+              {plugin.workspaceBinding ? (
+                <Badge
+                  variant={
+                    plugin.workspaceBinding.status === "bound"
+                      ? "success"
+                      : plugin.workspaceBinding.required
+                        ? "warning"
+                        : "secondary"
+                  }
+                  size="sm"
+                  data-slot="plugin-workspace-badge"
+                >
+                  {plugin.workspaceBinding.status === "bound"
+                    ? gt("Workspace bound")
+                    : gt("Workspace needed")}
+                </Badge>
+              ) : null}
               {manifest?.ui?.entry && !plugin.uiReady ? (
                 <Badge variant="warning" size="sm">
                   {gt("UI not built")}

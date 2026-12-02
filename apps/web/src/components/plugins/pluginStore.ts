@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { m } from "~/i18n/messages";
 
 import {
+  detectPluginWorkspace as detectPluginWorkspaceApi,
   inspectPluginSource as inspectPluginSourceApi,
   installPlugin as installPluginApi,
   listPlugins as listPluginsApi,
@@ -12,7 +13,11 @@ import {
   uninstallPlugin as uninstallPluginApi,
   updatePlugin as updatePluginApi,
 } from "./pluginClient";
-import { createPluginHostSdk, syncPluginAvailabilitySnapshot } from "./pluginHostBridge";
+import {
+  createPluginHostSdk,
+  listHostProjectDirs,
+  syncPluginAvailabilitySnapshot,
+} from "./pluginHostBridge";
 import { pluginIntercom, type TargetPluginLookup } from "./pluginIntercom";
 import {
   activatePluginRecord,
@@ -39,6 +44,8 @@ import type {
   PluginUserLayoutPreferences,
   PluginViewContainer,
   PluginVisibilitySlot,
+  PluginWorkspaceCandidate,
+  PluginWorkspaceDetectResponse,
 } from "./pluginTypes";
 
 export const PLUGIN_LAYOUT_STORAGE_KEY = "t3code:plugins:layout:v1";
@@ -615,6 +622,7 @@ export interface PluginStoreDeps {
   readonly updatePlugin: typeof updatePluginApi;
   readonly reloadPluginRemote: typeof reloadPluginRemoteApi;
   readonly uninstallPlugin: typeof uninstallPluginApi;
+  readonly detectPluginWorkspace: typeof detectPluginWorkspaceApi;
   readonly activatePluginRecord: (options: ActivatePluginOptions) => Promise<LoadedPluginInstance>;
 }
 
@@ -626,6 +634,7 @@ const DEFAULT_DEPS: PluginStoreDeps = {
   updatePlugin: updatePluginApi,
   reloadPluginRemote: reloadPluginRemoteApi,
   uninstallPlugin: uninstallPluginApi,
+  detectPluginWorkspace: detectPluginWorkspaceApi,
   activatePluginRecord,
 };
 
@@ -636,6 +645,7 @@ export function __setPluginStoreDepsForTests(overrides: Partial<PluginStoreDeps>
 }
 
 const activeInstances = new Map<string, LoadedPluginInstance>();
+const autoDetectedWorkspaceScopes = new Set<string>();
 const inFlightLoads = new Map<string, Promise<void>>();
 const loadGenerationById = new Map<string, number>();
 const navigateListenersById = new Map<string, Set<(nav: PluginNavigationEvent) => void>>();
@@ -684,12 +694,19 @@ export interface PluginStoreState {
   readonly layoutPreferencesById: Readonly<Record<string, PluginUserLayoutPreferences>>;
   readonly workspacePreferences: CtPluginsWorkspacePreferences;
   readonly workspaceSettingsOpen: boolean;
+  /** Latest detection candidates per workspace binding scope. */
+  readonly workspaceCandidatesByScope: Readonly<
+    Record<string, ReadonlyArray<PluginWorkspaceCandidate>>
+  >;
   readonly refreshPlugins: () => Promise<ReadonlyArray<PluginRecordView>>;
   readonly syncLoadedPlugins: (
     records?: ReadonlyArray<PluginRecordView>,
     options?: { readonly forceReloadIds?: ReadonlySet<string> },
   ) => Promise<void>;
   readonly reloadPlugin: (pluginId: string) => Promise<void>;
+  /** A binding is shared across a collection, so every record is refreshed and affected UIs reload. */
+  readonly refreshAfterWorkspaceChange: (pluginIds: ReadonlyArray<string>) => Promise<void>;
+  readonly detectWorkspace: (pluginId: string) => Promise<PluginWorkspaceDetectResponse>;
   readonly enablePlugin: (pluginId: string, enabled: boolean) => Promise<PluginRecordView>;
   readonly inspectPluginSource: (request: PluginInspectRequest) => Promise<PluginInspectResult>;
   readonly installPlugin: (request: PluginInstallRequest) => Promise<PluginRecordView>;
@@ -1135,6 +1152,19 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     }
   };
 
+  // The server already detects on install and boot; this one-shot retry adds this client's open projects.
+  const autoDetectUnboundWorkspaces = (records: ReadonlyArray<PluginRecordView>): void => {
+    for (const record of records) {
+      const binding = record.workspaceBinding;
+      if (!record.enabled || !binding || binding.status === "bound") continue;
+      if (autoDetectedWorkspaceScopes.has(binding.scopeKey)) continue;
+      autoDetectedWorkspaceScopes.add(binding.scopeKey);
+      void get()
+        .detectWorkspace(record.id)
+        .catch(() => undefined);
+    }
+  };
+
   return {
     plugins: [],
     initialized: false,
@@ -1149,6 +1179,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     layoutPreferencesById: initialLayout.layoutPreferencesById,
     workspacePreferences: initialWorkspacePreferences,
     workspaceSettingsOpen: false,
+    workspaceCandidatesByScope: {},
 
     refreshPlugins: async () => {
       set({ loadingList: true, listError: null });
@@ -1162,6 +1193,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
           listError: null,
         });
         await get().syncLoadedPlugins(plugins);
+        autoDetectUnboundWorkspaces(plugins);
         return plugins;
       } catch (error) {
         set({
@@ -1268,6 +1300,31 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
         await deactivateLocalPlugin(pluginId);
         await get().syncLoadedPlugins(nextPlugins);
       }
+    },
+
+    refreshAfterWorkspaceChange: async (pluginIds) => {
+      const response = await storeDeps.listPlugins();
+      set({ plugins: response.plugins, initialized: true, listError: null });
+      await get().syncLoadedPlugins(response.plugins, { forceReloadIds: new Set(pluginIds) });
+    },
+
+    detectWorkspace: async (pluginId) => {
+      const response = await storeDeps.detectPluginWorkspace(pluginId, {
+        projectDirs: listHostProjectDirs(),
+      });
+      const binding = response.plugin.workspaceBinding;
+      if (binding) {
+        set((state) => ({
+          workspaceCandidatesByScope: {
+            ...state.workspaceCandidatesByScope,
+            [binding.scopeKey]: response.candidates,
+          },
+        }));
+        if (response.autoBound) {
+          await get().refreshAfterWorkspaceChange(binding.affectedPluginIds);
+        }
+      }
+      return response;
     },
 
     enablePlugin: async (pluginId, enabled) => {
@@ -1818,6 +1875,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
       navigateListenersById.clear();
       pendingNavigationById.clear();
       pluginIntercom.resetForTests();
+      autoDetectedWorkspaceScopes.clear();
       syncPluginAvailabilitySnapshot([]);
       navSequence = 0;
       clearPersistedPluginLayout();
@@ -1836,6 +1894,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
         layoutPreferencesById: {},
         workspacePreferences: DEFAULT_WORKSPACE_PREFERENCES,
         workspaceSettingsOpen: false,
+        workspaceCandidatesByScope: {},
       });
     },
   };

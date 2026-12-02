@@ -631,6 +631,15 @@ export function syncPluginAvailabilitySnapshot(next: ReadonlyArray<PluginAvailab
   pluginHostBridge.setAvailability(next);
 }
 
+/** Host-owned UI (e.g. workspace onboarding) reuses the same thread path as plugin `threads.start`. */
+export function startHostThread(req: PluginStartThreadRequest): Promise<PluginStartThreadResult> {
+  return pluginHostBridge.actions.startThread(req);
+}
+
+export function listHostProjectDirs(): ReadonlyArray<string> {
+  return pluginHostBridge.getWorkspace().projects.map((project) => project.cwd);
+}
+
 export interface CreatePluginHostSdkHooks {
   readonly setNotification: (summary: PluginNotificationSummary | null) => void;
   readonly subscribeNavigate: (handler: (nav: PluginNavigationEvent) => void) => () => void;

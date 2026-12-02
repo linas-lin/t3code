@@ -121,12 +121,20 @@ import { CtPluginsSettingsPanel } from "./CtPluginsSettingsPanel";
 import { CtPluginsWorkspaceShell } from "./CtPluginsWorkspaceShell";
 import type { ActivatePluginOptions, LoadedPluginInstance } from "./pluginRuntime";
 import { __setPluginStoreDepsForTests, usePluginStore } from "./pluginStore";
-import type { CtPluginRegistration, PluginRecordView } from "./pluginTypes";
+import type {
+  CtPluginRegistration,
+  PluginRecordView,
+  PluginWorkspaceBindingView,
+} from "./pluginTypes";
 
 function makePlugin(
   id: string,
   label: string,
-  options: { readonly hasTab?: boolean; readonly enabled?: boolean } = {},
+  options: {
+    readonly hasTab?: boolean;
+    readonly enabled?: boolean;
+    readonly workspaceBinding?: PluginWorkspaceBindingView;
+  } = {},
 ): PluginRecordView {
   const { hasTab = true, enabled = true } = options;
   return {
@@ -156,6 +164,7 @@ function makePlugin(
       error: null,
       startedAt: null,
     },
+    ...(options.workspaceBinding ? { workspaceBinding: options.workspaceBinding } : {}),
   };
 }
 
@@ -170,6 +179,11 @@ async function seedPlugins(
     listPlugins: async () => ({
       apiVersion: 1,
       plugins: items.map((item) => item.record),
+    }),
+    detectPluginWorkspace: async (pluginId) => ({
+      plugin: byId.get(pluginId)!.record,
+      candidates: [],
+      autoBound: false,
     }),
     activatePluginRecord: async (options: ActivatePluginOptions): Promise<LoadedPluginInstance> => {
       const match = byId.get(options.record.id)!;
@@ -403,5 +417,143 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
     )[0]!;
     (closeBtn.props.onClick as () => void)();
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  const workspaceBinding = (
+    overrides: Partial<PluginWorkspaceBindingView> = {},
+  ): PluginWorkspaceBindingView => ({
+    declared: true,
+    required: true,
+    label: "ct-studio",
+    scope: "collection",
+    scopeKey: "repo:abc",
+    status: "unbound",
+    root: null,
+    matchedRemote: null,
+    bindingSource: null,
+    invalidReason: null,
+    repos: ["chancetop/ct-studio"],
+    markers: [".agents/skills"],
+    onboarding: "docs/ct-plugins-onboarding.md",
+    onboardingAvailable: false,
+    suggestedCloneUrl: "git@github.com:chancetop/ct-studio.git",
+    suggestedCloneDir: "/home/me/projects/ct-studio",
+    affectedPluginIds: ["tasks", "dashboard"],
+    ...overrides,
+  });
+
+  it("replaces a required-but-unbound plugin's main view (and keepAlive layer) with the binding card", async () => {
+    await seedPlugins([
+      {
+        record: makePlugin("tasks", "Tasks", { workspaceBinding: workspaceBinding() }),
+        registration: {
+          mainView: {
+            keepAlive: true,
+            Component: () => createElement("div", null, "TasksView"),
+          },
+        },
+      },
+      {
+        record: makePlugin("dashboard", "Dashboard", {
+          workspaceBinding: workspaceBinding({ status: "invalid", invalidReason: "gone" }),
+        }),
+        registration: {
+          mainView: { Component: () => createElement("div", null, "DashboardView") },
+        },
+      },
+    ]);
+
+    const html = renderToStaticMarkup(
+      createElement(CtPluginsWorkspaceShell, {
+        isWorkspaceRoute: true,
+        activePluginId: "tasks",
+        routeSearch: {},
+      }),
+    );
+    expect(html).not.toContain("TasksView");
+    expect(html).not.toContain('data-slot="plugin-keep-alive-layer"');
+    expect(html).toContain('data-slot="ct-plugin-workspace-required"');
+    expect(html).toContain('data-slot="plugin-workspace-binding"');
+    expect(html).toContain('data-status="unbound"');
+    expect(html).toContain("Tasks needs a workspace");
+    expect(html).toContain("Clone repository");
+    expect(html).toContain("Shared by: Tasks, Dashboard");
+
+    const invalidHtml = renderToStaticMarkup(
+      createElement(CtPluginsWorkspaceShell, {
+        isWorkspaceRoute: true,
+        activePluginId: "dashboard",
+        routeSearch: {},
+      }),
+    );
+    expect(invalidHtml).not.toContain("DashboardView");
+    expect(invalidHtml).toContain("The bound directory is no longer usable: gone");
+  });
+
+  it("renders the plugin normally once bound, or when the binding is optional", async () => {
+    await seedPlugins([
+      {
+        record: makePlugin("tasks", "Tasks", {
+          workspaceBinding: workspaceBinding({ status: "bound", root: "/home/me/ct-studio" }),
+        }),
+        registration: {
+          mainView: { Component: () => createElement("div", null, "TasksView") },
+        },
+      },
+      {
+        record: makePlugin("optional", "Optional", {
+          workspaceBinding: workspaceBinding({ required: false, scopeKey: "plugin:optional" }),
+        }),
+        registration: {
+          mainView: { Component: () => createElement("div", null, "OptionalView") },
+        },
+      },
+    ]);
+
+    for (const [id, text] of [
+      ["tasks", "TasksView"],
+      ["optional", "OptionalView"],
+    ] as const) {
+      const html = renderToStaticMarkup(
+        createElement(CtPluginsWorkspaceShell, {
+          isWorkspaceRoute: true,
+          activePluginId: id,
+          routeSearch: {},
+        }),
+      );
+      expect(html).toContain(text);
+      expect(html).not.toContain('data-slot="ct-plugin-workspace-required"');
+    }
+  });
+
+  it("shows the binding card with onboarding in the plugin settings section", async () => {
+    await seedPlugins([
+      {
+        record: makePlugin("tasks", "Tasks", {
+          workspaceBinding: workspaceBinding({
+            status: "bound",
+            root: "/home/me/ct-studio",
+            matchedRemote: "git@github-linas:linas-lin/ct-studio.git",
+            onboardingAvailable: true,
+          }),
+        }),
+        registration: {},
+      },
+    ]);
+
+    const html = renderToStaticMarkup(
+      createElement(CtPluginsSettingsPanel, {
+        canClose: true,
+        onClose: () => {},
+        initialSection: { kind: "plugin", pluginId: "tasks" },
+      }),
+    );
+    expect(html).toContain('data-slot="plugin-workspace-binding"');
+    expect(html).toContain('data-status="bound"');
+    expect(html).toContain("/home/me/ct-studio");
+    expect(html).toContain("git@github-linas:linas-lin/ct-studio.git");
+    expect(html).toContain('data-slot="plugin-workspace-onboarding"');
+    expect(html).toContain("Unbind");
+    expect(html).not.toContain("Clone repository");
   });
 });
