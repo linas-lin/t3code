@@ -186,11 +186,21 @@ function makeHarness(options: HarnessOptions = {}) {
 
   const triageQueue = [...(options.triageResponses ?? [])];
   const triagePrompts: Array<string> = [];
+  const triageModels: Array<{
+    readonly instanceId?: string;
+    readonly provider?: string;
+    readonly model: string;
+  }> = [];
   const launchedAnalyses: Array<{
     readonly threadId: ThreadId;
     readonly messageId: string;
     readonly prompt: string;
     readonly projectId: ProjectId;
+    readonly modelSelection?: {
+      readonly instanceId?: string;
+      readonly provider?: string;
+      readonly model: string;
+    };
   }> = [];
   const settledThreadIds: Array<ThreadId> = [];
 
@@ -241,9 +251,17 @@ function makeHarness(options: HarnessOptions = {}) {
   );
 
   const textGenLayer = Layer.succeed(TextGeneration.TextGeneration, {
-    generateTranscriptionPostProcessing: (input: { readonly prompt: string }) =>
+    generateTranscriptionPostProcessing: (input: {
+      readonly prompt: string;
+      readonly modelSelection: {
+        readonly instanceId?: string;
+        readonly provider?: string;
+        readonly model: string;
+      };
+    }) =>
       Effect.sync(() => {
         triagePrompts.push(input.prompt);
+        triageModels.push(input.modelSelection);
         const next = triageQueue.shift() ?? "{}";
         return { transcription: next };
       }),
@@ -332,6 +350,11 @@ function makeHarness(options: HarnessOptions = {}) {
       readonly threadId: ThreadId;
       readonly projectId: ProjectId;
       readonly title: string;
+      readonly modelSelection?: {
+        readonly instanceId?: string;
+        readonly provider?: string;
+        readonly model: string;
+      };
       readonly initialMessage: {
         readonly messageId: string;
         readonly text: string;
@@ -346,6 +369,7 @@ function makeHarness(options: HarnessOptions = {}) {
           messageId: String(input.initialMessage.messageId),
           prompt: input.initialMessage.text,
           projectId: input.projectId,
+          ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
         });
         analysisThreads.set(input.threadId, {
           id: input.threadId,
@@ -410,6 +434,7 @@ function makeHarness(options: HarnessOptions = {}) {
     inboxState,
     triageQueue,
     triagePrompts,
+    triageModels,
     launchedAnalyses,
     settledThreadIds,
     projMain,
@@ -1076,6 +1101,52 @@ describe("PersonalHeartbeatService", () => {
         expect(stats.last24h.analyzedRuns).toBe(2);
         expect(stats.last24h.totalInputTokens).toBe(tick.inputTokens);
         expect(stats.last24h.totalOutputTokens).toBe(tick.outputTokens);
+      }).pipe(Effect.provide(h.fullLayer));
+    },
+  );
+
+  it.effect(
+    "uses textGenerationModelSelection for lightweight triage, defaultModelSelection for Capability B analysis, and enforces transcription JSON envelope",
+    () => {
+      const h = makeHarness({});
+      return Effect.gen(function* () {
+        const heartbeat = yield* PersonalHeartbeatService;
+
+        h.inboxState.externalItems.push(
+          makeInboxItem({
+            id: 801,
+            source: "github-assist",
+            title: "PR #200 needs background check",
+            updatedAt: "2026-04-20T11:55:00.000Z",
+          }),
+        );
+        h.triageQueue.push(
+          JSON.stringify({
+            queueAnalyze: [{ title: "深度分析 PR #200", scope: "t3code", priority: "medium" }],
+          }),
+        );
+
+        const tick = yield* heartbeat.runHeartbeatNow();
+        expect(tick.outcome).toBe("analyzed");
+        expect(h.triagePrompts[0]).toContain('{"transcription":');
+        expect(h.triageModels[0]?.model).toBe(
+          DEFAULT_SERVER_SETTINGS.textGenerationModelSelection.model,
+        );
+        expect(h.launchedAnalyses[0]?.modelSelection?.model).toBe("claude-haiku-4-5");
+
+        // Empty transcription string should parse cleanly as a no-action triage.
+        h.inboxState.externalItems.push(
+          makeInboxItem({
+            id: 802,
+            source: "slack-assist",
+            title: "Quiet update",
+            updatedAt: "2026-04-20T12:01:00.000Z",
+          }),
+        );
+        h.triageQueue.push("");
+        const emptyTick = yield* heartbeat.runHeartbeatNow();
+        expect(emptyTick.outcome).toBe("triage");
+        expect(emptyTick.error).toBeUndefined();
       }).pipe(Effect.provide(h.fullLayer));
     },
   );

@@ -305,6 +305,17 @@ function parseIsoOrNull(raw: unknown): string | null | undefined {
 }
 
 function parseHeartbeatTriageOutput(rawText: string): ParsedHeartbeatTriageOutput | null {
+  if (rawText.trim().length === 0) {
+    return {
+      autoClose: [],
+      digests: [],
+      upsertTasks: [],
+      pushInbox: [],
+      queueAnalyze: [],
+      completeTaskIds: [],
+      snoozeTasks: [],
+    };
+  }
   const jsonText = extractJsonObjectText(rawText);
   if (jsonText === null) {
     return null;
@@ -595,9 +606,12 @@ function buildHeartbeatTriagePrompt(input: {
 
   sections.push(`[心跳分诊与纠偏协议]
 当前 autoTriageMode=${input.autoTriageMode}，driftCheckDue=${input.driftCheckDue ? "true" : "false"}。
-你正在执行 Personal Agent 的后台 5 分钟轻量心跳分诊（Capability A），只输出严格合法的 JSON 对象，不要包含任何解释文字或闲聊 P.S.。
+你正在执行 Personal Agent 的后台 5 分钟轻量心跳分诊（Capability A）。
 
-输出 JSON 结构（所有数组字段均可选，空数组可省略）：
+## 严格输出协议（必须遵守）
+1. **只能输出一个合法的 JSON 对象**：\`{"transcription": "<内部JSON字符串>"}\`（外层必须且仅有 \`transcription\` 这一个字符串字段）。不要输出 Markdown 代码块（如 \`\`\`json）、不要输出任何 JSON 以外的解释文字或闲聊 P.S.。
+2. 若本次无需任何动作，直接输出 \`{"transcription": "{}"}\` 或 \`{"transcription": ""}\`。
+3. 当需要执行动作时，\`transcription\` 字段的值必须是一个合法的 JSON 字符串（注意双引号转义 \`\\"\`），其解析后的结构如下（所有数组字段均可选，空数组可省略）：
 {
   "autoClose": [{ "inboxItemId": 123, "action": "done"|"mute", "reason": "简短原因" }],
   "digests": [{ "title": "合并摘要标题", "summary": "一两句概括", "markdown": "要点列表", "closeInboxItemIds": [1, 2], "surfaces": ["inbox"], "tone": "info", "priority": "low"|"normal" }],
@@ -616,7 +630,7 @@ function buildHeartbeatTriagePrompt(input: {
    - 仅当当前实时活跃会话明显偏离 Profile 的「## 当前重心」、与 Profile/Guardrails 明确延后或禁做事项冲突、或明显处于不合适的时间窗口时才触发。
    - 语气必须友好克制，1-2 句给出具体依据与温柔建议，绝不说教、不频繁打扰。
    - 默认 surfaces 为 ["inbox", "threadPanel"]（温和侧栏提示）；仅在真正临近硬截止时间的场景才使用 ["inbox", "threadBanner"]。
-5. 若本次无需任何动作，返回 {}。`);
+5. 请严格返回外层 JSON 对象 \`{"transcription": "..."}\`。`);
 
   return sections.join("\n\n");
 }
@@ -888,19 +902,39 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
     return yield* getConfig();
   });
 
-  const resolveModelSelection = Effect.fn("PersonalHeartbeatService.resolveModelSelection")(
-    function* (state: PersonalState) {
-      if (state.reflectionModelSelection != null) {
-        return state.reflectionModelSelection;
-      }
-      const settings = yield* serverSettings.getSettings.pipe(
-        Effect.mapError(
-          heartbeatError("resolveModelSelection", "Could not read ServerSettings for heartbeat."),
+  const resolveTriageModelSelection = Effect.fn(
+    "PersonalHeartbeatService.resolveTriageModelSelection",
+  )(function* (state: PersonalState) {
+    if (state.reflectionModelSelection != null) {
+      return state.reflectionModelSelection;
+    }
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError(
+        heartbeatError(
+          "resolveTriageModelSelection",
+          "Could not read ServerSettings for heartbeat triage.",
         ),
-      );
-      return settings.defaultModelSelection ?? settings.textGenerationModelSelection;
-    },
-  );
+      ),
+    );
+    return settings.textGenerationModelSelection ?? settings.defaultModelSelection;
+  });
+
+  const resolveAnalysisModelSelection = Effect.fn(
+    "PersonalHeartbeatService.resolveAnalysisModelSelection",
+  )(function* (state: PersonalState) {
+    if (state.reflectionModelSelection != null) {
+      return state.reflectionModelSelection;
+    }
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError(
+        heartbeatError(
+          "resolveAnalysisModelSelection",
+          "Could not read ServerSettings for background analysis.",
+        ),
+      ),
+    );
+    return settings.defaultModelSelection ?? settings.textGenerationModelSelection;
+  });
 
   const invokeTriageModel = Effect.fn("PersonalHeartbeatService.invokeTriageModel")(function* (
     prompt: string,
@@ -1102,7 +1136,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       };
     }
 
-    const modelSelection = yield* resolveModelSelection(state);
+    const modelSelection = yield* resolveAnalysisModelSelection(state);
     const modelUsed = formatModelUsed(modelSelection);
     const analysisPrompt = buildBackgroundAnalysisPrompt({
       task,
@@ -1583,7 +1617,9 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
     }
 
     // Step 4: Capability A — Lightweight Triage
-    const modelSelectionRes = yield* resolveModelSelection(snapshot.state).pipe(Effect.result);
+    const modelSelectionRes = yield* resolveTriageModelSelection(snapshot.state).pipe(
+      Effect.result,
+    );
     if (modelSelectionRes._tag === "Failure") {
       const errMsg = modelSelectionRes.failure.message;
       const durationMs = Math.max(0, (yield* currentNowMs()) - startedMs);
