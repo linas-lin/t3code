@@ -3113,7 +3113,30 @@ const make = Effect.gen(function* () {
           };
           targetCwd = requestedWorktreePath;
         } else {
-          if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
+          if (
+            input.isolation === "worktree" &&
+            !isRetryOfAcceptedDelegation &&
+            (yield* threadLaunch.isNonGitProject(targetProject.id))
+          ) {
+            const repositories = yield* threadLaunch
+              .childWorktreeRepositories({
+                projectId: targetProject.id,
+                parentWorktreePath: null,
+              })
+              .pipe(
+                Effect.mapError((error) =>
+                  failure(
+                    "invalid_request",
+                    `${error.detail} Use isolation "shared" to work in the target project's folder.`,
+                  ),
+                ),
+              );
+            workspaceStrategy = {
+              type: "worktree",
+              baseRef: "HEAD",
+              ...(repositories === undefined ? {} : { repositories }),
+            };
+          } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
             const base = yield* gitDriver
               .resolveCommit({
                 cwd: targetProject.workspaceRoot,

@@ -70,6 +70,22 @@ function threadKeyOf(thread: Pick<EnvironmentThreadShell, "environmentId" | "id"
   return scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
 }
 
+export function useFlatProjectKeys() {
+  const [flatProjectKeys, setFlatProjectKeys] = useState<Readonly<Record<string, true>>>(() =>
+    readFlatProjectsFromStorage(typeof window !== "undefined" ? window.localStorage : null),
+  );
+
+  const toggleProjectFlatMode = useStableCallback((projectKey: string) => {
+    setFlatProjectKeys((current) => {
+      const next = toggleFlatProjectKey(current, projectKey);
+      writeFlatProjectsToStorage(typeof window !== "undefined" ? window.localStorage : null, next);
+      return next;
+    });
+  });
+
+  return { flatProjectKeys, toggleProjectFlatMode };
+}
+
 export function useSidebarThreadGrouping(input: {
   readonly projectGroups: readonly SidebarProjectSnapshot[];
   readonly searchableThreads: readonly EnvironmentThreadShell[];
@@ -85,23 +101,17 @@ export function useSidebarThreadGrouping(input: {
   ) => Promise<AtomCommandResult<unknown, unknown>>;
   readonly checkThreadOperations: (threads: readonly EnvironmentThreadShell[]) => boolean;
   readonly settleThreads: (threadKeys: readonly string[]) => void;
+  readonly flatProjectKeys?: Readonly<Record<string, true>>;
+  readonly toggleProjectFlatMode?: (projectKey: string) => void;
 }) {
   const gt = useGT();
   const threadGroupExpandedByKey = useUiStateStore((store) => store.threadGroupExpandedByKey);
   const setThreadGroupExpanded = useUiStateStore((store) => store.setThreadGroupExpanded);
   const toggleThreadGroupExpanded = useUiStateStore((store) => store.toggleThreadGroupExpanded);
   const [threadGroupDialog, setThreadGroupDialog] = useState<ThreadGroupDialogState | null>(null);
-  const [flatProjectKeys, setFlatProjectKeys] = useState<Readonly<Record<string, true>>>(() =>
-    readFlatProjectsFromStorage(typeof window !== "undefined" ? window.localStorage : null),
-  );
-
-  const toggleProjectFlatMode = useStableCallback((projectKey: string) => {
-    setFlatProjectKeys((current) => {
-      const next = toggleFlatProjectKey(current, projectKey);
-      writeFlatProjectsToStorage(typeof window !== "undefined" ? window.localStorage : null, next);
-      return next;
-    });
-  });
+  const localFlatState = useFlatProjectKeys();
+  const flatProjectKeys = input.flatProjectKeys ?? localFlatState.flatProjectKeys;
+  const toggleProjectFlatMode = input.toggleProjectFlatMode ?? localFlatState.toggleProjectFlatMode;
 
   const resolveProjectGroupForThread = (
     thread: Pick<EnvironmentThreadShell, "environmentId" | "projectId">,

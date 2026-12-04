@@ -1,7 +1,8 @@
 export {
   hasGroupedThreadsInSingleProjectScope,
+  hasProjectGroupedThreads,
   parseThreadGroupDropId,
   THREAD_GROUP_LIST_CLASS,
 } from "./threadGrouping.logic";
 export { useDraftThreadGroupStore } from "./draftThreadGroupStore";
-export { useSidebarThreadGrouping } from "./useSidebarThreadGrouping";
+export { useFlatProjectKeys, useSidebarThreadGrouping } from "./useSidebarThreadGrouping";

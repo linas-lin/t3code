@@ -306,9 +306,11 @@ import {
 } from "./ctStudio/sidebarFocusSection";
 import {
   hasGroupedThreadsInSingleProjectScope,
+  hasProjectGroupedThreads,
   parseThreadGroupDropId,
   THREAD_GROUP_LIST_CLASS,
   useDraftThreadGroupStore,
+  useFlatProjectKeys,
   useSidebarThreadGrouping,
 } from "./sidebar/threadGrouping";
 
@@ -468,6 +470,8 @@ function useSidebarThreads(input: {
   readonly folderGroups: readonly SidebarProjectSnapshot[] | null;
   // Keeps working threads inside their group when single-project grouping is active.
   readonly disableWorkingShelf?: boolean;
+  // Projects explicitly opted into flat mode; grouped expanded folders bypass pagination.
+  readonly flatProjectKeys?: Readonly<Record<string, true>>;
   // Keeps folders with no active threads, so a project the user filtered to or pinned can start one.
   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
 }) {
@@ -483,6 +487,7 @@ function useSidebarThreads(input: {
     departingThreadKey,
     folderGroups,
     disableWorkingShelf = false,
+    flatProjectKeys,
     keepEmptyFolders: keepEmpty,
   } = input;
   const shelfRouteThreadKey = routeRowThreadKey === departingThreadKey ? null : routeRowThreadKey;
@@ -590,11 +595,15 @@ function useSidebarThreads(input: {
             sidebarFolderExpansionKeys(folder.group),
           );
           const showAll = !collapsed && showAllFolderKeys.has(folder.group.projectKey);
+          const groupedFolder =
+            !collapsed &&
+            !flatProjectKeys?.[folder.group.projectKey] &&
+            hasProjectGroupedThreads(folder.threads);
           // A closed folder previews nothing; either way the open thread stays listed.
           const previewCount = collapsed ? 0 : FOLDER_PREVIEW_COUNT;
           const tail = folder.threads.slice(previewCount);
           const hidden = tail.filter((thread) => threadShellKey(thread) !== routeRowThreadKey);
-          const listsAll = showAll || hidden.length === 0;
+          const listsAll = showAll || groupedFolder || hidden.length === 0;
           return {
             group: folder.group,
             collapsed,
@@ -605,7 +614,7 @@ function useSidebarThreads(input: {
                   ...routeThreadOnly(tail, routeRowThreadKey),
                 ],
             hiddenThreads: listsAll ? EMPTY_THREADS : hidden,
-            canShowLess: showAll && hidden.length > 0,
+            canShowLess: showAll && !groupedFolder && hidden.length > 0,
           };
         });
   const orderedThreads = [
@@ -1409,6 +1418,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     },
   );
 
+  const { flatProjectKeys, toggleProjectFlatMode } = useFlatProjectKeys();
+
   const {
     workingShelfEnabled,
     focusThreads,
@@ -1473,6 +1484,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         isSingleProjectScope: scopedProjectGroups.length === 1,
         threads: listedThreads,
       }),
+    flatProjectKeys,
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
   });
@@ -2081,6 +2093,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setThreadGroup,
     checkThreadOperations,
     settleThreads,
+    flatProjectKeys,
+    toggleProjectFlatMode,
   });
 
   const handleThreadDragStart = (event: DragStartEvent) => {

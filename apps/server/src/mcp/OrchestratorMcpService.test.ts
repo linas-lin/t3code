@@ -2884,6 +2884,116 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
   );
 
+  it.effect(
+    "gives a worktree child when delegating cross-project into a non-git multi-repo project",
+    () =>
+      Effect.gen(function* () {
+        const targetProjectId = ProjectId.make("project:multi-repo-target");
+        const targetWorkspaceRoot = "/work/multi-repo-target";
+        const commands: Array<unknown> = [];
+        const childRepoRequests: Array<{
+          readonly projectId: ProjectId;
+          readonly parentWorktreePath: string | null;
+        }> = [];
+        const task = {
+          id: taskId,
+          threadId: parentThreadId,
+          origin: "app_owned",
+          childThreadId,
+          providerInstanceId: codexInstanceId,
+          model: "gpt-5.4",
+          status: "running",
+          result: null,
+        };
+        const notARepository = (cwd: string) =>
+          new GitCommandError({
+            operation: "GitVcsDriver.resolveCommit",
+            command: "git rev-parse --verify HEAD^{commit}",
+            cwd,
+            detail: "fatal: not a git repository (or any of the parent directories): .git",
+          });
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          ServerSettings.layerTest(),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+            getThreadRecords: (threadId) =>
+              Effect.succeed(
+                threadId === parentThreadId
+                  ? parentProjection(commands.length > 0 ? [task] : [])
+                  : childProjection,
+              ),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                commands.push(command);
+                return {
+                  sequence: 1,
+                  storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+                } as never;
+              }),
+          }),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+            isNonGitProject: (id) => Effect.succeed(id === targetProjectId),
+            childWorktreeRepositories: (req) => {
+              childRepoRequests.push(req);
+              return Effect.undefined;
+            },
+          }),
+          Layer.mock(GitVcsDriver.GitVcsDriver)({
+            resolveCommit: ({ cwd }) => Effect.fail(notARepository(cwd)),
+          }),
+          providerRegistryLayer([
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+          ]),
+          adapterRegistryLayer([codexInstanceId]),
+          Layer.mock(ProjectService.ProjectService)({
+            getById: (id) =>
+              Effect.succeed(
+                id === targetProjectId
+                  ? Option.some({
+                      id: targetProjectId,
+                      title: "multi-repo-target",
+                      workspaceRoot: targetWorkspaceRoot,
+                    } as never)
+                  : Option.none(),
+              ),
+          }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          yield* service.delegateTask(scope, {
+            task: "Work across target multi-repo workspace.",
+            isolation: "worktree",
+            target: {
+              providerInstanceId: codexInstanceId,
+              model: "gpt-5.4",
+              projectId: targetProjectId,
+            },
+            mode: "async",
+            clientRequestId: "cross-project-non-git-worktree",
+          });
+          assert.equal(commands.length, 1);
+          assert.equal((commands[0] as { projectId?: unknown }).projectId, targetProjectId);
+          assert.deepEqual((commands[0] as { workspaceStrategy?: unknown }).workspaceStrategy, {
+            type: "worktree",
+            baseRef: "HEAD",
+          });
+          assert.deepEqual(childRepoRequests, [
+            { projectId: targetProjectId, parentWorktreePath: null },
+          ]);
+        }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))));
+      }),
+  );
+
   it.effect("gives a worktree child in a project whose folder holds several repositories", () =>
     Effect.gen(function* () {
       // A plain project folder: Git finds no repository at its root, only in a/ and b/.
