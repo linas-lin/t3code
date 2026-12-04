@@ -9,11 +9,10 @@ import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
 import {
   basenameOfPath,
   buildAvailableRepoScopes,
-  findFileNameMatchRanges,
   isCtStudioWorkspace,
-  isTestFilePath,
   joinRepoSubpath,
   matchesPathFilter,
+  rankFileSearchHits,
 } from "./repoScope.logic";
 import type {
   ExplorerContentHit,
@@ -349,37 +348,7 @@ export function useMultiRepoFileSearch(input: {
         }),
       ).then((batches) => {
         if (controller.signal.aborted) return;
-        const combined = batches.flat();
-        const lowerQuery = trimmed.toLowerCase();
-        const scoreFileMatch = (file: ExplorerFileEntryHit): number => {
-          if (!lowerQuery) return 0;
-          const lowerName = file.fileName.toLowerCase();
-          let score = 0;
-          if (lowerName === lowerQuery) score += 200;
-          else if (lowerName.startsWith(lowerQuery)) score += 160;
-          else if (lowerName.includes(lowerQuery)) score += 130;
-          else {
-            const ranges = findFileNameMatchRanges(file.fileName, lowerQuery);
-            if (ranges.length > 0) {
-              const span = ranges[ranges.length - 1]!.end - ranges[0]!.start;
-              // Prefer tighter fuzzy spans & fewer gaps inside the filename.
-              score += Math.max(
-                40,
-                110 - (ranges.length - 1) * 10 - Math.min(40, span - lowerQuery.length),
-              );
-            }
-          }
-          if (!isTestFilePath(file.relativePath)) score += 8;
-          return score;
-        };
-        combined.sort((left, right) => {
-          if (lowerQuery) {
-            const diff = scoreFileMatch(right) - scoreFileMatch(left);
-            if (diff !== 0) return diff;
-          }
-          return left.relativePath.localeCompare(right.relativePath);
-        });
-        setState({ requestKey: activeRequestKey, files: combined });
+        setState({ requestKey: activeRequestKey, files: rankFileSearchHits(batches, trimmed) });
       });
     }, SEARCH_DEBOUNCE_MS);
 

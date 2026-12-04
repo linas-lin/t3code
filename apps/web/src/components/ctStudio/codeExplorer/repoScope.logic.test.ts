@@ -14,6 +14,8 @@ import {
   matchesPathFilter,
   partitionSelectedScopeChips,
   pickInitialSelectedScopeIds,
+  rankFileSearchHits,
+  scoreFileSearchHit,
 } from "./repoScope.logic";
 
 const ENV = "env-1" as EnvironmentId;
@@ -125,6 +127,97 @@ describe("repoScope.logic", () => {
       { start: 0, end: 1 },
       { start: 8, end: 9 },
       { start: 13, end: 14 },
+    ]);
+  });
+
+  it("ranks package-qualified filename queries by directory segments plus filename", () => {
+    const fileHit = (relativePath: string) => ({
+      relativePath,
+      fileName: relativePath.split("/").at(-1)!,
+    });
+    const autoShip = [
+      fileHit(
+        "backend/ba-auto-ship-service/src/main/java/app/ba/autoship/job/AutoShipRefreshDeliveryOptionTask.java",
+      ),
+    ];
+    const inventory = [
+      fileHit(
+        "backend/ba-inventory-service/src/main/java/app/ba/inventory/cache/RecipeIngredientUsageCache.java",
+      ),
+    ];
+    const product = [
+      fileHit(
+        "backend/blueapron-product-service/src/main/java/app/ba/product/web/RecipeController.java",
+      ),
+      fileHit(
+        "backend/blueapron-product-service/src/main/java/app/ba/product/domain/BlueChefRecipe.java",
+      ),
+    ];
+
+    for (const query of ["domain.BlueChefRecipe", "domain/BlueChefRecipe"]) {
+      const ranked = rankFileSearchHits([autoShip, inventory, product], query);
+      expect(ranked[0]!.fileName).toBe("BlueChefRecipe.java");
+      expect(findFileNameMatchRanges("BlueChefRecipe.java", query)).toEqual([
+        { start: 0, end: 14 },
+      ]);
+    }
+    expect(
+      scoreFileSearchHit(
+        fileHit("src/main/java/app/ba/product/web/BlueChefRecipe.java"),
+        "domain.BlueChefRecipe",
+      ),
+    ).toBeLessThan(
+      scoreFileSearchHit(
+        fileHit("src/main/java/app/ba/product/domain/BlueChefRecipe.java"),
+        "domain.BlueChefRecipe",
+      ),
+    );
+  });
+
+  it("keeps filename queries with extensions and plain names ranked by filename", () => {
+    const batch = [
+      { relativePath: "src/BlueChefRecipeService.java", fileName: "BlueChefRecipeService.java" },
+      { relativePath: "src/BlueChefRecipe.java", fileName: "BlueChefRecipe.java" },
+      { relativePath: "src/test/BlueChefRecipeTest.java", fileName: "BlueChefRecipeTest.java" },
+    ];
+    expect(rankFileSearchHits([batch], "BlueChefRecipe.java").map((hit) => hit.fileName)).toEqual([
+      "BlueChefRecipe.java",
+      "BlueChefRecipeService.java",
+      "BlueChefRecipeTest.java",
+    ]);
+    expect(rankFileSearchHits([batch], "BlueChefRecipe").map((hit) => hit.fileName)).toEqual([
+      "BlueChefRecipe.java",
+      "BlueChefRecipeService.java",
+      "BlueChefRecipeTest.java",
+    ]);
+    expect(
+      rankFileSearchHits(
+        [
+          [
+            { relativePath: "foo.ts", fileName: "foo.ts" },
+            { relativePath: "foo.test.ts", fileName: "foo.test.ts" },
+          ],
+        ],
+        "foo.test.ts",
+      )[0]!.fileName,
+    ).toBe("foo.test.ts");
+    expect(findFileNameMatchRanges("foo.test.ts", "foo.test.ts")).toEqual([{ start: 0, end: 11 }]);
+  });
+
+  it("keeps backend order for ties and interleaves repositories by per-repo rank", () => {
+    const repoA = [
+      { relativePath: "z/OrderA1.java", fileName: "OrderA1.java" },
+      { relativePath: "a/OrderA2.java", fileName: "OrderA2.java" },
+    ];
+    const repoB = [
+      { relativePath: "y/OrderB1.java", fileName: "OrderB1.java" },
+      { relativePath: "b/OrderB2.java", fileName: "OrderB2.java" },
+    ];
+    expect(rankFileSearchHits([repoA, repoB], "Order").map((hit) => hit.fileName)).toEqual([
+      "OrderA1.java",
+      "OrderB1.java",
+      "OrderA2.java",
+      "OrderB2.java",
     ]);
   });
 

@@ -298,6 +298,27 @@ export function findFileNameMatchRanges(
   fileName: string,
   query: string,
 ): ReadonlyArray<{ readonly start: number; readonly end: number }> {
+  const ranges = findWholeQueryMatchRanges(fileName, query);
+  if (ranges.length > 0) return ranges;
+  const segments = splitPathQuerySegments(query);
+  return segments.length > 1 ? findWholeQueryMatchRanges(fileName, segments.at(-1)!) : [];
+}
+
+/**
+ * Splits `domain.BlueChefRecipe` / `domain/BlueChefRecipe` style queries into
+ * directory segments followed by a filename segment.
+ */
+function splitPathQuerySegments(query: string): ReadonlyArray<string> {
+  return query
+    .trim()
+    .split(/[./\\]+/)
+    .filter((segment) => segment.length > 0);
+}
+
+function findWholeQueryMatchRanges(
+  fileName: string,
+  query: string,
+): ReadonlyArray<{ readonly start: number; readonly end: number }> {
   const trimmed = query.trim();
   if (!trimmed || !fileName) return [];
   const lowerName = fileName.toLowerCase();
@@ -330,6 +351,97 @@ export function findFileNameMatchRanges(
     }
   }
   return ranges;
+}
+
+function scoreFileNameAgainstQuery(fileName: string, query: string): number {
+  const lowerName = fileName.toLowerCase();
+  const lowerQuery = query.toLowerCase();
+  const dotIdx = lowerName.lastIndexOf(".");
+  const lowerStem = dotIdx > 0 ? lowerName.slice(0, dotIdx) : lowerName;
+  if (lowerName === lowerQuery) return 200;
+  if (lowerStem === lowerQuery) return 180;
+  if (lowerName.startsWith(lowerQuery)) return 160;
+  if (lowerName.includes(lowerQuery)) return 130;
+  const ranges = findWholeQueryMatchRanges(fileName, lowerQuery);
+  if (ranges.length === 0) return 0;
+  const span = ranges[ranges.length - 1]!.end - ranges[0]!.start;
+  // Prefer tighter fuzzy spans & fewer gaps inside the filename.
+  return Math.max(40, 110 - (ranges.length - 1) * 10 - Math.min(40, span - lowerQuery.length));
+}
+
+/**
+ * Scores a filename search hit. Queries with `.` or `/` separators can also match as
+ * ordered directory segments plus a filename segment; the better interpretation wins.
+ */
+export function scoreFileSearchHit(
+  hit: { readonly relativePath: string; readonly fileName: string },
+  query: string,
+): number {
+  const trimmed = query.trim();
+  if (!trimmed) return 0;
+  let score = scoreFileNameAgainstQuery(hit.fileName, trimmed);
+
+  const segments = splitPathQuerySegments(trimmed);
+  if (segments.length > 1) {
+    const nameScore = scoreFileNameAgainstQuery(hit.fileName, segments.at(-1)!);
+    const directories = hit.relativePath
+      .replaceAll("\\", "/")
+      .toLowerCase()
+      .split("/")
+      .slice(0, -1);
+    let dirCursor = 0;
+    let allExact = true;
+    let matchedAll = nameScore > 0;
+    for (const segment of segments.slice(0, -1)) {
+      if (!matchedAll) break;
+      const lowerSegment = segment.toLowerCase();
+      let found = -1;
+      for (let i = dirCursor; i < directories.length; i += 1) {
+        if (directories[i]!.includes(lowerSegment)) {
+          found = i;
+          break;
+        }
+      }
+      if (found < 0) {
+        matchedAll = false;
+        break;
+      }
+      if (directories[found] !== lowerSegment) allExact = false;
+      dirCursor = found + 1;
+    }
+    if (matchedAll) {
+      score = Math.max(score, nameScore + (allExact ? 30 : 15));
+    }
+  }
+
+  if (!isTestFilePath(hit.relativePath)) score += 8;
+  return score;
+}
+
+/**
+ * Merges per-repository filename search batches. Ties keep each backend's relevance
+ * order and interleave repositories by per-repo rank instead of falling back to paths.
+ */
+export function rankFileSearchHits<
+  T extends { readonly relativePath: string; readonly fileName: string },
+>(batches: ReadonlyArray<ReadonlyArray<T>>, query: string): T[] {
+  const trimmed = query.trim();
+  const ranked = batches.flatMap((batch, batchIndex) =>
+    batch.map((hit, rank) => ({
+      hit,
+      rank,
+      batchIndex,
+      score: trimmed ? scoreFileSearchHit(hit, trimmed) : 0,
+    })),
+  );
+  ranked.sort(
+    (left, right) =>
+      right.score - left.score ||
+      left.rank - right.rank ||
+      left.batchIndex - right.batchIndex ||
+      left.hit.relativePath.localeCompare(right.hit.relativePath),
+  );
+  return ranked.map((entry) => entry.hit);
 }
 
 export interface VisibleTreeRow {
