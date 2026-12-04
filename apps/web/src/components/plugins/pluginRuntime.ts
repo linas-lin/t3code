@@ -6,6 +6,7 @@ import * as ReactDOM from "react-dom";
 import * as jsxRuntime from "react/jsx-runtime";
 
 import { fetchPluginAssetText } from "./pluginClient";
+import { createPluginModuleGraph } from "./pluginModuleGraph";
 import {
   CT_PLUGIN_API_VERSION,
   type CtPluginContext,
@@ -169,23 +170,6 @@ export function resolvePluginModuleExport(rawModule: unknown): CtPluginModule {
 
 export type PluginModuleImporter = (sourceText: string, pluginId: string) => Promise<unknown>;
 
-async function importPluginModuleFromBlob(sourceText: string): Promise<unknown> {
-  if (
-    typeof Blob === "undefined" ||
-    typeof URL === "undefined" ||
-    typeof URL.createObjectURL !== "function"
-  ) {
-    throw new Error("Blob URL dynamic import is unavailable in this environment.");
-  }
-  const blob = new Blob([sourceText], { type: "text/javascript" });
-  const blobUrl = URL.createObjectURL(blob);
-  try {
-    return await import(/* @vite-ignore */ blobUrl);
-  } finally {
-    URL.revokeObjectURL(blobUrl);
-  }
-}
-
 export interface LoadedPluginInstance {
   readonly pluginId: string;
   readonly manifest: CtPluginManifest;
@@ -220,8 +204,14 @@ export async function activatePluginRecord(
   ensurePluginRuntimeGlobal();
 
   const fetchAsset = options.fetchAssetText ?? fetchPluginAssetText;
-  const importModule = options.importModule ?? importPluginModuleFromBlob;
   const cacheBust = `${record.reloadNonce}-${record.updatedAt}`;
+  const moduleGraph = createPluginModuleGraph({
+    pluginId: record.id,
+    entryPath: manifest.ui?.entry ?? "",
+    fetchText: (assetPath) => fetchAsset(record.id, assetPath, cacheBust),
+  });
+  const importModule: PluginModuleImporter =
+    options.importModule ?? ((sourceText) => moduleGraph.importEntry(sourceText));
 
   let cssInjected = false;
   let pluginModule: CtPluginModule | null = null;
@@ -267,6 +257,7 @@ export async function activatePluginRecord(
         console.error(`[ct-plugin] Error deactivating plugin "${record.id}":`, error);
       } finally {
         removePluginCss(record.id);
+        moduleGraph.dispose();
         try {
           onCleanup?.();
         } catch (error) {
@@ -284,6 +275,7 @@ export async function activatePluginRecord(
       deactivate,
     };
   } catch (error) {
+    moduleGraph.dispose();
     if (cssInjected) {
       removePluginCss(record.id);
     }
