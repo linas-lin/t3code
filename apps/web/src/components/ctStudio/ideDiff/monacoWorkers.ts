@@ -1,5 +1,6 @@
 import * as monaco from "monaco-editor";
 import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
+import TsWorker from "monaco-editor/language/typescript/ts.worker.js?worker";
 
 let initialized = false;
 
@@ -264,7 +265,12 @@ export function ensureMonacoInitialized(): void {
   if (!globalScope.MonacoEnvironment?.getWorker) {
     globalScope.MonacoEnvironment = {
       ...globalScope.MonacoEnvironment,
-      getWorker: () => new EditorWorker(),
+      getWorker: (_workerId, label) => {
+        if (label === "typescript" || label === "javascript") {
+          return new TsWorker();
+        }
+        return new EditorWorker();
+      },
     };
   }
 

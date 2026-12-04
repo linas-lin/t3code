@@ -48,12 +48,12 @@ function ThreadGroupNameDialogForm(props: Omit<ThreadGroupNameDialogProps, "open
     <form onSubmit={handleSubmit}>
       <DialogHeader>
         <DialogTitle>
-          {props.mode === "create" ? gt("New thread group") : gt("Rename thread group")}
+          {props.mode === "create" ? gt`New thread group` : gt`Rename thread group`}
         </DialogTitle>
         <DialogDescription>
           {props.mode === "create"
-            ? gt("Group related threads within this project, such as a ticket key or topic.")
-            : gt("Update the group name for all threads in this group within the project.")}
+            ? gt`Group related threads within this project, such as a ticket key or topic.`
+            : gt`Update the group name for all threads in this group within the project.`}
         </DialogDescription>
       </DialogHeader>
       <DialogPanel>
@@ -62,14 +62,12 @@ function ThreadGroupNameDialogForm(props: Omit<ThreadGroupNameDialogProps, "open
           maxLength={MAX_THREAD_GROUP_NAME_LENGTH}
           value={value}
           onChange={(event) => setValue(event.target.value)}
-          placeholder={gt("e.g. BLUE-123")}
-          aria-label={gt("Group name")}
+          placeholder={gt`e.g. BLUE-123`}
+          aria-label={gt`Group name`}
         />
         {willMergeExisting ? (
           <p className="text-xs text-muted-foreground">
-            {gt('A group named "{name}" already exists. Saving will merge them.', {
-              name: normalized,
-            })}
+            {gt`A group named "${{ name: normalized }}" already exists. Saving will merge them.`}
           </p>
         ) : null}
         {props.mode === "create" && props.existingGroups && props.existingGroups.length > 0 ? (
@@ -89,10 +87,10 @@ function ThreadGroupNameDialogForm(props: Omit<ThreadGroupNameDialogProps, "open
       </DialogPanel>
       <DialogFooter>
         <Button type="button" variant="ghost" onClick={() => props.onOpenChange(false)}>
-          {gt("Cancel")}
+          {gt`Cancel`}
         </Button>
         <Button type="submit" disabled={!canSubmit}>
-          {props.mode === "create" ? gt("Save") : gt("Rename")}
+          {props.mode === "create" ? gt`Save` : gt`Rename`}
         </Button>
       </DialogFooter>
     </form>

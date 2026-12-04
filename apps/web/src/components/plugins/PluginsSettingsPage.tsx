@@ -117,27 +117,27 @@ function permissionLabel(permission: CtPluginPermission): string {
 function slotLabel(slot: CtPluginSlotName, gt: ReturnType<typeof useGT>): string {
   switch (slot) {
     case "tab":
-      return gt("Workspace tab");
+      return gt`Workspace tab`;
     case "mainView":
-      return gt("Main view");
+      return gt`Main view`;
     case "search":
-      return gt("Search");
+      return gt`Search`;
     case "settings":
-      return gt("Settings");
+      return gt`Settings`;
     case "rightDrawer":
-      return gt("Right drawer");
+      return gt`Right drawer`;
     case "headerAction":
-      return gt("Header action");
+      return gt`Header action`;
     case "sidebarFooter":
-      return gt("Sidebar footer");
+      return gt`Sidebar footer`;
     case "composerAction":
-      return gt("Composer action");
+      return gt`Composer action`;
     case "threadPanel":
-      return gt("Thread panel");
+      return gt`Thread panel`;
     case "threadBanner":
-      return gt("Thread banner");
+      return gt`Thread banner`;
     case "commands":
-      return gt("Commands");
+      return gt`Commands`;
   }
 }
 
@@ -147,13 +147,13 @@ function preferredContainerLabel(
 ): string {
   switch (container) {
     case "auto":
-      return gt("Auto");
+      return gt`Auto`;
     case "mainView":
-      return gt("Full page (mainView)");
+      return gt`Full page (mainView)`;
     case "rightDrawer":
-      return gt("Right drawer");
+      return gt`Right drawer`;
     case "modal":
-      return gt("Quick modal");
+      return gt`Quick modal`;
   }
 }
 
@@ -164,33 +164,33 @@ function visibilitySlotCopy(
   switch (slot) {
     case "rightDrawer":
       return {
-        label: gt("Right drawer"),
-        description: gt("Allow this plugin to appear in the right-side drawer."),
+        label: gt`Right drawer`,
+        description: gt`Allow this plugin to appear in the right-side drawer.`,
       };
     case "headerAction":
       return {
-        label: gt("Header action"),
-        description: gt("Show this plugin's quick action button in the chat header."),
+        label: gt`Header action`,
+        description: gt`Show this plugin's quick action button in the chat header.`,
       };
     case "sidebarFooter":
       return {
-        label: gt("Sidebar footer"),
-        description: gt("Show this plugin's status widget in the sidebar footer."),
+        label: gt`Sidebar footer`,
+        description: gt`Show this plugin's status widget in the sidebar footer.`,
       };
     case "composerAction":
       return {
-        label: gt("Composer action"),
-        description: gt("Show this plugin's shortcut action in the message composer."),
+        label: gt`Composer action`,
+        description: gt`Show this plugin's shortcut action in the message composer.`,
       };
     case "threadPanel":
       return {
-        label: gt("Thread panel"),
-        description: gt("Show this plugin's status card and details in the thread sidebar."),
+        label: gt`Thread panel`,
+        description: gt`Show this plugin's status card and details in the thread sidebar.`,
       };
     case "threadBanner":
       return {
-        label: gt("Thread banner"),
-        description: gt("Show this plugin's banner strip above the thread composer."),
+        label: gt`Thread banner`,
+        description: gt`Show this plugin's banner strip above the thread composer.`,
       };
   }
 }
@@ -398,11 +398,11 @@ function PluginCollectionPicker({
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs font-medium text-foreground">{collection.name}</span>
             <Badge variant="secondary" size="sm">
-              {gt("{count} plugins", { count: collection.plugins.length })}
+              {gt`${{ count: collection.plugins.length }} plugins`}
             </Badge>
             {collection.hasSetupCommand ? (
               <Badge variant="outline" size="sm">
-                {gt("Includes setup script")}
+                {gt`Includes setup script`}
               </Badge>
             ) : null}
           </div>
@@ -418,14 +418,14 @@ function PluginCollectionPicker({
               disabled={installing}
               onClick={allSelected ? onClearSelection : onSelectAll}
             >
-              <span>{allSelected ? gt("Clear selection") : gt("Select all")}</span>
+              <span>{allSelected ? gt`Clear selection` : gt`Select all`}</span>
             </Button>
           ) : null}
           <Button
             size="icon-xs"
             variant="ghost"
             disabled={installing}
-            aria-label={gt("Dismiss plugin selection")}
+            aria-label={gt`Dismiss plugin selection`}
             onClick={onDismiss}
           >
             <XIcon className="size-3.5" aria-hidden />
@@ -467,12 +467,12 @@ function PluginCollectionPicker({
                   </Badge>
                   {item.installed ? (
                     <Badge variant="success" size="sm">
-                      {gt("Installed")}
+                      {gt`Installed`}
                     </Badge>
                   ) : null}
                   {item.manifestError ? (
                     <Badge variant="error" size="sm">
-                      {gt("Invalid manifest")}
+                      {gt`Invalid manifest`}
                     </Badge>
                   ) : null}
                 </div>
@@ -517,15 +517,12 @@ function PluginCollectionPicker({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-3xs text-muted-foreground">
           {installableItems.length === 0
-            ? gt("All valid plugins in this repository are already installed.")
-            : gt("{selected} of {total} available selected", {
-                selected: selectedCount,
-                total: installableItems.length,
-              })}
+            ? gt`All valid plugins in this repository are already installed.`
+            : gt`${{ selected: selectedCount }} of ${{ total: installableItems.length }} available selected`}
         </span>
         <div className="flex items-center gap-2">
           <Button size="xs" variant="outline" disabled={installing} onClick={onDismiss}>
-            <span>{gt("Cancel")}</span>
+            <span>{gt`Cancel`}</span>
           </Button>
           <Button
             size="xs"
@@ -538,9 +535,7 @@ function PluginCollectionPicker({
               <DownloadIcon className="size-3" aria-hidden />
             )}
             <span>
-              {installing
-                ? gt("Installing...")
-                : gt("Install selected ({count})", { count: selectedCount })}
+              {installing ? gt`Installing...` : gt`Install selected (${{ count: selectedCount }})`}
             </span>
           </Button>
         </div>
@@ -591,15 +586,15 @@ export function PluginLayoutPreferencesSection({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-0.5">
           <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="text-sm font-medium text-foreground">{gt("Layout & visibility")}</h4>
+            <h4 className="text-sm font-medium text-foreground">{gt`Layout & visibility`}</h4>
             {hasCustomLayout ? (
               <Badge variant="secondary" size="sm">
-                {gt("Customized")}
+                {gt`Customized`}
               </Badge>
             ) : null}
           </div>
           <p className="text-xs text-muted-foreground">
-            {gt("Choose where this plugin opens and which interface entries remain visible.")}
+            {gt`Choose where this plugin opens and which interface entries remain visible.`}
           </p>
         </div>
         <Button
@@ -610,16 +605,16 @@ export function PluginLayoutPreferencesSection({
           onClick={onReset}
         >
           <RotateCcwIcon className="size-3" aria-hidden />
-          <span>{gt("Reset layout")}</span>
+          <span>{gt`Reset layout`}</span>
         </Button>
       </div>
 
       {capabilities.canConfigureContainer ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 px-3.5 py-3">
           <div className="min-w-0 flex-1 space-y-0.5">
-            <p className="text-xs font-medium text-foreground">{gt("Default view")}</p>
+            <p className="text-xs font-medium text-foreground">{gt`Default view`}</p>
             <p className="text-xs text-muted-foreground">
-              {gt("Choose the default container when opening this plugin.")}
+              {gt`Choose the default container when opening this plugin.`}
             </p>
           </div>
           <Select
@@ -633,7 +628,7 @@ export function PluginLayoutPreferencesSection({
             <SelectTrigger
               size="sm"
               className="w-52 shrink-0"
-              aria-label={gt("Default view")}
+              aria-label={gt`Default view`}
               data-plugin-container-select={pluginId}
             >
               <SelectValue>{preferredContainerLabel(selectedContainer, gt)}</SelectValue>
@@ -652,11 +647,11 @@ export function PluginLayoutPreferencesSection({
       {onConfigureShortcut ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 px-3.5 py-3">
           <div className="min-w-0 flex-1 space-y-0.5">
-            <p className="text-xs font-medium text-foreground">{gt("Toggle shortcut")}</p>
+            <p className="text-xs font-medium text-foreground">{gt`Toggle shortcut`}</p>
             <p className="text-xs text-muted-foreground">
               {shortcutLabel
-                ? gt("Current shortcut: {shortcut}", { shortcut: shortcutLabel })
-                : gt("Not set. Bind a key in Keybindings settings to toggle this plugin view.")}
+                ? gt`Current shortcut: ${{ shortcut: shortcutLabel }}`
+                : gt`Not set. Bind a key in Keybindings settings to toggle this plugin view.`}
             </p>
           </div>
           <Button
@@ -666,14 +661,14 @@ export function PluginLayoutPreferencesSection({
             onClick={onConfigureShortcut}
           >
             <KeyboardIcon className="size-3" aria-hidden />
-            <span>{shortcutLabel ? shortcutLabel : gt("Configure")}</span>
+            <span>{shortcutLabel ? shortcutLabel : gt`Configure`}</span>
           </Button>
         </div>
       ) : null}
 
       {capabilities.visibilitySlots.length > 0 ? (
         <div className="space-y-2">
-          <p className="text-xs font-medium text-muted-foreground">{gt("Slot visibility")}</p>
+          <p className="text-xs font-medium text-muted-foreground">{gt`Slot visibility`}</p>
           <div className="divide-y divide-border/60 rounded-lg border border-border/70 bg-muted/20">
             {capabilities.visibilitySlots.map((slot) => {
               const copy = visibilitySlotCopy(slot, gt);
@@ -692,7 +687,7 @@ export function PluginLayoutPreferencesSection({
                     size="sm"
                     checked={visible}
                     onCheckedChange={(checked) => onSlotVisibilityChange(slot, Boolean(checked))}
-                    aria-label={gt("Show {slot}", { slot: copy.label })}
+                    aria-label={gt`Show ${{ slot: copy.label }}`}
                   />
                 </div>
               );
@@ -782,34 +777,34 @@ function PluginRowCard({
                 <span className="font-mono">{plugin.id}</span>
               </Badge>
               <Badge variant={plugin.source.kind === "git" ? "info" : "outline"} size="sm">
-                {plugin.source.kind === "git" ? gt("Git") : gt("Dev Link")}
+                {plugin.source.kind === "git" ? gt`Git` : gt`Dev Link`}
               </Badge>
               {plugin.enabled ? (
                 runtime?.status === "loaded" ? (
                   <Badge variant="success" size="sm">
-                    {gt("Loaded")}
+                    {gt`Loaded`}
                   </Badge>
                 ) : runtime?.status === "loading" ? (
                   <Badge variant="warning" size="sm">
-                    {gt("Loading")}
+                    {gt`Loading`}
                   </Badge>
                 ) : runtime?.status === "error" || plugin.manifestError ? (
                   <Badge variant="error" size="sm">
-                    {gt("Load error")}
+                    {gt`Load error`}
                   </Badge>
                 ) : (
                   <Badge variant="secondary" size="sm">
-                    {gt("Enabled")}
+                    {gt`Enabled`}
                   </Badge>
                 )
               ) : (
                 <Badge variant="secondary" size="sm">
-                  {gt("Disabled")}
+                  {gt`Disabled`}
                 </Badge>
               )}
               {plugin.backend.configured ? (
                 <Badge variant={backendBadgeVariant(plugin.backend.status)} size="sm">
-                  {gt("Backend: {status}", { status: plugin.backend.status })}
+                  {gt`Backend: ${{ status: plugin.backend.status }}`}
                 </Badge>
               ) : null}
               {plugin.workspaceBinding ? (
@@ -825,13 +820,13 @@ function PluginRowCard({
                   data-slot="plugin-workspace-badge"
                 >
                   {plugin.workspaceBinding.status === "bound"
-                    ? gt("Workspace bound")
-                    : gt("Workspace needed")}
+                    ? gt`Workspace bound`
+                    : gt`Workspace needed`}
                 </Badge>
               ) : null}
               {manifest?.ui?.entry && !plugin.uiReady ? (
                 <Badge variant="warning" size="sm">
-                  {gt("UI not built")}
+                  {gt`UI not built`}
                 </Badge>
               ) : null}
             </div>
@@ -882,7 +877,7 @@ function PluginRowCard({
             checked={plugin.enabled}
             disabled={isBusy}
             onCheckedChange={(checked) => onToggleEnabled(Boolean(checked))}
-            aria-label={gt("Enable {name}", { name: displayName })}
+            aria-label={gt`Enable ${{ name: displayName }}`}
           />
         </div>
       </div>
@@ -938,7 +933,7 @@ function PluginRowCard({
           {plugin.enabled && hasOpenableView ? (
             <Button size="xs" variant="outline" disabled={isBusy} onClick={onOpenMainView}>
               <ArrowUpRightIcon className="size-3" aria-hidden />
-              <span>{gt("Open")}</span>
+              <span>{gt`Open`}</span>
             </Button>
           ) : null}
           {canOpenConfigDialog ? (
@@ -946,12 +941,12 @@ function PluginRowCard({
               size="xs"
               variant="outline"
               disabled={isBusy}
-              title={hasCustomLayout ? gt("Custom layout applied") : undefined}
+              title={hasCustomLayout ? gt`Custom layout applied` : undefined}
               data-plugin-configure-button={plugin.id}
               onClick={onConfigure}
             >
               <Settings2Icon className="size-3" aria-hidden />
-              <span>{gt("Configure")}</span>
+              <span>{gt`Configure`}</span>
             </Button>
           ) : null}
           <Button size="xs" variant="outline" disabled={isBusy} onClick={onReload}>
@@ -959,7 +954,7 @@ function PluginRowCard({
               className={cn("size-3", busyAction === "reload" && "animate-spin")}
               aria-hidden
             />
-            <span>{busyAction === "reload" ? gt("Reloading...") : gt("Reload")}</span>
+            <span>{busyAction === "reload" ? gt`Reloading...` : gt`Reload`}</span>
           </Button>
           {plugin.source.kind === "git" ? (
             <>
@@ -970,7 +965,7 @@ function PluginRowCard({
                 onClick={() => onUpdate(updateRunBuild)}
               >
                 <DownloadIcon className="size-3" aria-hidden />
-                <span>{busyAction === "update" ? gt("Updating...") : gt("Pull update")}</span>
+                <span>{busyAction === "update" ? gt`Updating...` : gt`Pull update`}</span>
               </Button>
               {manifest?.build?.command?.length ? (
                 <label className="ml-1 inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
@@ -978,7 +973,7 @@ function PluginRowCard({
                     checked={updateRunBuild}
                     onCheckedChange={(checked) => setUpdateRunBuild(Boolean(checked))}
                   />
-                  <span>{gt("Rebuild")}</span>
+                  <span>{gt`Rebuild`}</span>
                 </label>
               ) : null}
             </>
@@ -991,7 +986,7 @@ function PluginRowCard({
           onClick={onRequestUninstall}
         >
           <Trash2Icon className="size-3" aria-hidden />
-          <span>{gt("Uninstall")}</span>
+          <span>{gt`Uninstall`}</span>
         </Button>
       </div>
     </div>
@@ -1073,7 +1068,7 @@ export function PluginManagementSections({
   const handleInstallGit = async () => {
     const trimmedUrl = gitUrl.trim();
     if (!trimmedUrl) {
-      setGitError(gt("Enter a Git repository URL."));
+      setGitError(gt`Enter a Git repository URL.`);
       return;
     }
     const seq = ++inspectSeqRef.current.git;
@@ -1114,7 +1109,7 @@ export function PluginManagementSections({
       }
       toastManager.add({
         type: "success",
-        title: gt("Installed plugin {name}", { name: first?.manifest?.name ?? first?.id ?? "" }),
+        title: gt`Installed plugin ${{ name: first?.manifest?.name ?? first?.id ?? "" }}`,
       });
     } catch (error) {
       if (inspectSeqRef.current.git !== seq) {
@@ -1135,7 +1130,7 @@ export function PluginManagementSections({
     if (gitCollection.url !== currentUrl || (gitCollection.ref ?? undefined) !== currentRef) {
       setGitCollection(null);
       setGitSelectedSubpaths(new Set());
-      setGitError(gt("Source changed since preview. Click Install to inspect the updated source."));
+      setGitError(gt`Source changed since preview. Click Install to inspect the updated source.`);
       return;
     }
     const subpaths = gitCollection.result.plugins
@@ -1167,10 +1162,8 @@ export function PluginManagementSections({
         type: "success",
         title:
           installed.length === 1
-            ? gt("Installed plugin {name}", {
-                name: installed[0]?.manifest?.name ?? installed[0]?.id ?? "",
-              })
-            : gt("Installed {count} plugins", { count: installed.length }),
+            ? gt`Installed plugin ${{ name: installed[0]?.manifest?.name ?? installed[0]?.id ?? "" }}`
+            : gt`Installed ${{ count: installed.length }} plugins`,
       });
     } catch (error) {
       if (inspectSeqRef.current.git === seq) {
@@ -1186,7 +1179,7 @@ export function PluginManagementSections({
   const handleLinkLocal = async (overridePath?: string) => {
     const trimmedPath = (overridePath ?? localPath).trim();
     if (!trimmedPath) {
-      setLocalError(gt("Enter the absolute path to a plugin directory."));
+      setLocalError(gt`Enter the absolute path to a plugin directory.`);
       return;
     }
     const seq = ++inspectSeqRef.current.local;
@@ -1222,7 +1215,7 @@ export function PluginManagementSections({
       }
       toastManager.add({
         type: "success",
-        title: gt("Linked local plugin {name}", { name: first?.manifest?.name ?? first?.id ?? "" }),
+        title: gt`Linked local plugin ${{ name: first?.manifest?.name ?? first?.id ?? "" }}`,
       });
     } catch (error) {
       if (inspectSeqRef.current.local !== seq) {
@@ -1272,7 +1265,7 @@ export function PluginManagementSections({
       setLocalCollection(null);
       setLocalSelectedSubpaths(new Set());
       setLocalError(
-        gt("Directory path changed since preview. Click Link folder to inspect the updated path."),
+        gt`Directory path changed since preview. Click Link folder to inspect the updated path.`,
       );
       return;
     }
@@ -1303,10 +1296,8 @@ export function PluginManagementSections({
         type: "success",
         title:
           linked.length === 1
-            ? gt("Linked local plugin {name}", {
-                name: linked[0]?.manifest?.name ?? linked[0]?.id ?? "",
-              })
-            : gt("Linked {count} local plugins", { count: linked.length }),
+            ? gt`Linked local plugin ${{ name: linked[0]?.manifest?.name ?? linked[0]?.id ?? "" }}`
+            : gt`Linked ${{ count: linked.length }} local plugins`,
       });
     } catch (error) {
       if (inspectSeqRef.current.local === seq) {
@@ -1329,7 +1320,7 @@ export function PluginManagementSections({
     } catch (error) {
       toastManager.add({
         type: "error",
-        title: gt("Failed to update plugin state"),
+        title: gt`Failed to update plugin state`,
         description: error instanceof Error ? error.message : String(error),
       });
     } finally {
@@ -1343,12 +1334,12 @@ export function PluginManagementSections({
       await reloadPlugin(plugin.id);
       toastManager.add({
         type: "success",
-        title: gt("Reloaded {name}", { name: plugin.manifest?.name ?? plugin.id }),
+        title: gt`Reloaded ${{ name: plugin.manifest?.name ?? plugin.id }}`,
       });
     } catch (error) {
       toastManager.add({
         type: "error",
-        title: gt("Failed to reload {name}", { name: plugin.manifest?.name ?? plugin.id }),
+        title: gt`Failed to reload ${{ name: plugin.manifest?.name ?? plugin.id }}`,
         description: error instanceof Error ? error.message : String(error),
       });
     } finally {
@@ -1363,15 +1354,13 @@ export function PluginManagementSections({
       toastManager.add({
         type: "success",
         title: result.updated
-          ? gt("Updated {name}", { name: result.plugin.manifest?.name ?? plugin.id })
-          : gt("{name} is already up to date", {
-              name: result.plugin.manifest?.name ?? plugin.id,
-            }),
+          ? gt`Updated ${{ name: result.plugin.manifest?.name ?? plugin.id }}`
+          : gt`${{ name: result.plugin.manifest?.name ?? plugin.id }} is already up to date`,
       });
     } catch (error) {
       toastManager.add({
         type: "error",
-        title: gt("Failed to update {name}", { name: plugin.manifest?.name ?? plugin.id }),
+        title: gt`Failed to update ${{ name: plugin.manifest?.name ?? plugin.id }}`,
         description: error instanceof Error ? error.message : String(error),
       });
     } finally {
@@ -1393,12 +1382,12 @@ export function PluginManagementSections({
       await uninstallPlugin(target.id, { removeData });
       toastManager.add({
         type: "success",
-        title: gt("Uninstalled {name}", { name: target.manifest?.name ?? target.id }),
+        title: gt`Uninstalled ${{ name: target.manifest?.name ?? target.id }}`,
       });
     } catch (error) {
       toastManager.add({
         type: "error",
-        title: gt("Failed to uninstall {name}", { name: target.manifest?.name ?? target.id }),
+        title: gt`Failed to uninstall ${{ name: target.manifest?.name ?? target.id }}`,
         description: error instanceof Error ? error.message : String(error),
       });
     } finally {
@@ -1435,7 +1424,7 @@ export function PluginManagementSections({
 
       <SettingsSection
         id="plugins-install"
-        title={gt("Install plugin")}
+        title={gt`Install plugin`}
         headerAction={
           <Button
             size="xs"
@@ -1444,13 +1433,13 @@ export function PluginManagementSections({
             onClick={() => void refreshPlugins()}
           >
             <RefreshCwIcon className={cn("size-3.5", loadingList && "animate-spin")} aria-hidden />
-            <span>{gt("Refresh")}</span>
+            <span>{gt`Refresh`}</span>
           </Button>
         }
       >
         <SettingsRow
           id="plugins-install-git"
-          title={gt("Install from Git repository")}
+          title={gt`Install from Git repository`}
           description={
             <T>
               Clone a plugin or plugin collection repository (ct-plugin.json or
@@ -1483,7 +1472,7 @@ export function PluginManagementSections({
                   setGitSelectedSubpaths(new Set());
                 }}
                 placeholder="https://github.com/org/my-plugin.git"
-                aria-label={gt("Plugin Git repository URL")}
+                aria-label={gt`Plugin Git repository URL`}
                 className="flex-1"
               />
               <Input
@@ -1496,8 +1485,8 @@ export function PluginManagementSections({
                   setGitCollection(null);
                   setGitSelectedSubpaths(new Set());
                 }}
-                placeholder={gt("Branch or tag (optional)")}
-                aria-label={gt("Git ref (optional)")}
+                placeholder={gt`Branch or tag (optional)`}
+                aria-label={gt`Git ref (optional)`}
                 className="sm:w-44"
               />
               <Button
@@ -1511,7 +1500,7 @@ export function PluginManagementSections({
                 ) : (
                   <DownloadIcon className="size-3.5" aria-hidden />
                 )}
-                <span>{gitInstalling ? gt("Installing...") : gt("Install")}</span>
+                <span>{gitInstalling ? gt`Installing...` : gt`Install`}</span>
               </Button>
             </div>
             <label className="inline-flex w-fit cursor-pointer items-center gap-2 text-xs text-muted-foreground">
@@ -1555,7 +1544,7 @@ export function PluginManagementSections({
 
         <SettingsRow
           id="plugins-install-local"
-          title={gt("Link local directory (Dev Link)")}
+          title={gt`Link local directory (Dev Link)`}
           description={
             <T>
               Mount a local plugin or plugin collection folder for development without copying
@@ -1592,10 +1581,10 @@ export function PluginManagementSections({
                   )}
                   <span>
                     {localInstalling
-                      ? gt("Linking...")
+                      ? gt`Linking...`
                       : localPickingFolder
-                        ? gt("Choosing...")
-                        : gt("Choose folder...")}
+                        ? gt`Choosing...`
+                        : gt`Choose folder...`}
                   </span>
                 </Button>
                 {localPath.trim() ? (
@@ -1617,7 +1606,7 @@ export function PluginManagementSections({
                     setLocalSelectedSubpaths(new Set());
                   }}
                   placeholder="/path/to/plugin-directory"
-                  aria-label={gt("Local plugin directory path")}
+                  aria-label={gt`Local plugin directory path`}
                   className="flex-1"
                 />
                 <Button
@@ -1633,7 +1622,7 @@ export function PluginManagementSections({
                   ) : (
                     <FolderOpenIcon className="size-3.5" aria-hidden />
                   )}
-                  <span>{localInstalling ? gt("Linking...") : gt("Link folder")}</span>
+                  <span>{localInstalling ? gt`Linking...` : gt`Link folder`}</span>
                 </Button>
               </div>
             )}
@@ -1677,7 +1666,7 @@ export function PluginManagementSections({
         </SettingsRow>
       </SettingsSection>
 
-      <SettingsSection id="plugins-installed" title={gt("Installed plugins")}>
+      <SettingsSection id="plugins-installed" title={gt`Installed plugins`}>
         {!initialized && loadingList ? (
           <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
             <Spinner className="size-4" />

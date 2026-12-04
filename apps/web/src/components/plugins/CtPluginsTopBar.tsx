@@ -36,9 +36,7 @@ export function CtPluginsTopBar({
   onToggleSettings,
 }: CtPluginsTopBarProps) {
   const gt = useGT();
-  const settingsTooltip = settingsOpen
-    ? gt("Close CT Plugins settings")
-    : gt("CT Plugins settings");
+  const settingsTooltip = settingsOpen ? gt`Close CT Plugins settings` : gt`CT Plugins settings`;
 
   return (
     <header

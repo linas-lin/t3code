@@ -132,7 +132,7 @@ export default function CodeExplorerOverlay() {
         symbol: input.symbol,
         loading: false,
         locations: [],
-        error: error instanceof Error ? error.message : gt("Definition lookup failed."),
+        error: error instanceof Error ? error.message : gt`Definition lookup failed.`,
       });
     }
   };
@@ -166,7 +166,7 @@ export default function CodeExplorerOverlay() {
         symbol: input.symbol,
         loading: false,
         locations: [],
-        error: error instanceof Error ? error.message : gt("Usage search failed."),
+        error: error instanceof Error ? error.message : gt`Usage search failed.`,
       });
     }
   };
@@ -184,17 +184,13 @@ export default function CodeExplorerOverlay() {
           filePath: displayPath,
           startLine: input.startLine,
           endLine: input.endLine,
-          text: gt("Inspect {path} (L{start}-L{end})", {
-            path: displayPath,
-            start: input.startLine,
-            end: input.endLine,
-          }),
+          text: gt`Inspect ${{ path: displayPath }} (L${{ start: input.startLine }}-L${{ end: input.endLine }})`,
           contents: input.contents,
         });
         addReviewComment(activeProjectTarget.threadRef, record);
         toastManager.add({
           type: "success",
-          title: gt("Added code snippet to chat composer"),
+          title: gt`Added code snippet to chat composer`,
           description: `${displayPath}:${input.startLine}-${input.endLine}`,
         });
       }
@@ -283,7 +279,7 @@ export default function CodeExplorerOverlay() {
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={gt("Multi-Repo Code Explorer")}
+      aria-label={gt`Multi-Repo Code Explorer`}
       data-code-explorer-overlay
       className="fixed inset-0 z-50 flex flex-col bg-background"
     >

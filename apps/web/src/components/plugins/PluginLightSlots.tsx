@@ -61,8 +61,8 @@ export const PluginHeaderActionSlots = memo(function PluginHeaderActionSlots({
   const hasDrawerDot = drawerPlugins.some((item) => item.runtime.notification?.dot === true);
   const drawerButtonLabel =
     totalDrawerBadge > 0
-      ? gt("Toggle plugin drawer ({count})", { count: totalDrawerBadge })
-      : gt("Toggle plugin drawer");
+      ? gt`Toggle plugin drawer (${{ count: totalDrawerBadge }})`
+      : gt`Toggle plugin drawer`;
 
   return (
     <div data-slot="plugin-header-action-slots" className="inline-flex shrink-0 items-center gap-1">

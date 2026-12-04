@@ -277,7 +277,7 @@ export function MonacoAnnotationLayer({
                 isWholeLine: false,
                 glyphMarginClassName: "t3-ide-diff-add-comment-glyph",
                 glyphMarginHoverMessage: {
-                  value: gt("Add review comment on line {line}", { line: lineNumber }),
+                  value: gt`Add review comment on line ${{ line: lineNumber }}`,
                 },
               },
             },
@@ -369,21 +369,13 @@ export function MonacoAnnotationLayer({
 
     const originalEditor = diffEditor.getOriginalEditor();
     const modifiedEditor = diffEditor.getModifiedEditor();
-    const created: Array<{
+    let created: Array<{
       key: string;
       side: IdeDiffAnnotationSide;
       editor: monaco.editor.IStandaloneCodeEditor;
       zoneId: string;
       spec: monaco.editor.IViewZone;
     }> = [];
-    const nextRecords = new Map<
-      string,
-      {
-        editor: monaco.editor.IStandaloneCodeEditor;
-        zoneId: string;
-        spec: monaco.editor.IViewZone;
-      }
-    >();
     const zoneTopByKey = new Map<string, number>();
     let frameId = 0;
 
@@ -402,7 +394,28 @@ export function MonacoAnnotationLayer({
           visible,
         };
       }
-      setOverlayBoxes(next);
+      setOverlayBoxes((prev) => {
+        const prevKeys = Object.keys(prev);
+        const nextKeys = Object.keys(next);
+        if (
+          prevKeys.length === nextKeys.length &&
+          nextKeys.every((key) => {
+            const a = prev[key];
+            const b = next[key];
+            return (
+              a !== undefined &&
+              b !== undefined &&
+              a.top === b.top &&
+              a.left === b.left &&
+              a.width === b.width &&
+              a.visible === b.visible
+            );
+          })
+        ) {
+          return prev;
+        }
+        return next;
+      });
     };
 
     const scheduleFlush = () => {
@@ -413,10 +426,40 @@ export function MonacoAnnotationLayer({
       });
     };
 
+    const clearZones = () => {
+      const byEditor = new Map<monaco.editor.IStandaloneCodeEditor, string[]>();
+      for (const item of created) {
+        const list = byEditor.get(item.editor) ?? [];
+        list.push(item.zoneId);
+        byEditor.set(item.editor, list);
+      }
+      for (const [editor, ids] of byEditor) {
+        try {
+          editor.changeViewZones((accessor) => {
+            for (const id of ids) accessor.removeZone(id);
+          });
+        } catch {
+          // Editor may already be disposed on unmount.
+        }
+      }
+      created = [];
+      zoneTopByKey.clear();
+      zoneRecordsRef.current = new Map();
+    };
+
     const addSideSpacers = (
       side: IdeDiffAnnotationSide,
       editor: monaco.editor.IStandaloneCodeEditor,
+      nextRecords: Map<
+        string,
+        {
+          editor: monaco.editor.IStandaloneCodeEditor;
+          zoneId: string;
+          spec: monaco.editor.IViewZone;
+        }
+      >,
     ) => {
+      if (!editor.getModel()) return;
       const sideGroups = groups.filter((group) => group.side === side);
       if (sideGroups.length === 0) return;
 
@@ -454,12 +497,27 @@ export function MonacoAnnotationLayer({
       });
     };
 
-    addSideSpacers("original", originalEditor);
-    addSideSpacers("modified", modifiedEditor);
-    zoneRecordsRef.current = nextRecords;
-    scheduleFlush();
+    const syncZones = () => {
+      clearZones();
+      const nextRecords = new Map<
+        string,
+        {
+          editor: monaco.editor.IStandaloneCodeEditor;
+          zoneId: string;
+          spec: monaco.editor.IViewZone;
+        }
+      >();
+      addSideSpacers("original", originalEditor, nextRecords);
+      addSideSpacers("modified", modifiedEditor, nextRecords);
+      zoneRecordsRef.current = nextRecords;
+      scheduleFlush();
+    };
+
+    syncZones();
 
     const disposables = [
+      originalEditor.onDidChangeModel(syncZones),
+      modifiedEditor.onDidChangeModel(syncZones),
       originalEditor.onDidLayoutChange(scheduleFlush),
       modifiedEditor.onDidLayoutChange(scheduleFlush),
       originalEditor.onDidScrollChange(scheduleFlush),
@@ -469,22 +527,7 @@ export function MonacoAnnotationLayer({
     return () => {
       if (frameId !== 0) window.cancelAnimationFrame(frameId);
       for (const disposable of disposables) disposable.dispose();
-      const byEditor = new Map<monaco.editor.IStandaloneCodeEditor, string[]>();
-      for (const item of created) {
-        const list = byEditor.get(item.editor) ?? [];
-        list.push(item.zoneId);
-        byEditor.set(item.editor, list);
-      }
-      for (const [editor, ids] of byEditor) {
-        try {
-          editor.changeViewZones((accessor) => {
-            for (const id of ids) accessor.removeZone(id);
-          });
-        } catch {
-          // Editor may already be disposed on unmount.
-        }
-      }
-      zoneRecordsRef.current = new Map();
+      clearZones();
     };
   }, [annotationAdapter, diffEditor, entry, groups, viewMode]);
 
@@ -558,7 +601,7 @@ export function MonacoAnnotationLayer({
           className="pointer-events-auto absolute z-40 inline-flex items-center gap-1 rounded-md border border-border bg-popover px-2 py-1 text-2xs font-medium text-popover-foreground shadow-md transition-colors hover:bg-accent"
         >
           <MessageSquarePlusIcon className="size-3" />
-          <span>{gt("Comment")}</span>
+          <span>{gt`Comment`}</span>
         </button>
       ) : null}
 
@@ -613,19 +656,19 @@ export function MonacoAnnotationLayer({
                 <div className="relative">
                   <div className="flex items-center justify-between border-b border-border/50 bg-muted/25 px-3 py-1 text-3xs text-muted-foreground">
                     <span>
-                      {gt("Comment on {range}", {
+                      {gt`Comment on ${{
                         range: formatLineRangeLabel(
                           group.draft.side,
                           group.draft.startLine,
                           group.draft.endLine,
                         ),
-                      })}
+                      }}`}
                     </span>
                     <Button
                       type="button"
                       size="icon-xs"
                       variant="ghost-muted"
-                      aria-label={gt("Close comment box")}
+                      aria-label={gt`Close comment box`}
                       onClick={closeDraft}
                     >
                       <XIcon className="size-3" />

@@ -272,7 +272,7 @@ export default function GitIdeDiffAdapter({
         return {
           kind: "binary",
           isImage: true,
-          reason: gt("Image files cannot be compared as text in the IDE diff view."),
+          reason: gt`Image files cannot be compared as text in the IDE diff view.`,
         };
       }
 
@@ -294,7 +294,7 @@ export default function GitIdeDiffAdapter({
             },
           });
           if (signal.aborted) {
-            return { kind: "error", message: gt("Request cancelled."), retryable: true };
+            return { kind: "error", message: gt`Request cancelled.`, retryable: true };
           }
           if (result._tag === "Success") {
             const oldText =
@@ -305,7 +305,7 @@ export default function GitIdeDiffAdapter({
               if (safety.reason === "binary") {
                 return {
                   kind: "binary",
-                  reason: gt("Binary file cannot be displayed in the text diff editor."),
+                  reason: gt`Binary file cannot be displayed in the text diff editor.`,
                 };
               }
               return {
@@ -313,10 +313,8 @@ export default function GitIdeDiffAdapter({
                 byteSize: safety.byteSize,
                 reason:
                   safety.reason === "long-line"
-                    ? gt(
-                        "This file contains minified or very long lines that may slow down the editor.",
-                      )
-                    : gt("This file exceeds the 2 MB inline diff size limit."),
+                    ? gt`This file contains minified or very long lines that may slow down the editor.`
+                    : gt`This file exceeds the 2 MB inline diff size limit.`,
               };
             }
             return {
@@ -324,11 +322,11 @@ export default function GitIdeDiffAdapter({
               oldText,
               newText,
               language: inferMonacoLanguage(entry.path),
-              oldLabel: gitSource.baseRef ?? gt("Original"),
+              oldLabel: gitSource.baseRef ?? gt`Original`,
               newLabel:
                 gitSource.sourceKind === "working-tree"
-                  ? gt("Working tree")
-                  : (gitSource.headRef ?? gt("Modified")),
+                  ? gt`Working tree`
+                  : (gitSource.headRef ?? gt`Modified`),
             };
           }
           // Fall through to patch reconstruction if fileDiff already has hunks; otherwise surface error.
@@ -339,13 +337,13 @@ export default function GitIdeDiffAdapter({
               message:
                 failure instanceof Error
                   ? failure.message
-                  : gt("Unable to load file contents for this diff."),
+                  : gt`Unable to load file contents for this diff.`,
               retryable: true,
             };
           }
         } catch (error) {
           if (signal.aborted) {
-            return { kind: "error", message: gt("Request cancelled."), retryable: true };
+            return { kind: "error", message: gt`Request cancelled.`, retryable: true };
           }
           if (!entry.fileDiff || entry.fileDiff.hunks.length === 0) {
             return {
@@ -353,7 +351,7 @@ export default function GitIdeDiffAdapter({
               message:
                 error instanceof Error
                   ? error.message
-                  : gt("Unable to load file contents for this diff."),
+                  : gt`Unable to load file contents for this diff.`,
               retryable: true,
             };
           }
@@ -367,13 +365,13 @@ export default function GitIdeDiffAdapter({
           if (safety.reason === "binary") {
             return {
               kind: "binary",
-              reason: gt("Binary file cannot be displayed in the text diff editor."),
+              reason: gt`Binary file cannot be displayed in the text diff editor.`,
             };
           }
           return {
             kind: "too-large",
             byteSize: safety.byteSize,
-            reason: gt("This diff exceeds the inline editor safety limit."),
+            reason: gt`This diff exceeds the inline editor safety limit.`,
           };
         }
         return {
@@ -387,7 +385,7 @@ export default function GitIdeDiffAdapter({
 
       return {
         kind: "error",
-        message: gt("No diff content is available for this file."),
+        message: gt`No diff content is available for this file.`,
         retryable: true,
       };
     },

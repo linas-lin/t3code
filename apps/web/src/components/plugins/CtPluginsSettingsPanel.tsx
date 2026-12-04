@@ -119,7 +119,7 @@ export function CtPluginsSettingsPanel({
 
   const defaultPluginSelectLabel =
     defaultPluginSelectValue === FIRST_AVAILABLE_VALUE
-      ? gt("First available plugin")
+      ? gt`First available plugin`
       : resolvePluginTabMeta(
           orderedTabPlugins.find((plugin) => plugin.id === defaultPluginSelectValue)!,
           runtimeById[defaultPluginSelectValue],
@@ -127,18 +127,18 @@ export function CtPluginsSettingsPanel({
 
   const headerTitle =
     effectiveSection.kind === "general"
-      ? gt("General")
+      ? gt`General`
       : effectiveSection.kind === "manage"
-        ? gt("Manage plugins")
+        ? gt`Manage plugins`
         : (selectedPluginRuntime?.registration?.settings?.title ??
           selectedPluginMeta?.label ??
           effectiveSection.pluginId);
 
   const headerDescription =
     effectiveSection.kind === "general"
-      ? gt("Configure default landing plugin, tab order, visibility, and notification aggregation.")
+      ? gt`Configure default landing plugin, tab order, visibility, and notification aggregation.`
       : effectiveSection.kind === "manage"
-        ? gt("Install, link, update, reload, or remove CT Code plugins.")
+        ? gt`Install, link, update, reload, or remove CT Code plugins.`
         : (selectedPluginRuntime?.registration?.settings?.description ??
           selectedPlugin?.manifest?.description);
 
@@ -148,13 +148,13 @@ export function CtPluginsSettingsPanel({
       className="flex min-h-0 flex-1 overflow-hidden bg-background"
     >
       <nav
-        aria-label={gt("CT Plugins settings navigation")}
+        aria-label={gt`CT Plugins settings navigation`}
         data-slot="ct-plugins-settings-nav"
         className="flex w-56 shrink-0 flex-col gap-3 overflow-y-auto border-r border-border/70 bg-muted/20 p-2.5"
       >
         <div className="space-y-0.5">
           <div className="px-2 py-1 text-3xs font-medium uppercase tracking-wider text-muted-foreground">
-            {gt("Workspace")}
+            {gt`Workspace`}
           </div>
           <button
             type="button"
@@ -169,7 +169,7 @@ export function CtPluginsSettingsPanel({
             )}
           >
             <SlidersHorizontalIcon className="size-3.5 shrink-0" aria-hidden />
-            <span className="truncate">{gt("General")}</span>
+            <span className="truncate">{gt`General`}</span>
           </button>
           <button
             type="button"
@@ -185,7 +185,7 @@ export function CtPluginsSettingsPanel({
           >
             <span className="flex min-w-0 items-center gap-2">
               <BlocksIcon className="size-3.5 shrink-0" aria-hidden />
-              <span className="truncate">{gt("Manage plugins")}</span>
+              <span className="truncate">{gt`Manage plugins`}</span>
             </span>
             <span className="text-3xs tabular-nums text-muted-foreground">{plugins.length}</span>
           </button>
@@ -195,10 +195,10 @@ export function CtPluginsSettingsPanel({
 
         <div className="space-y-0.5">
           <div className="px-2 py-1 text-3xs font-medium uppercase tracking-wider text-muted-foreground">
-            {gt("Plugin settings")}
+            {gt`Plugin settings`}
           </div>
           {enabledPlugins.length === 0 ? (
-            <p className="px-2 py-1 text-xs text-muted-foreground">{gt("No enabled plugins.")}</p>
+            <p className="px-2 py-1 text-xs text-muted-foreground">{gt`No enabled plugins.`}</p>
           ) : (
             enabledPlugins.map((plugin) => {
               const runtime = runtimeById[plugin.id];
@@ -247,7 +247,7 @@ export function CtPluginsSettingsPanel({
               onClick={onClose}
             >
               <ArrowLeftIcon className="size-3" aria-hidden />
-              <span>{gt("Back to plugin")}</span>
+              <span>{gt`Back to plugin`}</span>
             </Button>
           ) : null}
         </div>
@@ -264,10 +264,10 @@ export function CtPluginsSettingsPanel({
                     />
                     <div className="space-y-0.5">
                       <h3 className="text-sm font-medium text-foreground">
-                        {gt("Default landing page")}
+                        {gt`Default landing page`}
                       </h3>
                       <p className="text-xs text-muted-foreground">
-                        {gt("Choose which plugin opens when clicking CT Plugins in the sidebar.")}
+                        {gt`Choose which plugin opens when clicking CT Plugins in the sidebar.`}
                       </p>
                     </div>
                   </div>
@@ -279,13 +279,13 @@ export function CtPluginsSettingsPanel({
                     onClick={resetWorkspacePreferences}
                   >
                     <RotateCcwIcon className="size-3" aria-hidden />
-                    <span>{gt("Reset defaults")}</span>
+                    <span>{gt`Reset defaults`}</span>
                   </Button>
                 </div>
 
                 <div className="grid gap-3 pt-1 sm:grid-cols-2">
                   <div className="space-y-1.5">
-                    <p className="text-xs font-medium text-foreground">{gt("Landing behavior")}</p>
+                    <p className="text-xs font-medium text-foreground">{gt`Landing behavior`}</p>
                     <Select
                       value={workspacePreferences.landingMode}
                       onValueChange={(next) => {
@@ -296,19 +296,19 @@ export function CtPluginsSettingsPanel({
                     >
                       <SelectTrigger
                         size="sm"
-                        aria-label={gt("Landing behavior")}
+                        aria-label={gt`Landing behavior`}
                         data-slot="ct-plugins-landing-mode-select"
                       >
                         <SelectValue>
                           {workspacePreferences.landingMode === "lastActive"
-                            ? gt("Remember last opened plugin")
-                            : gt("Fixed default plugin")}
+                            ? gt`Remember last opened plugin`
+                            : gt`Fixed default plugin`}
                         </SelectValue>
                       </SelectTrigger>
                       <SelectPopup align="start" alignItemWithTrigger={false}>
-                        <SelectItem value="fixed">{gt("Fixed default plugin")}</SelectItem>
+                        <SelectItem value="fixed">{gt`Fixed default plugin`}</SelectItem>
                         <SelectItem value="lastActive">
-                          {gt("Remember last opened plugin")}
+                          {gt`Remember last opened plugin`}
                         </SelectItem>
                       </SelectPopup>
                     </Select>
@@ -316,7 +316,7 @@ export function CtPluginsSettingsPanel({
 
                   {workspacePreferences.landingMode === "fixed" ? (
                     <div className="space-y-1.5">
-                      <p className="text-xs font-medium text-foreground">{gt("Default plugin")}</p>
+                      <p className="text-xs font-medium text-foreground">{gt`Default plugin`}</p>
                       <Select
                         value={defaultPluginSelectValue}
                         disabled={orderedTabPlugins.length === 0}
@@ -327,14 +327,14 @@ export function CtPluginsSettingsPanel({
                       >
                         <SelectTrigger
                           size="sm"
-                          aria-label={gt("Default plugin")}
+                          aria-label={gt`Default plugin`}
                           data-slot="ct-plugins-default-plugin-select"
                         >
                           <SelectValue>{defaultPluginSelectLabel}</SelectValue>
                         </SelectTrigger>
                         <SelectPopup align="start" alignItemWithTrigger={false}>
                           <SelectItem value={FIRST_AVAILABLE_VALUE}>
-                            {gt("First available plugin")}
+                            {gt`First available plugin`}
                           </SelectItem>
                           {orderedTabPlugins.map((plugin) => {
                             const meta = resolvePluginTabMeta(plugin, runtimeById[plugin.id]);
@@ -359,19 +359,17 @@ export function CtPluginsSettingsPanel({
                   />
                   <div className="space-y-0.5">
                     <h3 className="text-sm font-medium text-foreground">
-                      {gt("Tab order & visibility")}
+                      {gt`Tab order & visibility`}
                     </h3>
                     <p className="text-xs text-muted-foreground">
-                      {gt(
-                        "Reorder workspace tabs or move plugins into the More menu. Hidden tabs remain reachable from More and Search.",
-                      )}
+                      {gt`Reorder workspace tabs or move plugins into the More menu. Hidden tabs remain reachable from More and Search.`}
                     </p>
                   </div>
                 </div>
 
                 {orderedTabPlugins.length === 0 ? (
                   <p className="text-xs text-muted-foreground">
-                    {gt("No enabled plugins provide a workspace tab.")}
+                    {gt`No enabled plugins provide a workspace tab.`}
                   </p>
                 ) : (
                   <div className="divide-y divide-border/60 rounded-lg border border-border/70 bg-background/70">
@@ -402,7 +400,7 @@ export function CtPluginsSettingsPanel({
                                 variant="ghost"
                                 disabled={index === 0}
                                 data-tab-move-up={plugin.id}
-                                aria-label={gt("Move {name} up", { name: meta.label })}
+                                aria-label={gt`Move ${{ name: meta.label }} up`}
                                 onClick={() => moveTabPlugin(plugin.id, "up")}
                               >
                                 <ArrowUpIcon className="size-3" aria-hidden />
@@ -412,20 +410,20 @@ export function CtPluginsSettingsPanel({
                                 variant="ghost"
                                 disabled={index === orderedTabPlugins.length - 1}
                                 data-tab-move-down={plugin.id}
-                                aria-label={gt("Move {name} down", { name: meta.label })}
+                                aria-label={gt`Move ${{ name: meta.label }} down`}
                                 onClick={() => moveTabPlugin(plugin.id, "down")}
                               >
                                 <ArrowDownIcon className="size-3" aria-hidden />
                               </Button>
                             </div>
                             <span className="text-3xs text-muted-foreground">
-                              {isPinned ? gt("Pinned") : gt("In More")}
+                              {isPinned ? gt`Pinned` : gt`In More`}
                             </span>
                             <Switch
                               size="sm"
                               checked={isPinned}
                               data-tab-pin-switch={plugin.id}
-                              aria-label={gt("Pin {name} to top bar", { name: meta.label })}
+                              aria-label={gt`Pin ${{ name: meta.label }} to top bar`}
                               onCheckedChange={(checked) => setTabHidden(plugin.id, !checked)}
                             />
                           </div>
@@ -441,18 +439,16 @@ export function CtPluginsSettingsPanel({
                   <BellIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
                   <div className="space-y-0.5">
                     <h3 className="text-sm font-medium text-foreground">
-                      {gt("Notification aggregation")}
+                      {gt`Notification aggregation`}
                     </h3>
                     <p className="text-xs text-muted-foreground">
-                      {gt(
-                        "Choose which plugins contribute to the total badge count on CT Plugins in the sidebar.",
-                      )}
+                      {gt`Choose which plugins contribute to the total badge count on CT Plugins in the sidebar.`}
                     </p>
                   </div>
                 </div>
 
                 {enabledPlugins.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">{gt("No enabled plugins.")}</p>
+                  <p className="text-xs text-muted-foreground">{gt`No enabled plugins.`}</p>
                 ) : (
                   <div className="divide-y divide-border/60 rounded-lg border border-border/70 bg-background/70">
                     {enabledPlugins.map((plugin) => {
@@ -477,9 +473,7 @@ export function CtPluginsSettingsPanel({
                             size="sm"
                             checked={included}
                             data-notification-include-switch={plugin.id}
-                            aria-label={gt("Include {name} in sidebar badge", {
-                              name: meta.label,
-                            })}
+                            aria-label={gt`Include ${{ name: meta.label }} in sidebar badge`}
                             onCheckedChange={(checked) =>
                               setPluginNotificationMuted(plugin.id, !checked)
                             }
@@ -527,7 +521,7 @@ export function CtPluginsSettingsPanel({
                   onClick={() => void reloadPlugin(selectedPlugin.id)}
                 >
                   <RefreshCwIcon className="size-3" aria-hidden />
-                  <span>{gt("Reload")}</span>
+                  <span>{gt`Reload`}</span>
                 </Button>
               </div>
 
@@ -567,9 +561,9 @@ export function CtPluginsSettingsPanel({
                     <EmptyMedia variant="icon">
                       <PuzzleIcon />
                     </EmptyMedia>
-                    <EmptyTitle>{gt("No custom settings")}</EmptyTitle>
+                    <EmptyTitle>{gt`No custom settings`}</EmptyTitle>
                     <EmptyDescription>
-                      {gt("This plugin does not expose a dedicated configuration panel.")}
+                      {gt`This plugin does not expose a dedicated configuration panel.`}
                     </EmptyDescription>
                   </EmptyHeader>
                 </Empty>

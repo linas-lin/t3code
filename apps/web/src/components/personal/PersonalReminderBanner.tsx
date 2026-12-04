@@ -138,21 +138,21 @@ export const PersonalReminderBanner = memo(function PersonalReminderBanner({
   };
 
   const nextLabel =
-    remainingCount > 0 ? gt("Next reminder ({remaining} more)", { remaining: remainingCount }) : "";
-  const snoozeLabel = gt("Snooze 30 minutes");
-  const doneLabel = gt("Mark reminder done");
-  const dismissLabel = gt("Dismiss reminder");
+    remainingCount > 0 ? gt`Next reminder (${{ remaining: remainingCount }} more)` : "";
+  const snoozeLabel = gt`Snooze 30 minutes`;
+  const doneLabel = gt`Mark reminder done`;
+  const dismissLabel = gt`Dismiss reminder`;
 
   return (
     <div data-slot="personal-reminder-banner" className="mb-2">
       <section
         role="region"
-        aria-label={gt("Personal reminder")}
+        aria-label={gt`Personal reminder`}
         className="flex items-center gap-2 rounded-lg border border-warning/25 bg-warning-surface px-2.5 py-1.5 text-xs text-foreground shadow-xs"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-warning" />
-          <span className="shrink-0 font-medium text-warning-foreground">{gt("Reminder")}</span>
+          <span className="shrink-0 font-medium text-warning-foreground">{gt`Reminder`}</span>
           {remainingCount > 0 ? (
             <Tooltip>
               <TooltipTrigger
@@ -187,7 +187,7 @@ export const PersonalReminderBanner = memo(function PersonalReminderBanner({
             onClick={handleOpen}
             className="inline-flex cursor-pointer items-center gap-0.5 rounded-md px-2 py-0.5 text-2xs font-medium text-warning-foreground transition-colors hover:bg-warning/15 disabled:pointer-events-none disabled:opacity-50"
           >
-            <span>{gt("Handle")}</span>
+            <span>{gt`Handle`}</span>
             <ArrowRightIcon className="size-3" aria-hidden="true" />
           </button>
           <Tooltip>

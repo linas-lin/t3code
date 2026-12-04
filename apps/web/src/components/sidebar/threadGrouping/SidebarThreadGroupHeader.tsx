@@ -21,10 +21,10 @@ const GROUP_DOT_CLASS_NAME = {
 } as const;
 
 const GROUP_DOT_LABEL = {
-  attention: msg(", needs you", { $context: "thread group status, read after its name" }),
-  failed: msg(", failed", { $context: "thread group status, read after its name" }),
-  unread: msg(", done", { $context: "thread group status, read after its name" }),
-  working: msg(", working", { $context: "thread group status, read after its name" }),
+  attention: msg({ context: "thread group status, read after its name" })`, needs you`,
+  failed: msg({ context: "thread group status, read after its name" })`, failed`,
+  unread: msg({ context: "thread group status, read after its name" })`, done`,
+  working: msg({ context: "thread group status, read after its name" })`, working`,
 } as const;
 
 export const SidebarThreadGroupHeader = memo(function SidebarThreadGroupHeader(props: {
@@ -140,7 +140,7 @@ export const SidebarThreadGroupHeader = memo(function SidebarThreadGroupHeader(p
                 data-sidebar-action-for={props.rowId}
                 size="icon-xs"
                 variant="ghost-muted"
-                aria-label={gt("New thread in {group}", { group: props.groupName })}
+                aria-label={gt`New thread in ${{ group: props.groupName }}`}
                 onClick={props.onNewThread}
               />
             }
@@ -180,7 +180,7 @@ export const SidebarUngroupedDropZone = memo(function SidebarUngroupedDropZone(p
             : "border-sidebar-border/70 text-sidebar-muted-foreground",
         )}
       >
-        {gt("Drop here to remove from group")}
+        {gt`Drop here to remove from group`}
       </div>
     </li>
   );

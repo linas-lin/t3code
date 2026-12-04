@@ -320,7 +320,7 @@ export function MonacoDiffViewport({
           content: {
             kind: "error",
             message:
-              error instanceof Error ? error.message : gt("Failed to load file diff contents."),
+              error instanceof Error ? error.message : gt`Failed to load file diff contents.`,
             retryable: true,
           },
         });
@@ -396,7 +396,7 @@ export function MonacoDiffViewport({
     const modifiedEditor = diffEditor.getModifiedEditor();
     const commandDisposable = modifiedEditor.addAction({
       id: "t3.ideDiff.save",
-      label: gt("Save file"),
+      label: gt`Save file`,
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
       run: () => {
         void handleSave();
@@ -434,7 +434,7 @@ export function MonacoDiffViewport({
               onClick={() => void handleSave()}
             >
               <SaveIcon className="size-3" />
-              <span>{isSaving ? gt("Saving...") : gt("Save (⌘S)")}</span>
+              <span>{isSaving ? gt`Saving...` : gt`Save (⌘S)`}</span>
             </Button>
           ) : null}
         </div>
@@ -446,9 +446,9 @@ export function MonacoDiffViewport({
       (loadedText?.oldLabel || loadedText?.newLabel) ? (
         <div className="grid shrink-0 grid-cols-2 border-b border-border/50 bg-muted/15 text-3xs font-medium text-muted-foreground">
           <div className="truncate border-r border-border/50 px-3 py-1">
-            {loadedText.oldLabel ?? gt("Original")}
+            {loadedText.oldLabel ?? gt`Original`}
           </div>
-          <div className="truncate px-3 py-1">{loadedText.newLabel ?? gt("Modified")}</div>
+          <div className="truncate px-3 py-1">{loadedText.newLabel ?? gt`Modified`}</div>
         </div>
       ) : null}
 
@@ -487,7 +487,7 @@ export function MonacoDiffViewport({
         {isLoading && entry ? (
           <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-background/85 text-xs text-muted-foreground">
             <RefreshCwIcon className="size-4 animate-spin opacity-70" />
-            <span>{gt("Loading {path}...", { path: entry.path })}</span>
+            <span>{gt`Loading ${{ path: entry.path }}...`}</span>
           </div>
         ) : null}
 

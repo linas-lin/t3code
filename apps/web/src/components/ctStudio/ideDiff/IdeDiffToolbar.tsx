@@ -136,7 +136,7 @@ export function IdeDiffToolbar({
                 type="button"
                 size="icon-xs"
                 variant={treeOpen ? "secondary" : "ghost-muted"}
-                aria-label={treeOpen ? gt("Hide file tree") : gt("Show file tree")}
+                aria-label={treeOpen ? gt`Hide file tree` : gt`Show file tree`}
                 onClick={onToggleTree}
               />
             }
@@ -144,7 +144,7 @@ export function IdeDiffToolbar({
             <PanelLeftIcon className="size-3.5" />
           </TooltipTrigger>
           <TooltipPopup side="bottom">
-            {treeOpen ? gt("Hide file tree") : gt("Show file tree")}
+            {treeOpen ? gt`Hide file tree` : gt`Show file tree`}
           </TooltipPopup>
         </Tooltip>
 
@@ -172,7 +172,7 @@ export function IdeDiffToolbar({
                     type="button"
                     size="icon-xs"
                     variant="ghost-muted"
-                    aria-label={gt("Copy file path")}
+                    aria-label={gt`Copy file path`}
                     onClick={copyPath}
                   />
                 }
@@ -183,9 +183,7 @@ export function IdeDiffToolbar({
                   <CopyIcon className="size-3" />
                 )}
               </TooltipTrigger>
-              <TooltipPopup side="bottom">
-                {copied ? gt("Copied") : gt("Copy file path")}
-              </TooltipPopup>
+              <TooltipPopup side="bottom">{copied ? gt`Copied` : gt`Copy file path`}</TooltipPopup>
             </Tooltip>
           </div>
         ) : (
@@ -205,9 +203,7 @@ export function IdeDiffToolbar({
                   type="button"
                   size="xs"
                   variant="secondary"
-                  aria-label={gt("Focus chat composer to send {count} review comments", {
-                    count: pendingCommentCount,
-                  })}
+                  aria-label={gt`Focus chat composer to send ${{ count: pendingCommentCount }} review comments`}
                   onClick={onFocusComposer}
                 />
               }
@@ -219,10 +215,7 @@ export function IdeDiffToolbar({
               </span>
             </TooltipTrigger>
             <TooltipPopup side="bottom">
-              {gt(
-                "{count} review comments queued in chat composer. Click to focus composer and send to agent.",
-                { count: pendingCommentCount },
-              )}
+              {gt`${{ count: pendingCommentCount }} review comments queued in chat composer. Click to focus composer and send to agent.`}
             </TooltipPopup>
           </Tooltip>
         ) : null}
@@ -235,6 +228,7 @@ export function IdeDiffToolbar({
                   type="button"
                   size="xs"
                   variant={viewed ? "secondary" : "ghost-muted"}
+                  aria-label={gt`Viewed`}
                   aria-pressed={viewed}
                   onClick={(event) => {
                     if (event.shiftKey && onMarkViewedAndNext) {
@@ -256,7 +250,7 @@ export function IdeDiffToolbar({
               </span>
             </TooltipTrigger>
             <TooltipPopup side="bottom">
-              {gt("Toggle viewed (V). Shift+V marks viewed and jumps to next unviewed file.")}
+              {gt`Toggle viewed (V). Shift+V marks viewed and jumps to next unviewed file.`}
             </TooltipPopup>
           </Tooltip>
         ) : null}
@@ -273,14 +267,14 @@ export function IdeDiffToolbar({
                   size="icon-xs"
                   variant="ghost-muted"
                   disabled={fileCount === 0}
-                  aria-label={gt("Previous change")}
+                  aria-label={gt`Previous change`}
                   onClick={onPrevChange}
                 />
               }
             >
               <ArrowUpIcon className="size-3.5" />
             </TooltipTrigger>
-            <TooltipPopup side="bottom">{gt("Previous change (Shift+F7 / Alt+↑)")}</TooltipPopup>
+            <TooltipPopup side="bottom">{gt`Previous change (Shift+F7 / Alt+↑)`}</TooltipPopup>
           </Tooltip>
           <span className="min-w-8 text-center font-mono text-3xs tabular-nums text-muted-foreground">
             {changeLabel}
@@ -293,14 +287,14 @@ export function IdeDiffToolbar({
                   size="icon-xs"
                   variant="ghost-muted"
                   disabled={fileCount === 0}
-                  aria-label={gt("Next change")}
+                  aria-label={gt`Next change`}
                   onClick={onNextChange}
                 />
               }
             >
               <ArrowDownIcon className="size-3.5" />
             </TooltipTrigger>
-            <TooltipPopup side="bottom">{gt("Next change (F7 / Alt+↓)")}</TooltipPopup>
+            <TooltipPopup side="bottom">{gt`Next change (F7 / Alt+↓)`}</TooltipPopup>
           </Tooltip>
         </div>
 
@@ -315,14 +309,14 @@ export function IdeDiffToolbar({
                     size="icon-xs"
                     variant="ghost-muted"
                     disabled={fileCount <= 1}
-                    aria-label={gt("Previous file")}
+                    aria-label={gt`Previous file`}
                     onClick={onPrevFile}
                   />
                 }
               >
                 <ArrowLeftIcon className="size-3.5" />
               </TooltipTrigger>
-              <TooltipPopup side="bottom">{gt("Previous file (Alt+←)")}</TooltipPopup>
+              <TooltipPopup side="bottom">{gt`Previous file (Alt+←)`}</TooltipPopup>
             </Tooltip>
             <span className="min-w-8 text-center font-mono text-3xs tabular-nums text-muted-foreground">
               {fileLabel}
@@ -335,14 +329,14 @@ export function IdeDiffToolbar({
                     size="icon-xs"
                     variant="ghost-muted"
                     disabled={fileCount <= 1}
-                    aria-label={gt("Next file")}
+                    aria-label={gt`Next file`}
                     onClick={onNextFile}
                   />
                 }
               >
                 <ArrowRightIcon className="size-3.5" />
               </TooltipTrigger>
-              <TooltipPopup side="bottom">{gt("Next file (Alt+→)")}</TooltipPopup>
+              <TooltipPopup side="bottom">{gt`Next file (Alt+→)`}</TooltipPopup>
             </Tooltip>
           </div>
         ) : null}
@@ -359,8 +353,8 @@ export function IdeDiffToolbar({
                 variant="ghost-muted"
                 aria-label={
                   viewMode === "split"
-                    ? gt("Switch to unified diff")
-                    : gt("Switch to side-by-side diff")
+                    ? gt`Switch to unified diff`
+                    : gt`Switch to side-by-side diff`
                 }
                 onClick={() => onViewModeChange(viewMode === "split" ? "unified" : "split")}
               />
@@ -374,8 +368,8 @@ export function IdeDiffToolbar({
           </TooltipTrigger>
           <TooltipPopup side="bottom">
             {viewMode === "split"
-              ? gt("Side-by-side (click for Unified)")
-              : gt("Unified (click for Side-by-side)")}
+              ? gt`Side-by-side (click for Unified)`
+              : gt`Unified (click for Side-by-side)`}
           </TooltipPopup>
         </Tooltip>
 
@@ -387,9 +381,7 @@ export function IdeDiffToolbar({
                 type="button"
                 size="icon-xs"
                 variant={collapseUnchanged ? "secondary" : "ghost-muted"}
-                aria-label={
-                  collapseUnchanged ? gt("Expand full file") : gt("Collapse unchanged lines")
-                }
+                aria-label={collapseUnchanged ? gt`Expand full file` : gt`Collapse unchanged lines`}
                 onClick={() => onCollapseUnchangedChange(!collapseUnchanged)}
               />
             }
@@ -402,8 +394,8 @@ export function IdeDiffToolbar({
           </TooltipTrigger>
           <TooltipPopup side="bottom">
             {collapseUnchanged
-              ? gt("Unchanged lines collapsed (click to show full file)")
-              : gt("Showing full file (click to collapse unchanged lines)")}
+              ? gt`Unchanged lines collapsed (click to show full file)`
+              : gt`Showing full file (click to collapse unchanged lines)`}
           </TooltipPopup>
         </Tooltip>
 
@@ -415,14 +407,14 @@ export function IdeDiffToolbar({
                 type="button"
                 size="icon-xs"
                 variant="ghost-muted"
-                aria-label={gt("Find in file")}
+                aria-label={gt`Find in file`}
                 onClick={onFocusFind}
               />
             }
           >
             <SearchIcon className="size-3.5" />
           </TooltipTrigger>
-          <TooltipPopup side="bottom">{gt("Find in file (⌘F / Ctrl+F)")}</TooltipPopup>
+          <TooltipPopup side="bottom">{gt`Find in file (⌘F / Ctrl+F)`}</TooltipPopup>
         </Tooltip>
 
         {/* Whitespace & Wrap (shown when not ultra-narrow) */}
@@ -436,9 +428,7 @@ export function IdeDiffToolbar({
                     size="icon-xs"
                     variant={ignoreWhitespace ? "secondary" : "ghost-muted"}
                     aria-label={
-                      ignoreWhitespace
-                        ? gt("Show whitespace changes")
-                        : gt("Hide whitespace changes")
+                      ignoreWhitespace ? gt`Show whitespace changes` : gt`Hide whitespace changes`
                     }
                     onClick={() => onIgnoreWhitespaceChange(!ignoreWhitespace)}
                   />
@@ -447,7 +437,7 @@ export function IdeDiffToolbar({
                 <PilcrowIcon className="size-3.5" />
               </TooltipTrigger>
               <TooltipPopup side="bottom">
-                {ignoreWhitespace ? gt("Show whitespace changes") : gt("Ignore whitespace changes")}
+                {ignoreWhitespace ? gt`Show whitespace changes` : gt`Ignore whitespace changes`}
               </TooltipPopup>
             </Tooltip>
 
@@ -458,7 +448,7 @@ export function IdeDiffToolbar({
                     type="button"
                     size="icon-xs"
                     variant={wordWrap ? "secondary" : "ghost-muted"}
-                    aria-label={wordWrap ? gt("Disable word wrap") : gt("Enable word wrap")}
+                    aria-label={wordWrap ? gt`Disable word wrap` : gt`Enable word wrap`}
                     onClick={() => onWordWrapChange(!wordWrap)}
                   />
                 }
@@ -466,7 +456,7 @@ export function IdeDiffToolbar({
                 <TextWrapIcon className="size-3.5" />
               </TooltipTrigger>
               <TooltipPopup side="bottom">
-                {wordWrap ? gt("Disable line wrapping") : gt("Enable line wrapping")}
+                {wordWrap ? gt`Disable line wrapping` : gt`Enable line wrapping`}
               </TooltipPopup>
             </Tooltip>
           </>
@@ -480,14 +470,14 @@ export function IdeDiffToolbar({
                   type="button"
                   size="icon-xs"
                   variant="ghost-muted"
-                  aria-label={gt("Open in external editor")}
+                  aria-label={gt`Open in external editor`}
                   onClick={onOpenExternal}
                 />
               }
             >
               <ExternalLinkIcon className="size-3.5" />
             </TooltipTrigger>
-            <TooltipPopup side="bottom">{gt("Open in external editor")}</TooltipPopup>
+            <TooltipPopup side="bottom">{gt`Open in external editor`}</TooltipPopup>
           </Tooltip>
         ) : null}
 
@@ -499,7 +489,7 @@ export function IdeDiffToolbar({
                 type="button"
                 size="icon-xs"
                 variant={fullscreen ? "secondary" : "ghost-muted"}
-                aria-label={fullscreen ? gt("Exit fullscreen review") : gt("Fullscreen review")}
+                aria-label={fullscreen ? gt`Exit fullscreen review` : gt`Fullscreen review`}
                 onClick={onToggleFullscreen}
               />
             }
@@ -511,7 +501,7 @@ export function IdeDiffToolbar({
             )}
           </TooltipTrigger>
           <TooltipPopup side="bottom">
-            {fullscreen ? gt("Exit fullscreen review (Esc)") : gt("Expand fullscreen IDE review")}
+            {fullscreen ? gt`Exit fullscreen review (Esc)` : gt`Expand fullscreen IDE review`}
           </TooltipPopup>
         </Tooltip>
 
@@ -523,7 +513,7 @@ export function IdeDiffToolbar({
                   type="button"
                   size="icon-xs"
                   variant="ghost-muted"
-                  aria-label={gt("Switch to classic diff view")}
+                  aria-label={gt`Switch to classic diff view`}
                   onClick={onSwitchToClassic}
                 />
               }
@@ -531,7 +521,7 @@ export function IdeDiffToolbar({
               <LayoutPanelLeftIcon className="size-3.5 text-primary" />
             </TooltipTrigger>
             <TooltipPopup side="bottom">
-              {gt("IDE Diff active (click to switch to Classic view)")}
+              {gt`IDE Diff active (click to switch to Classic view)`}
             </TooltipPopup>
           </Tooltip>
         ) : null}

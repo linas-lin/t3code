@@ -88,15 +88,16 @@ vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => vi.fn(),
 }));
 
-vi.mock("gt-react", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("gt-react")>()),
-  T: ({ children }: { children?: ReactNode }) => children ?? null,
-  Var: ({ children }: { children?: ReactNode }) => children ?? null,
-  useGT: () => (template: string, vars?: Record<string, unknown>) =>
-    vars
-      ? template.replace(/\{(\w+)\}/g, (_match, key: string) => String(vars[key] ?? ""))
-      : template,
-}));
+vi.mock("gt-react", async (importOriginal) => {
+  const gt = await importOriginal<typeof import("gt-react")>();
+  const sourceGT = await (await import("gt-react/testing")).getGT();
+  return {
+    ...gt,
+    T: ({ children }: { children?: ReactNode }) => children ?? null,
+    Var: ({ children }: { children?: ReactNode }) => children ?? null,
+    useGT: () => sourceGT,
+  };
+});
 
 import { Dialog } from "../ui/dialog";
 import { Input } from "../ui/input";

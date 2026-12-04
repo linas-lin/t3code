@@ -32,8 +32,8 @@ export function CodeExplorerResultsDrawer({
           )}
           <span className="truncate">
             {drawer.kind === "definitions"
-              ? gt("Definitions of {symbol}", { symbol: drawer.symbol })
-              : gt("Usages of {symbol}", { symbol: drawer.symbol })}
+              ? gt`Definitions of ${{ symbol: drawer.symbol }}`
+              : gt`Usages of ${{ symbol: drawer.symbol }}`}
           </span>
           {!drawer.loading ? (
             <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground">
@@ -45,7 +45,7 @@ export function CodeExplorerResultsDrawer({
           type="button"
           size="icon-xs"
           variant="ghost-muted"
-          aria-label={gt("Close references panel")}
+          aria-label={gt`Close references panel`}
           onClick={onClose}
         >
           <XIcon className="size-3.5" />

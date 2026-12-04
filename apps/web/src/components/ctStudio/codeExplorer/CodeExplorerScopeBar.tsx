@@ -198,11 +198,11 @@ export function CodeExplorerScopeBar({
   const originLabel = (origin: ExplorerRepoScope["origin"]) => {
     switch (origin) {
       case "custom":
-        return gt("Custom");
+        return gt`Custom`;
       case "ct-repos":
         return "repos/";
       case "project":
-        return gt("Project");
+        return gt`Project`;
     }
   };
 
@@ -229,7 +229,7 @@ export function CodeExplorerScopeBar({
             render={
               <button
                 type="button"
-                aria-label={gt("Manage search repository scopes")}
+                aria-label={gt`Manage search repository scopes`}
                 className={cn(
                   "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors",
                   popoverOpen
@@ -268,14 +268,14 @@ export function CodeExplorerScopeBar({
                     autoFocus={!addingCustom}
                     value={scopeQuery}
                     onChange={(event) => setScopeQuery(event.target.value)}
-                    placeholder={gt("Filter repositories by name or path...")}
-                    aria-label={gt("Filter repositories")}
+                    placeholder={gt`Filter repositories by name or path...`}
+                    aria-label={gt`Filter repositories`}
                     className="h-8 w-full rounded-md border border-border bg-background pr-7 pl-8 text-xs text-foreground outline-none focus:border-primary"
                   />
                   {scopeQuery ? (
                     <button
                       type="button"
-                      aria-label={gt("Clear repository filter")}
+                      aria-label={gt`Clear repository filter`}
                       onClick={() => setScopeQuery("")}
                       className="absolute right-1.5 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
                     >
@@ -286,10 +286,7 @@ export function CodeExplorerScopeBar({
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-2xs">
                   <span className="text-muted-foreground">
-                    {gt("{selected} selected · {total} repos", {
-                      selected: selectedScopes.length,
-                      total: scopes.length,
-                    })}
+                    {gt`${{ selected: selectedScopes.length }} selected · ${{ total: scopes.length }} repos`}
                   </span>
 
                   <div className="flex items-center gap-1">
@@ -360,8 +357,8 @@ export function CodeExplorerScopeBar({
                           setAddingCustom(false);
                         }
                       }}
-                      placeholder={gt("/absolute/path/to/repo")}
-                      aria-label={gt("Repository absolute path")}
+                      placeholder={gt`/absolute/path/to/repo`}
+                      aria-label={gt`Repository absolute path`}
                       className="h-7 min-w-48 flex-1 rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground outline-none focus:border-primary"
                     />
                   </div>
@@ -381,8 +378,8 @@ export function CodeExplorerScopeBar({
                           setAddingCustom(false);
                         }
                       }}
-                      placeholder={gt("Display name (optional)")}
-                      aria-label={gt("Repository display name")}
+                      placeholder={gt`Display name (optional)`}
+                      aria-label={gt`Repository display name`}
                       className="h-7 flex-1 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-primary"
                     />
                     <Button
@@ -559,7 +556,7 @@ export function CodeExplorerScopeBar({
                           {scope.origin === "custom" ? (
                             <button
                               type="button"
-                              aria-label={gt("Remove {name}", { name: scope.name })}
+                              aria-label={gt`Remove ${{ name: scope.name }}`}
                               onClick={() => onRemoveCustomRepo(scope.cwd)}
                               className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
                             >
@@ -623,7 +620,7 @@ export function CodeExplorerScopeBar({
                   </button>
                   <button
                     type="button"
-                    aria-label={gt("Deselect {name}", { name: scope.name })}
+                    aria-label={gt`Deselect ${{ name: scope.name }}`}
                     onClick={() => onToggleScope(scope.id)}
                     className="mr-0.5 rounded p-0.5 text-muted-foreground hover:bg-primary/20 hover:text-foreground"
                   >
@@ -672,7 +669,7 @@ export function CodeExplorerScopeBar({
               </span>
             </TooltipTrigger>
             <TooltipPopup side="bottom">
-              {gt("Browse or add any local repository folder to your search scopes")}
+              {gt`Browse or add any local repository folder to your search scopes`}
             </TooltipPopup>
           </Tooltip>
         ) : null}
@@ -682,7 +679,7 @@ export function CodeExplorerScopeBar({
         type="button"
         size="xs"
         variant="ghost-muted"
-        aria-label={gt("Close Code Explorer")}
+        aria-label={gt`Close Code Explorer`}
         className="shrink-0"
         onClick={onClose}
       >

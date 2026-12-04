@@ -325,23 +325,23 @@ export function IdeDiffWorkspace({
           )}
         >
           <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-foreground">
-            <span className="truncate">{scopeTitle ?? gt("IDE Diff Review")}</span>
+            <span className="truncate">{scopeTitle ?? gt`IDE Diff Review`}</span>
             <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
-              {gt("{viewed}/{total} viewed", { viewed: viewedCount, total: entries.length })}
+              {gt`${{ viewed: viewedCount }}/${{ total: entries.length }} viewed`}
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {pendingCommentCount > 0 && onFocusComposer ? (
               <Button type="button" size="xs" variant="default" onClick={handleReturnToComposer}>
                 <SendHorizontalIcon className="size-3.5" />
-                <span>{gt("Go to chat ({count} comments)", { count: pendingCommentCount })}</span>
+                <span>{gt`Go to chat (${{ count: pendingCommentCount }} comments)`}</span>
               </Button>
             ) : null}
             <Button
               type="button"
               size="xs"
               variant="ghost-muted"
-              aria-label={gt("Exit fullscreen review")}
+              aria-label={gt`Exit fullscreen review`}
               onClick={() => setFullscreen(false)}
             >
               <XIcon className="size-3.5" />
@@ -456,7 +456,7 @@ export function IdeDiffWorkspace({
             <div
               role="dialog"
               aria-modal="true"
-              aria-label={scopeTitle ?? gt("IDE Diff Review")}
+              aria-label={scopeTitle ?? gt`IDE Diff Review`}
               className="fixed inset-0 z-50 flex flex-col bg-background"
             >
               {workspaceBody}

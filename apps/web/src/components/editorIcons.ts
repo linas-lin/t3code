@@ -5,6 +5,7 @@ import { isMacPlatform, isWindowsPlatform } from "~/lib/utils";
 import {
   AntigravityIcon,
   CursorIcon,
+  DevinIcon,
   FileExplorerIcon,
   FinderIcon,
   type Icon,
@@ -83,6 +84,11 @@ export function editorIconOptions(platform: string): ReadonlyArray<EditorIconOpt
     {
       Icon: OpenIdeaIcon,
       value: "openidea",
+      kind: "brand",
+    },
+    {
+      Icon: DevinIcon,
+      value: "devin",
       kind: "brand",
     },
     {

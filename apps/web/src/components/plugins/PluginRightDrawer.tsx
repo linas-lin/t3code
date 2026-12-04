@@ -318,7 +318,7 @@ export const PluginRightDrawer = memo(function PluginRightDrawer() {
         aria-hidden={!isDrawerVisible}
         role={isDrawerVisible && layoutMode === "sheet" ? "dialog" : "complementary"}
         aria-modal={isDrawerVisible && layoutMode === "sheet" ? true : undefined}
-        aria-label={activeEntry?.title ?? gt("Plugin drawer")}
+        aria-label={activeEntry?.title ?? gt`Plugin drawer`}
         style={
           isDrawerVisible && layoutMode === "dock" ? { width: `${rightDrawerWidth}px` } : undefined
         }
@@ -337,7 +337,7 @@ export const PluginRightDrawer = memo(function PluginRightDrawer() {
             ref={resize.ref}
             role="separator"
             aria-orientation="vertical"
-            aria-label={gt("Resize plugin drawer")}
+            aria-label={gt`Resize plugin drawer`}
             data-slot="plugin-right-drawer-resize-handle"
             onPointerDown={resize.onPointerDown}
             onPointerMove={resize.onPointerMove}
@@ -356,7 +356,7 @@ export const PluginRightDrawer = memo(function PluginRightDrawer() {
           >
             <div
               role="tablist"
-              aria-label={gt("Plugin drawer tabs")}
+              aria-label={gt`Plugin drawer tabs`}
               className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
             >
               {entries.map((entry) => {
@@ -392,7 +392,7 @@ export const PluginRightDrawer = memo(function PluginRightDrawer() {
                       <button
                         type="button"
                         data-plugin-drawer-action="full-view"
-                        aria-label={gt("Open {name} in full view", { name: activeEntry.title })}
+                        aria-label={gt`Open ${{ name: activeEntry.title }} in full view`}
                         onClick={handleOpenFullView}
                         className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                       >
@@ -400,7 +400,7 @@ export const PluginRightDrawer = memo(function PluginRightDrawer() {
                       </button>
                     }
                   />
-                  <TooltipPopup side="bottom">{gt("Full view")}</TooltipPopup>
+                  <TooltipPopup side="bottom">{gt`Full view`}</TooltipPopup>
                 </Tooltip>
               ) : null}
 
@@ -411,7 +411,7 @@ export const PluginRightDrawer = memo(function PluginRightDrawer() {
                       <button
                         type="button"
                         data-plugin-drawer-action="modal"
-                        aria-label={gt("Open {name} in modal", { name: activeEntry.title })}
+                        aria-label={gt`Open ${{ name: activeEntry.title }} in modal`}
                         onClick={handleOpenModal}
                         className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                       >
@@ -419,7 +419,7 @@ export const PluginRightDrawer = memo(function PluginRightDrawer() {
                       </button>
                     }
                   />
-                  <TooltipPopup side="bottom">{gt("Quick modal")}</TooltipPopup>
+                  <TooltipPopup side="bottom">{gt`Quick modal`}</TooltipPopup>
                 </Tooltip>
               ) : null}
 
@@ -429,7 +429,7 @@ export const PluginRightDrawer = memo(function PluginRightDrawer() {
                     <button
                       type="button"
                       data-plugin-drawer-action="reload"
-                      aria-label={gt("Reload {name}", { name: activeEntry.title })}
+                      aria-label={gt`Reload ${{ name: activeEntry.title }}`}
                       onClick={handleReloadActive}
                       className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                     >
@@ -440,7 +440,7 @@ export const PluginRightDrawer = memo(function PluginRightDrawer() {
                     </button>
                   }
                 />
-                <TooltipPopup side="bottom">{gt("Reload plugin")}</TooltipPopup>
+                <TooltipPopup side="bottom">{gt`Reload plugin`}</TooltipPopup>
               </Tooltip>
 
               <Tooltip>
@@ -449,7 +449,7 @@ export const PluginRightDrawer = memo(function PluginRightDrawer() {
                     <button
                       type="button"
                       data-plugin-drawer-action="close"
-                      aria-label={gt("Close plugin drawer")}
+                      aria-label={gt`Close plugin drawer`}
                       onClick={closeRightDrawer}
                       className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                     >
@@ -457,7 +457,7 @@ export const PluginRightDrawer = memo(function PluginRightDrawer() {
                     </button>
                   }
                 />
-                <TooltipPopup side="bottom">{gt("Close drawer")}</TooltipPopup>
+                <TooltipPopup side="bottom">{gt`Close drawer`}</TooltipPopup>
               </Tooltip>
             </div>
           </div>
@@ -487,7 +487,7 @@ export const PluginRightDrawer = memo(function PluginRightDrawer() {
                 {isHostedInOtherMainContainer ? (
                   <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
                     <p className="text-xs text-muted-foreground">
-                      {gt("{name} is currently open in another view.", { name: entry.title })}
+                      {gt`${{ name: entry.title }} is currently open in another view.`}
                     </p>
                     <Button
                       size="xs"
@@ -501,7 +501,7 @@ export const PluginRightDrawer = memo(function PluginRightDrawer() {
                         }
                       }}
                     >
-                      {gt("Show in drawer")}
+                      {gt`Show in drawer`}
                     </Button>
                   </div>
                 ) : (

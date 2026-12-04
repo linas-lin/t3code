@@ -287,7 +287,7 @@ export function CtPluginsTabBar({
     <div
       ref={containerRef}
       role="tablist"
-      aria-label={gt("CT Plugins")}
+      aria-label={gt`CT Plugins`}
       data-slot="ct-plugins-tab-bar"
       className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden [-webkit-app-region:no-drag]"
     >
@@ -333,8 +333,8 @@ export function CtPluginsTabBar({
                 data-active={activeOverflowPlugin ? "true" : "false"}
                 aria-label={
                   activeOverflowMeta
-                    ? gt("More plugins ({active} active)", { active: activeOverflowMeta.label })
-                    : gt("More plugins")
+                    ? gt`More plugins (${{ active: activeOverflowMeta.label }} active)`
+                    : gt`More plugins`
                 }
                 className={cn(
                   "inline-flex h-7 max-w-[180px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors",
@@ -349,7 +349,7 @@ export function CtPluginsTabBar({
                     <span className="truncate">{activeOverflowMeta.label}</span>
                   </>
                 ) : (
-                  <span>{gt("More")}</span>
+                  <span>{gt`More`}</span>
                 )}
                 {overflowSummary.count > 0 ? (
                   <span

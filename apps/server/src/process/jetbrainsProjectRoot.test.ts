@@ -17,9 +17,11 @@ import { resolveJetBrainsLaunchTarget } from "./jetbrainsProjectRoot.ts";
 const windowsHost = HostProcess.Platform.defaultValue() === "win32";
 
 function makeMockDetachedHandle() {
+  const exitCode = Effect.succeed(ChildProcessSpawner.ExitCode(0));
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(1),
-    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+    exitCode,
+    exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
     isRunning: Effect.succeed(true),
     kill: () => Effect.void,
     unref: Effect.sync(() => Effect.void),

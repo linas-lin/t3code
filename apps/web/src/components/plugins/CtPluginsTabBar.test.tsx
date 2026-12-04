@@ -2,13 +2,11 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-vi.mock("gt-react", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("gt-react")>()),
-  useGT: () => (template: string, vars?: Record<string, unknown>) =>
-    vars
-      ? template.replace(/\{(\w+)\}/g, (_match, key: string) => String(vars[key] ?? ""))
-      : template,
-}));
+vi.mock("gt-react", async (importOriginal) => {
+  const gt = await importOriginal<typeof import("gt-react")>();
+  const sourceGT = await (await import("gt-react/testing")).getGT();
+  return { ...gt, useGT: () => sourceGT };
+});
 
 vi.mock("../ui/menu", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../ui/menu")>()),

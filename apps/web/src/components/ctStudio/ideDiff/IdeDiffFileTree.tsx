@@ -185,8 +185,8 @@ export function IdeDiffFileTree({
           type="button"
           aria-label={
             viewed
-              ? gt("Mark {path} as unviewed", { path: entry.path })
-              : gt("Mark {path} as viewed", { path: entry.path })
+              ? gt`Mark ${{ path: entry.path }} as unviewed`
+              : gt`Mark ${{ path: entry.path }} as viewed`
           }
           onClick={(event) => {
             event.stopPropagation();
@@ -221,7 +221,7 @@ export function IdeDiffFileTree({
         {commentCount > 0 ? (
           <span
             className="inline-flex shrink-0 items-center gap-0.5 rounded bg-primary/15 px-1 py-0.5 font-mono text-3xs text-primary"
-            aria-label={gt("{count} review comments", { count: commentCount })}
+            aria-label={gt`${{ count: commentCount }} review comments`}
           >
             <MessageSquareIcon className="size-2.5" />
             {commentCount}
@@ -276,7 +276,7 @@ export function IdeDiffFileTree({
 
   return (
     <aside
-      aria-label={gt("Changed files")}
+      aria-label={gt`Changed files`}
       style={{ width: `${width}px` }}
       className="relative flex h-full shrink-0 flex-col border-r border-border/70 bg-background"
     >
@@ -288,14 +288,14 @@ export function IdeDiffFileTree({
             type="text"
             value={query}
             onChange={(event) => onQueryChange(event.target.value)}
-            placeholder={gt("Filter files...")}
-            aria-label={gt("Filter changed files")}
+            placeholder={gt`Filter files...`}
+            aria-label={gt`Filter changed files`}
             className="h-7 w-full rounded-md border border-border/70 bg-muted/30 pr-6 pl-7 text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-primary/60 focus:bg-background"
           />
           {query ? (
             <button
               type="button"
-              aria-label={gt("Clear filter")}
+              aria-label={gt`Clear filter`}
               onClick={() => onQueryChange("")}
               className="absolute right-1.5 rounded p-0.5 text-muted-foreground hover:text-foreground"
             >
@@ -313,7 +313,7 @@ export function IdeDiffFileTree({
                     type="button"
                     size="icon-xs"
                     variant={treeViewMode === "tree" ? "secondary" : "ghost-muted"}
-                    aria-label={gt("Tree view")}
+                    aria-label={gt`Tree view`}
                     onClick={() => onTreeViewModeChange("tree")}
                   />
                 }
@@ -331,7 +331,7 @@ export function IdeDiffFileTree({
                     type="button"
                     size="icon-xs"
                     variant={treeViewMode === "flat" ? "secondary" : "ghost-muted"}
-                    aria-label={gt("Flat list view")}
+                    aria-label={gt`Flat list view`}
                     onClick={() => onTreeViewModeChange("flat")}
                   />
                 }
@@ -349,7 +349,7 @@ export function IdeDiffFileTree({
                     type="button"
                     size="icon-xs"
                     variant={hideViewed ? "secondary" : "ghost-muted"}
-                    aria-label={hideViewed ? gt("Show viewed files") : gt("Hide viewed files")}
+                    aria-label={hideViewed ? gt`Show viewed files` : gt`Hide viewed files`}
                     onClick={() => onHideViewedChange(!hideViewed)}
                   />
                 }
@@ -357,7 +357,7 @@ export function IdeDiffFileTree({
                 <EyeOffIcon className="size-3.5" />
               </TooltipTrigger>
               <TooltipPopup side="bottom">
-                {hideViewed ? gt("Show viewed files") : gt("Hide viewed files")}
+                {hideViewed ? gt`Show viewed files` : gt`Hide viewed files`}
               </TooltipPopup>
             </Tooltip>
             {testFileCount > 0 && onHideTestsChange ? (
@@ -368,7 +368,7 @@ export function IdeDiffFileTree({
                       type="button"
                       size="icon-xs"
                       variant={hideTests ? "secondary" : "ghost-muted"}
-                      aria-label={hideTests ? gt("Show test files") : gt("Hide test files")}
+                      aria-label={hideTests ? gt`Show test files` : gt`Hide test files`}
                       onClick={() => onHideTestsChange(!hideTests)}
                     />
                   }
@@ -377,15 +377,15 @@ export function IdeDiffFileTree({
                 </TooltipTrigger>
                 <TooltipPopup side="bottom">
                   {hideTests
-                    ? gt("Show {count} hidden test files", { count: testFileCount })
-                    : gt("Hide test files")}
+                    ? gt`Show ${{ count: testFileCount }} hidden test files`
+                    : gt`Hide test files`}
                 </TooltipPopup>
               </Tooltip>
             ) : null}
           </div>
 
           <span className="font-mono text-3xs tabular-nums text-muted-foreground">
-            {gt("{viewed}/{total} viewed", { viewed: viewedCount, total: allEntriesCount })}
+            {gt`${{ viewed: viewedCount }}/${{ total: allEntriesCount }} viewed`}
           </span>
         </div>
 
@@ -440,7 +440,7 @@ export function IdeDiffFileTree({
       <div
         role="separator"
         aria-orientation="vertical"
-        aria-label={gt("Resize file tree")}
+        aria-label={gt`Resize file tree`}
         onMouseDown={startResize}
         className="absolute top-0 right-0 bottom-0 w-1 cursor-col-resize transition-colors hover:bg-primary/40"
       />

@@ -156,8 +156,8 @@ export function useSidebarThreadGrouping(input: {
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: gt("Failed to update thread group"),
-            description: thrownErrorMessage(firstError, m) ?? gt("An error occurred."),
+            title: gt`Failed to update thread group`,
+            description: thrownErrorMessage(firstError, m) ?? gt`An error occurred.`,
           }),
         );
       }
@@ -194,13 +194,13 @@ export function useSidebarThreadGrouping(input: {
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             [
-              { id: "new-thread", label: gt("New thread"), icon: "message-square-plus" },
-              { id: "rename-group", label: gt("Rename group"), icon: "pencil" },
+              { id: "new-thread", label: gt`New thread`, icon: "message-square-plus" },
+              { id: "rename-group", label: gt`Rename group`, icon: "pencil" },
               ...(canSettleAny
                 ? [
                     {
                       id: "settle-group",
-                      label: gt("Settle all in group"),
+                      label: gt`Settle all in group`,
                       icon: "circle-check",
                       separatorBefore: true,
                     },
@@ -274,7 +274,7 @@ export function useSidebarThreadGrouping(input: {
       availableGroups,
       item: {
         id: "group",
-        label: gt("Move to group ({count})", { count: options.count }),
+        label: gt`Move to group (${{ count: options.count }})`,
         icon: "folder",
         disabled: !options.canOperate,
         children: [
@@ -285,7 +285,7 @@ export function useSidebarThreadGrouping(input: {
           })),
           {
             id: "group:new",
-            label: gt("New group…"),
+            label: gt`New group…`,
             icon: "folder-plus",
             separatorBefore: availableGroups.length > 0,
             disabled: !options.canOperate,
@@ -294,7 +294,7 @@ export function useSidebarThreadGrouping(input: {
             ? [
                 {
                   id: "group:clear",
-                  label: gt("Remove from group"),
+                  label: gt`Remove from group`,
                   icon: "folder-minus",
                   separatorBefore: true,
                   disabled: !options.canOperate,
@@ -462,7 +462,7 @@ export function useSidebarThreadGrouping(input: {
   }): ReactNode => {
     if (!hasProjectGroupedThreads(options.threads)) return null;
     const isFlat = Boolean(flatProjectKeys[options.projectGroup.projectKey]);
-    const label = isFlat ? gt("Group threads") : gt("Sort by recent (no groups)");
+    const label = isFlat ? gt`Group threads` : gt`Sort by recent (no groups)`;
     return (
       <span
         className={cn(

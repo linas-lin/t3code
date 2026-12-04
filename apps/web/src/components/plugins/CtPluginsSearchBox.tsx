@@ -393,7 +393,7 @@ export function CtPluginsSearchBox({
   const inputPlaceholder =
     effectiveScope === "current" && activeSearchPlaceholder
       ? activeSearchPlaceholder
-      : gt("Search plugins or switch...");
+      : gt`Search plugins or switch...`;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- captures Cmd/Ctrl+K within the CT Plugins workspace to focus the plugin search box before the global command palette listener
   useEffect(() => {
@@ -714,7 +714,7 @@ export function CtPluginsSearchBox({
           role="combobox"
           aria-expanded={open}
           aria-autocomplete="list"
-          aria-label={gt("Search CT Plugins")}
+          aria-label={gt`Search CT Plugins`}
           data-slot="ct-plugins-search-input"
           value={query}
           placeholder={inputPlaceholder}
@@ -734,7 +734,7 @@ export function CtPluginsSearchBox({
           <button
             type="button"
             data-slot="ct-plugins-search-clear"
-            aria-label={gt("Clear search")}
+            aria-label={gt`Clear search`}
             onClick={() => {
               setQuery("");
               setHighlightedIndex(0);
@@ -779,7 +779,7 @@ export function CtPluginsSearchBox({
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  {gt("All plugins")}
+                  {gt`All plugins`}
                 </button>
                 {activePluginId !== null ? (
                   <button
@@ -798,12 +798,12 @@ export function CtPluginsSearchBox({
                         : "text-muted-foreground hover:text-foreground",
                     )}
                   >
-                    {gt("Current plugin")}
+                    {gt`Current plugin`}
                   </button>
                 ) : null}
               </div>
               {searching ? (
-                <span className="text-3xs text-muted-foreground">{gt("Searching...")}</span>
+                <span className="text-3xs text-muted-foreground">{gt`Searching...`}</span>
               ) : activePluginId !== null ? (
                 <kbd className="pointer-events-none rounded border border-border/70 bg-background/80 px-1 py-0.5 font-sans text-3xs leading-none text-muted-foreground">
                   Tab
@@ -829,7 +829,7 @@ export function CtPluginsSearchBox({
                     )}
                   >
                     <div className="px-2 py-1 text-3xs font-medium text-muted-foreground">
-                      {gt("Quick switch plugins")}
+                      {gt`Quick switch plugins`}
                     </div>
                     {activePluginMatches.map((match) => {
                       const index = rowIndexByKey.get(`switch:${match.plugin.id}`) ?? -1;
@@ -870,7 +870,7 @@ export function CtPluginsSearchBox({
                           <span className="flex shrink-0 items-center gap-1.5">
                             <PluginNotificationIndicator notification={match.notification} />
                             {isCurrent ? (
-                              <span className="text-3xs text-muted-foreground">{gt("Active")}</span>
+                              <span className="text-3xs text-muted-foreground">{gt`Active`}</span>
                             ) : null}
                           </span>
                         </button>
@@ -897,7 +897,7 @@ export function CtPluginsSearchBox({
                     )}
                   >
                     <SettingsIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                    <span>{gt("Open plugin settings")}</span>
+                    <span>{gt`Open plugin settings`}</span>
                   </button>
                 </div>
               </div>
@@ -906,7 +906,7 @@ export function CtPluginsSearchBox({
                 {activePluginMatches.length > 0 ? (
                   <div className="space-y-0.5">
                     <div className="px-2 py-1 text-3xs font-medium text-muted-foreground">
-                      {gt("Plugins")}
+                      {gt`Plugins`}
                     </div>
                     {activePluginMatches.map((match) => {
                       const index = rowIndexByKey.get(`switch:${match.plugin.id}`) ?? -1;
@@ -957,7 +957,7 @@ export function CtPluginsSearchBox({
                     data-slot="ct-plugins-search-empty"
                     className="px-3 py-6 text-center text-xs text-muted-foreground"
                   >
-                    {gt("No matching results for {query}", { query: trimmedQuery })}
+                    {gt`No matching results for ${{ query: trimmedQuery }}`}
                   </div>
                 ) : null}
               </div>

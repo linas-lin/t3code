@@ -1040,7 +1040,7 @@ export function useSyncPluginHostBridge(options: {
       defaultModelSelection: ModelSelection | null;
     }> => {
       if (primaryEnvironmentId === null) {
-        throw new Error(gt("No active T3 Code environment is connected."));
+        throw new Error(gt`No active T3 Code environment is connected.`);
       }
       const normalizedCwd = normalizePath(cwd);
       const active = environmentProjects.find(
@@ -1101,7 +1101,7 @@ export function useSyncPluginHostBridge(options: {
     ): Promise<PluginStartThreadResult> => {
       try {
         if (primaryEnvironmentId === null) {
-          throw new Error(gt("No active T3 Code environment is connected."));
+          throw new Error(gt`No active T3 Code environment is connected.`);
         }
         const workspace = buildPluginHostWorkspaceSnapshot(providers, environmentProjects, {
           available: editorAvailable,
@@ -1116,7 +1116,7 @@ export function useSyncPluginHostBridge(options: {
         });
 
         if (!resolvedTarget) {
-          throw new Error(gt("No project is registered in T3 Code yet."));
+          throw new Error(gt`No project is registered in T3 Code yet.`);
         }
         const {
           projectId: targetProjectId,
@@ -1148,7 +1148,7 @@ export function useSyncPluginHostBridge(options: {
           }
         }
         if (!modelSelection) {
-          throw new Error(gt("No available provider or model is configured in T3 Code."));
+          throw new Error(gt`No available provider or model is configured in T3 Code.`);
         }
 
         const matchedProvider = providers.find(
@@ -1235,14 +1235,14 @@ export function useSyncPluginHostBridge(options: {
           ? EnvironmentId.make(req.environmentId)
           : primaryEnvironmentId;
         if (envId === null) {
-          throw new Error(gt("No active T3 Code environment is connected."));
+          throw new Error(gt`No active T3 Code environment is connected.`);
         }
         const threadId = ThreadId.make(req.threadId);
         const existing = allThreadShells.find(
           (thread) => thread.id === threadId && thread.environmentId === envId,
         );
         if (!existing) {
-          throw new Error(gt("Target thread was not found."));
+          throw new Error(gt`Target thread was not found.`);
         }
         const createdAt = new Date().toISOString();
         const result = await startTurn({
@@ -1298,7 +1298,7 @@ export function useSyncPluginHostBridge(options: {
     async (req: PluginPrepareWorktreeRequest): Promise<PluginPrepareWorktreeResult> => {
       try {
         if (primaryEnvironmentId === null) {
-          throw new Error(gt("No active T3 Code environment is connected."));
+          throw new Error(gt`No active T3 Code environment is connected.`);
         }
         const ensured = await ensureProjectForCwd(req.cwd);
         if (req.existingWorktreePath) {
@@ -1310,7 +1310,7 @@ export function useSyncPluginHostBridge(options: {
           };
         }
         if (!req.baseBranch) {
-          throw new Error(gt("Base branch is required to create a worktree."));
+          throw new Error(gt`Base branch is required to create a worktree.`);
         }
         const rawBase = req.baseBranch.trim();
         const preferOrigin = !rawBase.startsWith("origin/") && !rawBase.startsWith("refs/");
@@ -1357,7 +1357,7 @@ export function useSyncPluginHostBridge(options: {
           ? EnvironmentId.make(req.environmentId)
           : primaryEnvironmentId;
         if (envId === null) {
-          throw new Error(gt("No active T3 Code environment is connected."));
+          throw new Error(gt`No active T3 Code environment is connected.`);
         }
 
         const matched = pickBestThreadForPluginDiff(allThreadShells, {
@@ -1391,7 +1391,7 @@ export function useSyncPluginHostBridge(options: {
             }
           }
           if (!modelSelection) {
-            throw new Error(gt("No available provider or model is configured in T3 Code."));
+            throw new Error(gt`No available provider or model is configured in T3 Code.`);
           }
           const matchedProvider = providers.find(
             (provider) => provider.instanceId === modelSelection.instanceId,
@@ -1416,12 +1416,12 @@ export function useSyncPluginHostBridge(options: {
           }
           targetThreadId = threadId;
         } else {
-          throw new Error(gt("Target thread was not found."));
+          throw new Error(gt`Target thread was not found.`);
         }
 
         const threadRef = scopeThreadRef(envId, targetThreadId);
         if (req.commit) {
-          useDiffPanelStore.getState().selectCommit(threadRef, req.commit);
+          useDiffPanelStore.getState().selectCommit(threadRef, req.commit, null);
         } else if (req.scope) {
           useDiffPanelStore.getState().selectGitScope(threadRef, req.scope);
         }

@@ -115,6 +115,9 @@ function focusBucketForStatus(status: SidebarThreadStatus): SidebarFocusBucket |
     case "working":
     case "waiting":
       return "working";
+    case "connecting":
+    case "reconnecting":
+    case "offline":
     case "ready":
       return null;
   }

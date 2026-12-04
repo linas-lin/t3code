@@ -227,7 +227,7 @@ export function CtPluginsWorkspaceShell({
           className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground"
         >
           <Spinner className="size-5" />
-          <span>{gt("Loading CT Plugins...")}</span>
+          <span>{gt`Loading CT Plugins...`}</span>
         </div>
       );
     }
@@ -239,7 +239,7 @@ export function CtPluginsWorkspaceShell({
           className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground"
         >
           <Spinner className="size-5" />
-          <span>{gt("Opening CT Plugins...")}</span>
+          <span>{gt`Opening CT Plugins...`}</span>
         </div>
       );
     }
@@ -261,12 +261,10 @@ export function CtPluginsWorkspaceShell({
           <div className="w-full max-w-xl space-y-3">
             <div className="space-y-1 text-center">
               <h2 className="text-sm font-semibold text-foreground">
-                {gt("{name} needs a workspace", { name: plugin.manifest?.name ?? plugin.id })}
+                {gt`${{ name: plugin.manifest?.name ?? plugin.id }} needs a workspace`}
               </h2>
               <p className="text-xs text-muted-foreground">
-                {gt("Bind a local checkout of {label} so this plugin's backend can start.", {
-                  label: plugin.workspaceBinding.label,
-                })}
+                {gt`Bind a local checkout of ${{ label: plugin.workspaceBinding.label }} so this plugin's backend can start.`}
               </p>
             </div>
             <PluginWorkspaceBindingCard
@@ -332,9 +330,7 @@ export function CtPluginsWorkspaceShell({
           className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground"
         >
           <Spinner className="size-5" />
-          <span>
-            {gt("Loading plugin {name}...", { name: plugin?.manifest?.name ?? activePluginId })}
-          </span>
+          <span>{gt`Loading plugin ${{ name: plugin?.manifest?.name ?? activePluginId }}...`}</span>
         </div>
       );
     }
@@ -349,21 +345,21 @@ export function CtPluginsWorkspaceShell({
                 <AlertTriangleIcon className="text-destructive" />
               </EmptyMedia>
               <EmptyTitle>
-                {gt("Failed to load {name}", { name: plugin.manifest?.name ?? plugin.id })}
+                {gt`Failed to load ${{ name: plugin.manifest?.name ?? plugin.id }}`}
               </EmptyTitle>
               <EmptyDescription>
-                {errorMessage || gt("The plugin UI could not be loaded.")}
+                {errorMessage || gt`The plugin UI could not be loaded.`}
               </EmptyDescription>
             </EmptyHeader>
             <EmptyContent>
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <Button size="sm" onClick={() => void reloadPlugin(plugin.id)}>
                   <RefreshCwIcon className="size-3.5" aria-hidden />
-                  <span>{gt("Reload plugin")}</span>
+                  <span>{gt`Reload plugin`}</span>
                 </Button>
                 <Button size="sm" variant="outline" onClick={openWorkspaceSettings}>
                   <SettingsIcon className="size-3.5" aria-hidden />
-                  <span>{gt("Plugin settings")}</span>
+                  <span>{gt`Plugin settings`}</span>
                 </Button>
               </div>
             </EmptyContent>
@@ -381,21 +377,21 @@ export function CtPluginsWorkspaceShell({
                 <PuzzleIcon />
               </EmptyMedia>
               <EmptyTitle>
-                {gt("{name} is disabled", { name: plugin.manifest?.name ?? plugin.id })}
+                {gt`${{ name: plugin.manifest?.name ?? plugin.id }} is disabled`}
               </EmptyTitle>
               <EmptyDescription>
-                {gt("Enable this plugin to open its workspace view.")}
+                {gt`Enable this plugin to open its workspace view.`}
               </EmptyDescription>
             </EmptyHeader>
             <EmptyContent>
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <Button size="sm" onClick={() => void enablePlugin(plugin.id, true)}>
                   <PowerIcon className="size-3.5" aria-hidden />
-                  <span>{gt("Enable plugin")}</span>
+                  <span>{gt`Enable plugin`}</span>
                 </Button>
                 <Button size="sm" variant="outline" onClick={openWorkspaceSettings}>
                   <SettingsIcon className="size-3.5" aria-hidden />
-                  <span>{gt("Plugin settings")}</span>
+                  <span>{gt`Plugin settings`}</span>
                 </Button>
               </div>
             </EmptyContent>
@@ -413,19 +409,19 @@ export function CtPluginsWorkspaceShell({
             </EmptyMedia>
             <EmptyTitle>
               {plugin
-                ? gt("{name} has no main view", { name: plugin.manifest?.name ?? plugin.id })
-                : gt("Plugin not found")}
+                ? gt`${{ name: plugin.manifest?.name ?? plugin.id }} has no main view`
+                : gt`Plugin not found`}
             </EmptyTitle>
             <EmptyDescription>
               {plugin
-                ? gt("This plugin does not register a workspace page.")
-                : gt("No installed plugin matches {id}.", { id: activePluginId })}
+                ? gt`This plugin does not register a workspace page.`
+                : gt`No installed plugin matches ${{ id: activePluginId }}.`}
             </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
             <Button size="sm" variant="outline" onClick={openWorkspaceSettings}>
               <SettingsIcon className="size-3.5" aria-hidden />
-              <span>{gt("Plugin settings")}</span>
+              <span>{gt`Plugin settings`}</span>
             </Button>
           </EmptyContent>
         </Empty>

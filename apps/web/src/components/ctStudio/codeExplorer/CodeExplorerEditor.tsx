@@ -232,7 +232,7 @@ export function CodeExplorerEditor({
     const disposables: monaco.IDisposable[] = [
       editor.addAction({
         id: "t3.codeExplorer.goToDefinition",
-        label: gt("Go to Definition"),
+        label: gt`Go to Definition`,
         keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyB, monaco.KeyCode.F12],
         contextMenuGroupId: "navigation",
         contextMenuOrder: 1,
@@ -240,7 +240,7 @@ export function CodeExplorerEditor({
       }),
       editor.addAction({
         id: "t3.codeExplorer.findUsages",
-        label: gt("Find Usages"),
+        label: gt`Find Usages`,
         keybindings: [
           monaco.KeyMod.Alt | monaco.KeyCode.F7,
           monaco.KeyMod.Shift | monaco.KeyCode.F12,
@@ -251,7 +251,7 @@ export function CodeExplorerEditor({
       }),
       editor.addAction({
         id: "t3.codeExplorer.sendSelectionToChat",
-        label: gt("Send Selection to Chat"),
+        label: gt`Send Selection to Chat`,
         contextMenuGroupId: "9_cutcopypaste",
         contextMenuOrder: 5,
         run: () => triggerSendSelection(),
@@ -380,8 +380,8 @@ export function CodeExplorerEditor({
               kind: "error",
               message:
                 safety.reason === "binary"
-                  ? gt("Binary file cannot be displayed in the code viewer.")
-                  : gt("File exceeds inline code viewer safety limit."),
+                  ? gt`Binary file cannot be displayed in the code viewer.`
+                  : gt`File exceeds inline code viewer safety limit.`,
             };
           } else {
             nextState = {
@@ -394,7 +394,7 @@ export function CodeExplorerEditor({
         } else {
           nextState = {
             kind: "error",
-            message: gt("Unable to read {path}.", { path: activeRelativePath }),
+            message: gt`Unable to read ${{ path: activeRelativePath }}.`,
           };
         }
 
@@ -413,7 +413,7 @@ export function CodeExplorerEditor({
           fileKey: activeFileKey,
           state: {
             kind: "error",
-            message: error instanceof Error ? error.message : gt("Failed to read file."),
+            message: error instanceof Error ? error.message : gt`Failed to read file.`,
           },
         });
       });
@@ -495,14 +495,14 @@ export function CodeExplorerEditor({
                     size="icon-xs"
                     variant="ghost-muted"
                     disabled={!canGoBack}
-                    aria-label={gt("Navigate back")}
+                    aria-label={gt`Navigate back`}
                     onClick={onNavigateBack}
                   />
                 }
               >
                 <ArrowLeftIcon className="size-3.5" />
               </TooltipTrigger>
-              <TooltipPopup side="bottom">{gt("Navigate back (⌘[ / ⌘⌥←)")}</TooltipPopup>
+              <TooltipPopup side="bottom">{gt`Navigate back (⌘[ / ⌘⌥←)`}</TooltipPopup>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger
@@ -512,14 +512,14 @@ export function CodeExplorerEditor({
                     size="icon-xs"
                     variant="ghost-muted"
                     disabled={!canGoForward}
-                    aria-label={gt("Navigate forward")}
+                    aria-label={gt`Navigate forward`}
                     onClick={onNavigateForward}
                   />
                 }
               >
                 <ArrowRightIcon className="size-3.5" />
               </TooltipTrigger>
-              <TooltipPopup side="bottom">{gt("Navigate forward (⌘] / ⌘⌥→)")}</TooltipPopup>
+              <TooltipPopup side="bottom">{gt`Navigate forward (⌘] / ⌘⌥→)`}</TooltipPopup>
             </Tooltip>
 
             <span className="shrink-0 rounded bg-primary/12 px-1.5 py-0.5 font-mono text-3xs font-medium text-primary">
@@ -543,7 +543,7 @@ export function CodeExplorerEditor({
                     type="button"
                     size="icon-xs"
                     variant="ghost-muted"
-                    aria-label={gt("Copy path with line number")}
+                    aria-label={gt`Copy path with line number`}
                     onClick={copyPath}
                   />
                 }
@@ -555,7 +555,7 @@ export function CodeExplorerEditor({
                 )}
               </TooltipTrigger>
               <TooltipPopup side="bottom">
-                {copiedPath ? gt("Copied") : gt("Copy path:line")}
+                {copiedPath ? gt`Copied` : gt`Copy path:line`}
               </TooltipPopup>
             </Tooltip>
           </div>
@@ -579,7 +579,7 @@ export function CodeExplorerEditor({
                 </span>
               </TooltipTrigger>
               <TooltipPopup side="bottom">
-                {gt("Go to Declaration / Definition (⌘B / F12 / ⌘+Click)")}
+                {gt`Go to Declaration / Definition (⌘B / F12 / ⌘+Click)`}
               </TooltipPopup>
             </Tooltip>
 
@@ -601,7 +601,7 @@ export function CodeExplorerEditor({
                 </span>
               </TooltipTrigger>
               <TooltipPopup side="bottom">
-                {gt("Find Usages across selected repos (⌥F7 / ⇧F12)")}
+                {gt`Find Usages across selected repos (⌥F7 / ⇧F12)`}
               </TooltipPopup>
             </Tooltip>
 
@@ -620,15 +620,12 @@ export function CodeExplorerEditor({
                   <SendHorizontalIcon className="size-3.5" />
                   <span>
                     {selectionRange
-                      ? gt("Send L{start}-{end}", {
-                          start: selectionRange.startLine,
-                          end: selectionRange.endLine,
-                        })
-                      : gt("Send to chat")}
+                      ? gt`Send L${{ start: selectionRange.startLine }}-${{ end: selectionRange.endLine }}`
+                      : gt`Send to chat`}
                   </span>
                 </TooltipTrigger>
                 <TooltipPopup side="bottom">
-                  {gt("Attach selected lines (or current line) to the active chat composer")}
+                  {gt`Attach selected lines (or current line) to the active chat composer`}
                 </TooltipPopup>
               </Tooltip>
             ) : null}
@@ -641,7 +638,7 @@ export function CodeExplorerEditor({
                       type="button"
                       size="icon-xs"
                       variant="ghost-muted"
-                      aria-label={gt("Open in external editor")}
+                      aria-label={gt`Open in external editor`}
                       onClick={() =>
                         onOpenExternal(
                           activeTarget,
@@ -654,7 +651,7 @@ export function CodeExplorerEditor({
                   <ExternalLinkIcon className="size-3.5" />
                 </TooltipTrigger>
                 <TooltipPopup side="bottom">
-                  {gt("Open in external editor (IDEA / VS Code)")}
+                  {gt`Open in external editor (IDEA / VS Code)`}
                 </TooltipPopup>
               </Tooltip>
             ) : null}
@@ -684,7 +681,7 @@ export function CodeExplorerEditor({
         ) : isLoading ? (
           <div className="absolute inset-0 z-20 flex items-center justify-center gap-2 bg-background/85 text-xs text-muted-foreground">
             <Loader2Icon className="size-4 animate-spin" />
-            <span>{gt("Loading {path}...", { path: activeTarget.relativePath })}</span>
+            <span>{gt`Loading ${{ path: activeTarget.relativePath }}...`}</span>
           </div>
         ) : activeLoaded?.kind === "error" ? (
           <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-background p-6 text-center">

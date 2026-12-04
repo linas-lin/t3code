@@ -69,10 +69,8 @@ export function PluginWorkspaceBindingSection({
       <div className="min-w-0 flex-1 space-y-0.5">
         <p className="text-xs text-foreground">
           {binding.status === "bound"
-            ? gt("Uses the shared {label} workspace", { label })
-            : gt("Optional: runs without the shared {label} workspace until it is bound", {
-                label,
-              })}
+            ? gt`Uses the shared ${{ label }} workspace`
+            : gt`Optional: runs without the shared ${{ label }} workspace until it is bound`}
         </p>
         {binding.status === "bound" && binding.root ? (
           <p className="break-all font-mono text-3xs text-muted-foreground">{binding.root}</p>
@@ -84,7 +82,7 @@ export function PluginWorkspaceBindingSection({
         data-slot="plugin-workspace-shared-manage"
         onClick={() => onOpenPlugin(owner.id)}
       >
-        {gt("Manage in {name}", { name: ownerName })}
+        {gt`Manage in ${{ name: ownerName }}`}
       </Button>
     </div>
   );
@@ -201,22 +199,22 @@ export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceB
         onClick={() => void handleOnboarding()}
       >
         {busy === "onboarding" ? <Spinner className="size-3" /> : <BotIcon aria-hidden />}
-        <span>{gt("Finish setup with an agent")}</span>
+        <span>{gt`Finish setup with an agent`}</span>
       </Button>
     ) : null;
 
   const statusBadge =
     binding.status === "bound" ? (
       <Badge variant="success" size="sm">
-        {gt("Bound", { $context: "workspace binding status" })}
+        {gt({ context: "workspace binding status" })`Bound`}
       </Badge>
     ) : binding.status === "invalid" ? (
       <Badge variant="error" size="sm">
-        {gt("Invalid", { $context: "workspace binding status" })}
+        {gt({ context: "workspace binding status" })`Invalid`}
       </Badge>
     ) : (
       <Badge variant="warning" size="sm">
-        {gt("Not bound", { $context: "workspace binding status" })}
+        {gt({ context: "workspace binding status" })`Not bound`}
       </Badge>
     );
 
@@ -231,12 +229,12 @@ export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceB
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <h3 className="text-sm font-medium text-foreground">
-              {gt("Workspace: {label}", { label: binding.label })}
+              {gt`Workspace: ${{ label: binding.label }}`}
             </h3>
             {statusBadge}
             {binding.required ? (
               <Badge variant="outline" size="sm">
-                {gt("Required", { $context: "workspace binding" })}
+                {gt({ context: "workspace binding" })`Required`}
               </Badge>
             ) : null}
           </div>
@@ -248,18 +246,13 @@ export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceB
           ) : (
             <p className="text-xs text-muted-foreground">
               {binding.status === "invalid" && binding.invalidReason
-                ? gt("The bound directory is no longer usable: {reason}", {
-                    reason: binding.invalidReason,
-                  })
-                : gt(
-                    "These plugins need a local checkout of {label} on the machine running CT Code.",
-                    { label: binding.label },
-                  )}
+                ? gt`The bound directory is no longer usable: ${{ reason: binding.invalidReason }}`
+                : gt`These plugins need a local checkout of ${{ label: binding.label }} on the machine running CT Code.`}
             </p>
           )}
           {affectedNames.length > 1 ? (
             <p className="text-3xs text-muted-foreground">
-              {gt("Shared by: {names}", { names: affectedNames.join(", ") })}
+              {gt`Shared by: ${{ names: affectedNames.join(", ") }}`}
             </p>
           ) : null}
         </div>
@@ -267,12 +260,10 @@ export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceB
 
       {clonedRoot && isBound ? (
         <Alert variant="info" data-slot="plugin-workspace-cloned-note">
-          <AlertTitle>{gt("Cloned into {path}", { path: clonedRoot })}</AlertTitle>
+          <AlertTitle>{gt`Cloned into ${{ path: clonedRoot }}`}</AlertTitle>
           <AlertDescription>
             <p>
-              {gt(
-                "A fresh checkout still needs local configuration (credentials, config files) before these plugins work.",
-              )}
+              {gt`A fresh checkout still needs local configuration (credentials, config files) before these plugins work.`}
             </p>
             {onboardingButton ? <div className="pt-2">{onboardingButton}</div> : null}
           </AlertDescription>
@@ -295,7 +286,7 @@ export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceB
           ) : (
             <SearchIcon aria-hidden />
           )}
-          <span>{isBound ? gt("Find other checkouts") : gt("Detect automatically")}</span>
+          <span>{isBound ? gt`Find other checkouts` : gt`Detect automatically`}</span>
         </Button>
         <Button
           size="xs"
@@ -305,7 +296,7 @@ export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceB
           onClick={() => setManualOpen((open) => !open)}
         >
           <FolderOpenIcon aria-hidden />
-          <span>{isBound ? gt("Change directory") : gt("Choose directory")}</span>
+          <span>{isBound ? gt`Change directory` : gt`Choose directory`}</span>
         </Button>
         {isBound ? (
           <Button
@@ -316,7 +307,7 @@ export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceB
             onClick={() => void handleUnbind()}
           >
             <UnlinkIcon aria-hidden />
-            <span>{gt("Unbind")}</span>
+            <span>{gt`Unbind`}</span>
           </Button>
         ) : (
           <Button
@@ -330,7 +321,7 @@ export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceB
             }}
           >
             <DownloadIcon aria-hidden />
-            <span>{gt("Clone repository")}</span>
+            <span>{gt`Clone repository`}</span>
           </Button>
         )}
       </div>
@@ -347,10 +338,10 @@ export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceB
                 <p className="flex flex-wrap items-center gap-1.5 text-3xs text-muted-foreground">
                   <Badge variant={candidate.rank === "exact" ? "info" : "secondary"} size="sm">
                     {candidate.rank === "exact"
-                      ? gt("Same repository")
+                      ? gt`Same repository`
                       : candidate.rank === "name"
-                        ? gt("Fork or mirror")
-                        : gt("Required files present")}
+                        ? gt`Fork or mirror`
+                        : gt`Required files present`}
                   </Badge>
                   {candidate.matchedRemote ? (
                     <span className="break-all font-mono">{candidate.matchedRemote}</span>
@@ -363,16 +354,14 @@ export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceB
                 disabled={busy !== null || candidate.root === binding.root}
                 onClick={() => void handleBind(candidate.root)}
               >
-                {candidate.root === binding.root ? gt("Current") : gt("Bind")}
+                {candidate.root === binding.root ? gt`Current` : gt`Bind`}
               </Button>
             </div>
           ))}
         </div>
       ) : candidates !== null && candidates.length === 0 && !isBound ? (
         <p className="text-xs text-muted-foreground">
-          {gt(
-            "No matching checkout was found in open projects or common code folders. Choose a directory or clone the repository.",
-          )}
+          {gt`No matching checkout was found in open projects or common code folders. Choose a directory or clone the repository.`}
         </p>
       ) : null}
 
@@ -383,12 +372,12 @@ export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceB
             className="min-w-64 flex-1"
             value={manualPath}
             placeholder={binding.suggestedCloneDir ?? "~/projects/repo"}
-            aria-label={gt("Workspace directory")}
+            aria-label={gt`Workspace directory`}
             onChange={(event) => setManualPath(event.target.value)}
           />
           {readLocalApi() ? (
             <Button size="xs" variant="outline" onClick={() => void handlePickFolder()}>
-              {gt("Browse...")}
+              {gt`Browse...`}
             </Button>
           ) : null}
           <Button
@@ -397,7 +386,7 @@ export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceB
             onClick={() => void handleBind(manualPath)}
           >
             {busy === "bind" ? <Spinner className="size-3" /> : null}
-            <span>{gt("Bind")}</span>
+            <span>{gt`Bind`}</span>
           </Button>
         </div>
       ) : null}
@@ -412,7 +401,7 @@ export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceB
               size="sm"
               value={cloneUrl}
               placeholder="git@github.com:owner/repo.git"
-              aria-label={gt("Repository URL")}
+              aria-label={gt`Repository URL`}
               onChange={(event) => {
                 setCloneUrl(event.target.value);
                 setClonePreview(null);
@@ -422,7 +411,7 @@ export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceB
               size="sm"
               value={cloneDir}
               placeholder="~/projects/repo"
-              aria-label={gt("Target directory")}
+              aria-label={gt`Target directory`}
               onChange={(event) => {
                 setCloneDir(event.target.value);
                 setClonePreview(null);
@@ -436,11 +425,11 @@ export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceB
               </pre>
               {clonePreview.targetExists ? (
                 <p className="text-xs text-destructive">
-                  {gt("The target directory already exists and is not empty.")}
+                  {gt`The target directory already exists and is not empty.`}
                 </p>
               ) : (
                 <p className="text-3xs text-muted-foreground">
-                  {gt("Runs on the CT Code machine with your own Git credentials.")}
+                  {gt`Runs on the CT Code machine with your own Git credentials.`}
                 </p>
               )}
               <div className="flex items-center gap-2">
@@ -451,10 +440,10 @@ export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceB
                   onClick={() => void handleConfirmClone(clonePreview)}
                 >
                   {busy === "clone" ? <Spinner className="size-3" /> : null}
-                  <span>{gt("Clone and bind")}</span>
+                  <span>{gt`Clone and bind`}</span>
                 </Button>
                 <Button size="xs" variant="ghost" onClick={() => setClonePreview(null)}>
-                  {gt("Edit")}
+                  {gt`Edit`}
                 </Button>
               </div>
             </div>
@@ -467,7 +456,7 @@ export function PluginWorkspaceBindingCard({ plugin, binding }: PluginWorkspaceB
               onClick={() => void handlePreviewClone()}
             >
               {busy === "preview" ? <Spinner className="size-3" /> : null}
-              <span>{gt("Preview command")}</span>
+              <span>{gt`Preview command`}</span>
             </Button>
           )}
         </div>

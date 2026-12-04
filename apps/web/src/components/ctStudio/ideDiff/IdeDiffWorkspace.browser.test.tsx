@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../../test/render";
@@ -147,9 +147,9 @@ it("renders compact file tree, switches files, toggles viewed progress, and supp
 
   // Fullscreen overlay opens and closes with Close button.
   await userEvent.click(screen.getByRole("button", { name: "Fullscreen review" }));
-  await expect.element(screen.getByRole("dialog", { name: "Changes" })).toBeVisible();
-  await userEvent.click(screen.getByRole("button", { name: "Exit fullscreen review" }).first());
-  await expect.element(screen.getByRole("dialog", { name: "Changes" })).not.toBeInTheDocument();
+  await expect.element(page.getByRole("dialog", { name: "Changes" })).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Exit fullscreen review" }).first());
+  await expect.element(page.getByRole("dialog", { name: "Changes" })).not.toBeInTheDocument();
 
   // Switching back to Classic invokes host callback.
   await userEvent.click(screen.getByRole("button", { name: "Switch to classic diff view" }));

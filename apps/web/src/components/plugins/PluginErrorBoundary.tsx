@@ -56,7 +56,7 @@ export function PluginErrorFallback({
           <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 text-destructive" aria-hidden />
           <div className="min-w-0 flex-1">
             <p className="font-medium text-foreground">
-              {gt("Plugin {name} failed to render", { name: label })}
+              {gt`Plugin ${{ name: label }} failed to render`}
             </p>
             <p className="mt-0.5 break-words font-mono text-3xs text-muted-foreground">
               {errorMessage}
@@ -69,7 +69,7 @@ export function PluginErrorFallback({
               className={cn("size-3", busyAction === "reload" && "animate-spin")}
               aria-hidden
             />
-            <span>{gt("Reload plugin")}</span>
+            <span>{gt`Reload plugin`}</span>
           </Button>
           <Button
             size="xs"
@@ -78,7 +78,7 @@ export function PluginErrorFallback({
             onClick={handleDisable}
           >
             <PowerOffIcon className="size-3" aria-hidden />
-            <span>{gt("Disable plugin")}</span>
+            <span>{gt`Disable plugin`}</span>
           </Button>
         </div>
       </div>
@@ -99,12 +99,12 @@ export function PluginErrorFallback({
           </div>
           <div className="min-w-0 flex-1">
             <h3 className="text-sm font-semibold text-foreground">
-              {gt("Plugin {name} crashed", { name: label })}
+              {gt`Plugin ${{ name: label }} crashed`}
             </h3>
             <p className="mt-1 text-xs text-muted-foreground">
               {slot
-                ? gt("An unexpected error occurred in the {slot} slot.", { slot })
-                : gt("An unexpected error occurred while rendering this plugin.")}
+                ? gt`An unexpected error occurred in the ${{ slot }} slot.`
+                : gt`An unexpected error occurred while rendering this plugin.`}
             </p>
           </div>
         </div>
@@ -119,14 +119,14 @@ export function PluginErrorFallback({
             onClick={handleDisable}
           >
             <PowerOffIcon className="size-3.5" aria-hidden />
-            <span>{gt("Disable plugin")}</span>
+            <span>{gt`Disable plugin`}</span>
           </Button>
           <Button size="sm" variant="default" disabled={busyAction !== null} onClick={handleReload}>
             <RefreshCwIcon
               className={cn("size-3.5", busyAction === "reload" && "animate-spin")}
               aria-hidden
             />
-            <span>{gt("Reload plugin")}</span>
+            <span>{gt`Reload plugin`}</span>
           </Button>
         </div>
       </div>

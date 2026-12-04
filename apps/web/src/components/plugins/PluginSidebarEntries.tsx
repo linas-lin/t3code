@@ -37,7 +37,7 @@ export const PluginSidebarEntries = memo(function PluginSidebarEntries() {
   const isActive = isPluginsWorkspacePathname(pathname);
   const aggregated = aggregatePluginsNotification(plugins, runtimeById, workspacePreferences);
   const tooltipSummary = formatAggregatedNotificationSummary(aggregated.items);
-  const label = gt("CT Plugins");
+  const label = gt`CT Plugins`;
   const statusDotClass = aggregated.hasError
     ? "bg-destructive"
     : aggregated.isLoading
@@ -45,9 +45,7 @@ export const PluginSidebarEntries = memo(function PluginSidebarEntries() {
       : null;
 
   const ariaLabel =
-    aggregated.totalCount > 0
-      ? gt("{label} ({count})", { label, count: aggregated.totalCount })
-      : label;
+    aggregated.totalCount > 0 ? gt`${{ label }} (${{ count: aggregated.totalCount }})` : label;
 
   const handleClick = () => {
     if (isMobile) {

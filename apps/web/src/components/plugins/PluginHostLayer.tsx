@@ -59,7 +59,7 @@ function PluginModalCloseButton({
           <button
             type="button"
             data-plugin-modal-action="close"
-            aria-label={gt("Close {name} modal", { name: pluginName })}
+            aria-label={gt`Close ${{ name: pluginName }} modal`}
             onClick={onClose}
             className="absolute right-0 bottom-full z-10 mb-2 inline-flex size-8 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-popover/90 text-muted-foreground shadow-lg backdrop-blur-md transition-colors hover:bg-popover hover:text-foreground sm:top-0 sm:right-auto sm:bottom-auto sm:left-full sm:mb-0 sm:ml-2.5"
           >
@@ -67,7 +67,7 @@ function PluginModalCloseButton({
           </button>
         }
       />
-      <TooltipPopup side="bottom">{gt("Close (Esc)")}</TooltipPopup>
+      <TooltipPopup side="bottom">{gt`Close (Esc)`}</TooltipPopup>
     </Tooltip>
   );
 }

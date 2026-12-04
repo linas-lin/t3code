@@ -850,7 +850,7 @@ export function CodeExplorerSidebar({
 
   return (
     <aside
-      aria-label={gt("Code Explorer search")}
+      aria-label={gt`Code Explorer search`}
       style={{ width: `${width}px` }}
       data-code-explorer-escape-handled={isTreeFiltered ? "true" : undefined}
       onKeyDown={handleSidebarKeyDown}
@@ -913,16 +913,16 @@ export function CodeExplorerSidebar({
               }}
               placeholder={
                 mode === "code"
-                  ? gt("Search code in selected repos...")
-                  : gt("Search files by name or path...")
+                  ? gt`Search code in selected repos...`
+                  : gt`Search files by name or path...`
               }
-              aria-label={mode === "code" ? gt("Search code contents") : gt("Search files by name")}
+              aria-label={mode === "code" ? gt`Search code contents` : gt`Search files by name`}
               className="h-7 w-full rounded-md border border-border/80 bg-muted/25 pr-6 pl-7 text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-primary focus:bg-background"
             />
             {query ? (
               <button
                 type="button"
-                aria-label={gt("Clear search")}
+                aria-label={gt`Clear search`}
                 onClick={() => {
                   setQuery("");
                   setSelectedCandidateKey(null);
@@ -944,7 +944,7 @@ export function CodeExplorerSidebar({
                         type="button"
                         size="icon-xs"
                         variant={caseSensitive ? "secondary" : "ghost-muted"}
-                        aria-label={gt("Match case")}
+                        aria-label={gt`Match case`}
                         onClick={() => setCaseSensitive((v) => !v)}
                       />
                     }
@@ -962,7 +962,7 @@ export function CodeExplorerSidebar({
                         type="button"
                         size="icon-xs"
                         variant={wholeWord ? "secondary" : "ghost-muted"}
-                        aria-label={gt("Match whole word")}
+                        aria-label={gt`Match whole word`}
                         onClick={() => setWholeWord((v) => !v)}
                       />
                     }
@@ -980,7 +980,7 @@ export function CodeExplorerSidebar({
                         type="button"
                         size="icon-xs"
                         variant={useRegex ? "secondary" : "ghost-muted"}
-                        aria-label={gt("Use regular expression")}
+                        aria-label={gt`Use regular expression`}
                         onClick={() => setUseRegex((v) => !v)}
                       />
                     }
@@ -1000,8 +1000,8 @@ export function CodeExplorerSidebar({
                 setPathFilter(event.target.value);
                 setSelectedCandidateKey(null);
               }}
-              placeholder={gt("Path filter (e.g. *.java, !*Test.java)")}
-              aria-label={gt("Filter results by file path")}
+              placeholder={gt`Path filter (e.g. *.java, !*Test.java)`}
+              aria-label={gt`Filter results by file path`}
               className="h-6 min-w-0 flex-1 rounded border border-border/70 bg-muted/20 px-2 font-mono text-3xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-primary focus:bg-background"
             />
           </div>
@@ -1010,11 +1010,8 @@ export function CodeExplorerSidebar({
             <div className="flex items-center justify-between text-3xs text-muted-foreground">
               <span>
                 {contentSearch.isPending
-                  ? gt("Searching {count} repos...", { count: scopes.length })
-                  : gt("{hits} matches in {repos} repos", {
-                      hits: contentSearch.totalHits,
-                      repos: contentSearch.groups.length,
-                    })}
+                  ? gt`Searching ${{ count: scopes.length }} repos...`
+                  : gt`${{ hits: contentSearch.totalHits }} matches in ${{ repos: contentSearch.groups.length }} repos`}
               </span>
             </div>
           ) : null}
@@ -1053,8 +1050,8 @@ export function CodeExplorerSidebar({
                   setSelectedTreeKey(null);
                   setFilteredCollapsedDirs(new Set());
                 }}
-                placeholder={gt("Filter folders or files (or just type)...")}
-                aria-label={gt("Filter repository tree")}
+                placeholder={gt`Filter folders or files (or just type)...`}
+                aria-label={gt`Filter repository tree`}
                 className="h-7 w-full rounded-md border border-border/80 bg-muted/25 pr-14 pl-7 text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-primary focus:bg-background"
               />
               {isTreeFiltered && matchedTreeRows.length > 0 ? (
@@ -1066,7 +1063,7 @@ export function CodeExplorerSidebar({
               {treeFilter ? (
                 <button
                   type="button"
-                  aria-label={gt("Clear tree filter and reveal in full tree")}
+                  aria-label={gt`Clear tree filter and reveal in full tree`}
                   onClick={() => clearTreeFilterAndReveal(selectedTreeRow)}
                   className="absolute right-1.5 rounded p-0.5 text-muted-foreground hover:text-foreground"
                 >
@@ -1329,7 +1326,7 @@ export function CodeExplorerSidebar({
       <div
         role="separator"
         aria-orientation="vertical"
-        aria-label={gt("Resize search sidebar")}
+        aria-label={gt`Resize search sidebar`}
         onMouseDown={startResize}
         className="absolute top-0 right-0 bottom-0 w-1 cursor-col-resize transition-colors hover:bg-primary/40"
       />
