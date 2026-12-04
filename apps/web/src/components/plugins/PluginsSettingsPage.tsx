@@ -1776,7 +1776,7 @@ export function PluginManagementSections({
         }}
       >
         {configureTarget ? (
-          <DialogPopup className={configureTarget.Section ? "max-w-3xl" : "max-w-xl"}>
+          <DialogPopup className={configureTarget.Section ? "max-w-5xl" : "max-w-xl"}>
             <DialogHeader>
               <div className="flex items-start gap-3 pr-8">
                 <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-muted/40 text-foreground">

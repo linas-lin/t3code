@@ -254,7 +254,7 @@ export function CtPluginsSettingsPanel({
 
         <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both p-5">
           {effectiveSection.kind === "general" ? (
-            <div data-slot="ct-plugins-settings-general" className="mx-auto max-w-3xl space-y-6">
+            <div data-slot="ct-plugins-settings-general" className="mx-auto max-w-5xl space-y-6">
               <section className="space-y-3 rounded-xl border border-border/70 bg-card/50 p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-2.5">
@@ -486,7 +486,7 @@ export function CtPluginsSettingsPanel({
               </section>
             </div>
           ) : effectiveSection.kind === "manage" ? (
-            <div data-slot="ct-plugins-settings-manage" className="mx-auto max-w-4xl space-y-6">
+            <div data-slot="ct-plugins-settings-manage" className="mx-auto max-w-5xl space-y-6">
               <PluginManagementSections
                 onOpenPluginConfigure={(pluginId) => setSection({ kind: "plugin", pluginId })}
                 onPluginOpened={onClose}
@@ -496,7 +496,7 @@ export function CtPluginsSettingsPanel({
             <div
               data-slot="ct-plugins-settings-plugin"
               data-plugin-id={selectedPlugin.id}
-              className="mx-auto max-w-3xl space-y-5"
+              className="mx-auto max-w-5xl space-y-5"
             >
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-muted/20 px-4 py-3">
                 <div className="flex min-w-0 items-center gap-2.5">
