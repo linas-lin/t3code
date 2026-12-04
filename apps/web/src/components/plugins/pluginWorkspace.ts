@@ -6,23 +6,44 @@ export function isPluginWorkspaceBlocked(plugin: PluginRecordView | undefined): 
   return Boolean(binding?.required && binding.status !== "bound");
 }
 
+export interface CollectionWorkspaceBindingEntry {
+  readonly scopeKey: string;
+  readonly plugin: PluginRecordView;
+  readonly binding: PluginWorkspaceBindingView;
+}
+
 /**
- * An optional plugin sharing a collection binding defers to a required sibling's card. Returns
- * that sibling, or null when this plugin should render the full card itself.
+ * Deduplicates collection-scoped workspace bindings by `scopeKey` for centralized management in
+ * Manage plugins. Prefers an enabled required plugin as the representative entry so the collection
+ * label and `required` flag reflect the strictest consumer in that scope.
  */
-export function findSharedWorkspaceBindingOwner(
-  plugin: PluginRecordView,
+export function collectCollectionWorkspaceBindings(
   plugins: ReadonlyArray<PluginRecordView>,
-): PluginRecordView | null {
-  const binding = plugin.workspaceBinding;
-  if (!binding || binding.scope !== "collection" || binding.required) return null;
-  for (const id of binding.affectedPluginIds) {
-    if (id === plugin.id) continue;
-    const sibling = plugins.find((item) => item.id === id);
-    const siblingBinding = sibling?.workspaceBinding;
-    if (siblingBinding?.required && siblingBinding.scopeKey === binding.scopeKey) return sibling!;
+): ReadonlyArray<CollectionWorkspaceBindingEntry> {
+  const byScope = new Map<string, CollectionWorkspaceBindingEntry>();
+  for (const plugin of plugins) {
+    const binding = plugin.workspaceBinding;
+    if (!binding || binding.scope !== "collection") continue;
+    const existing = byScope.get(binding.scopeKey);
+    if (!existing) {
+      byScope.set(binding.scopeKey, { scopeKey: binding.scopeKey, plugin, binding });
+      continue;
+    }
+    const existingRank = (existing.binding.required ? 2 : 0) + (existing.plugin.enabled ? 1 : 0);
+    const candidateRank = (binding.required ? 2 : 0) + (plugin.enabled ? 1 : 0);
+    const preferred = candidateRank > existingRank ? { plugin, binding } : existing;
+    const mergedBinding: PluginWorkspaceBindingView = {
+      ...preferred.binding,
+      required: existing.binding.required || binding.required,
+      onboardingAvailable: existing.binding.onboardingAvailable || binding.onboardingAvailable,
+    };
+    byScope.set(binding.scopeKey, {
+      scopeKey: binding.scopeKey,
+      plugin: preferred.plugin,
+      binding: mergedBinding,
+    });
   }
-  return null;
+  return [...byScope.values()];
 }
 
 export function buildWorkspaceOnboardingThread(

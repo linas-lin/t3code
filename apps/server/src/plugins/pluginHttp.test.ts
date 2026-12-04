@@ -1464,6 +1464,7 @@ describe("pluginHttp", () => {
             "ws-req": undefined,
             "ws-opt": { required: false, label: "Optional WS" },
             "ws-own": { required: false, markers: ["own"] },
+            "ws-none": false,
           } as const;
           yield* fs.makeDirectory(serverBaseDir, { recursive: true });
           yield* fs.makeDirectory(collectionDir, { recursive: true });
@@ -1488,7 +1489,7 @@ describe("pluginHttp", () => {
                 version: "1.0.0",
                 apiVersion: 1,
                 backend: { activation: "startup", command: ["node", "server.mjs"] },
-                ...(workspaceBinding ? { workspaceBinding } : {}),
+                ...(workspaceBinding !== undefined ? { workspaceBinding } : {}),
               }),
             );
           }
@@ -1560,6 +1561,12 @@ describe("pluginHttp", () => {
                   markers: ["own"],
                   affectedPluginIds: ["ws-own"],
                 });
+                expect(installed.get("ws-none")?.workspaceBinding).toBeNull();
+                expect(installed.get("ws-none")?.backend.status).toBe("running");
+                expect(await pingRoot(handler, "ws-none")).toBeNull();
+                expect(
+                  (await post(handler, "/ws-none/workspace/bind", { root: workspaces[0] })).status,
+                ).toBe(400);
                 expect(installed.get("ws-opt")?.backend.status).toBe("running");
                 expect(await pingRoot(handler, "ws-opt")).toBeNull();
                 expect(await pingRoot(handler, "ws-req")).toBe(409);
@@ -1570,6 +1577,7 @@ describe("pluginHttp", () => {
                 expect(await pingRoot(handler, "ws-req")).toBe(workspaces[0]);
                 expect(await pingRoot(handler, "ws-opt")).toBe(workspaces[0]);
                 expect(await pingRoot(handler, "ws-own")).toBeNull();
+                expect(await pingRoot(handler, "ws-none")).toBeNull();
 
                 // Rebinding through the optional plugin updates the shared scope for everyone.
                 expect(

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import type { PluginRecordView, PluginWorkspaceBindingView } from "./pluginTypes";
 import {
   buildWorkspaceOnboardingThread,
-  findSharedWorkspaceBindingOwner,
+  collectCollectionWorkspaceBindings,
   isPluginWorkspaceBlocked,
 } from "./pluginWorkspace";
 
@@ -55,19 +55,45 @@ describe("pluginWorkspace", () => {
     expect(isPluginWorkspaceBlocked(record({ ...binding, required: false }))).toBe(false);
   });
 
-  it("finds a required sibling that owns a shared collection binding", () => {
+  it("deduplicates collection bindings by scopeKey and prefers an enabled required plugin", () => {
     const shared = { ...binding, affectedPluginIds: ["opt", "req"] };
-    const opt = { ...record({ ...shared, required: false }), id: "opt" };
-    const req = { ...record(shared), id: "req" };
-    expect(findSharedWorkspaceBindingOwner(opt, [opt, req])).toBe(req);
-    // Required plugins, own scopes and all-optional collections keep their full card.
-    expect(findSharedWorkspaceBindingOwner(req, [opt, req])).toBeNull();
-    const ownScope = { ...record({ ...shared, required: false, scope: "plugin" }), id: "opt" };
-    expect(findSharedWorkspaceBindingOwner(ownScope, [ownScope, req])).toBeNull();
-    const optionalSibling = { ...record({ ...shared, required: false }), id: "req" };
-    expect(findSharedWorkspaceBindingOwner(opt, [opt, optionalSibling])).toBeNull();
-    const otherScope = { ...record({ ...shared, scopeKey: "repo:other" }), id: "req" };
-    expect(findSharedWorkspaceBindingOwner(opt, [opt, otherScope])).toBeNull();
+    const opt = {
+      ...record({ ...shared, required: false, label: "Optional override" }),
+      id: "opt",
+    };
+    const disabledReq = {
+      ...record({ ...shared, required: true, label: "Disabled req" }),
+      id: "disabled-req",
+      enabled: false,
+    };
+    const req = {
+      ...record({ ...shared, required: true, onboardingAvailable: true }),
+      id: "req",
+    };
+    const ownScope = {
+      ...record({ ...shared, scope: "plugin", scopeKey: "plugin:own" }),
+      id: "own",
+    };
+    const secondCollection = {
+      ...record({ ...binding, scopeKey: "repo:second", label: "Second repo" }),
+      id: "second",
+    };
+    const none = { ...record(null), id: "none" };
+
+    const result = collectCollectionWorkspaceBindings([
+      opt,
+      disabledReq,
+      req,
+      ownScope,
+      secondCollection,
+      none,
+    ]);
+    expect(result.map((entry) => entry.scopeKey)).toEqual(["repo:abc", "repo:second"]);
+    expect(result[0]?.plugin.id).toBe("req");
+    expect(result[0]?.binding.label).toBe("ct-studio");
+    expect(result[0]?.binding.required).toBe(true);
+    expect(result[0]?.binding.onboardingAvailable).toBe(true);
+    expect(result[1]?.plugin.id).toBe("second");
   });
 
   it("builds the onboarding prompt from the declared guide and affected plugins", () => {

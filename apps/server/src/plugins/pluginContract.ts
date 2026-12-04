@@ -121,7 +121,7 @@ export interface CtPluginManifest {
   readonly permissions?: ReadonlyArray<PluginPermission> | undefined;
   readonly contributes?: CtPluginContributes | undefined;
   readonly mcp?: CtPluginMcpConfig | undefined;
-  readonly workspaceBinding?: CtPluginWorkspaceBindingDeclaration | undefined;
+  readonly workspaceBinding?: CtPluginWorkspaceBindingDeclaration | false | undefined;
 }
 
 export interface CtPluginRepoEntry {
@@ -1089,13 +1089,17 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
     mcp = mcpResult.mcp;
   }
 
-  let workspaceBinding: CtPluginWorkspaceBindingDeclaration | undefined;
+  let workspaceBinding: CtPluginWorkspaceBindingDeclaration | false | undefined;
   if (raw.workspaceBinding !== undefined) {
-    const bindingResult = parseWorkspaceBindingDeclaration(raw.workspaceBinding);
-    if (!bindingResult.ok) {
-      return { ok: false, error: bindingResult.error };
+    if (raw.workspaceBinding === false) {
+      workspaceBinding = false;
+    } else {
+      const bindingResult = parseWorkspaceBindingDeclaration(raw.workspaceBinding);
+      if (!bindingResult.ok) {
+        return { ok: false, error: bindingResult.error };
+      }
+      workspaceBinding = bindingResult.workspaceBinding;
     }
-    workspaceBinding = bindingResult.workspaceBinding;
   }
 
   return {

@@ -7,6 +7,7 @@ import {
   ArrowUpIcon,
   BellIcon,
   BlocksIcon,
+  FolderGit2Icon,
   HomeIcon,
   LayoutGridIcon,
   PuzzleIcon,
@@ -24,6 +25,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "..
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Separator } from "../ui/separator";
 import { Switch } from "../ui/switch";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
 import {
   PluginLayoutPreferencesSection,
@@ -33,7 +35,7 @@ import {
 import { shortcutLabelForPluginToggle } from "./pluginKeybindings";
 import { PluginNotificationIndicator, PluginStatusDot } from "./pluginNotificationBadge";
 import { PluginIcon } from "./pluginRuntime";
-import { PluginWorkspaceBindingSection } from "./PluginWorkspaceBindingCard";
+import { PluginWorkspaceBindingCard } from "./PluginWorkspaceBindingCard";
 import {
   resolveOrderedTabPlugins,
   resolvePluginTabMeta,
@@ -110,6 +112,7 @@ export function CtPluginsSettingsPanel({
   const selectedPluginMeta = selectedPlugin
     ? resolvePluginTabMeta(selectedPlugin, selectedPluginRuntime)
     : null;
+  const selectedBinding = selectedPlugin?.workspaceBinding ?? null;
 
   const defaultPluginSelectValue =
     workspacePreferences.defaultPluginId &&
@@ -515,22 +518,54 @@ export function CtPluginsSettingsPanel({
                     </Badge>
                   </div>
                 </div>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  onClick={() => void reloadPlugin(selectedPlugin.id)}
-                >
-                  <RefreshCwIcon className="size-3" aria-hidden />
-                  <span>{gt`Reload`}</span>
-                </Button>
+                <div className="flex shrink-0 items-center gap-2">
+                  {selectedBinding?.scope === "collection" && selectedBinding.status === "bound" ? (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            size="xs"
+                            variant="ghost-muted"
+                            data-slot="plugin-workspace-header-chip"
+                            onClick={() => setSection({ kind: "manage" })}
+                          >
+                            <FolderGit2Icon className="size-3" aria-hidden />
+                            <span className="max-w-44 truncate">{selectedBinding.label}</span>
+                          </Button>
+                        }
+                      />
+                      <TooltipPopup side="bottom">
+                        {selectedBinding.root
+                          ? gt`Manage shared workspace (${{ path: selectedBinding.root }})`
+                          : gt`Manage shared workspace`}
+                      </TooltipPopup>
+                    </Tooltip>
+                  ) : null}
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => void reloadPlugin(selectedPlugin.id)}
+                  >
+                    <RefreshCwIcon className="size-3" aria-hidden />
+                    <span>{gt`Reload`}</span>
+                  </Button>
+                </div>
               </div>
 
-              {selectedPlugin.workspaceBinding ? (
-                <PluginWorkspaceBindingSection
-                  key={selectedPlugin.workspaceBinding.scopeKey}
+              {selectedBinding?.scope === "plugin" ? (
+                <PluginWorkspaceBindingCard
+                  key={selectedBinding.scopeKey}
                   plugin={selectedPlugin}
-                  binding={selectedPlugin.workspaceBinding}
-                  onOpenPlugin={(pluginId) => setSection({ kind: "plugin", pluginId })}
+                  binding={selectedBinding}
+                />
+              ) : selectedBinding?.scope === "collection" &&
+                selectedBinding.status !== "bound" &&
+                selectedBinding.required ? (
+                <PluginWorkspaceBindingCard
+                  key={selectedBinding.scopeKey}
+                  plugin={selectedPlugin}
+                  binding={selectedBinding}
+                  onManageInPlugins={() => setSection({ kind: "manage" })}
                 />
               ) : null}
 

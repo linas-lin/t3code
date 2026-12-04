@@ -99,6 +99,14 @@ vi.mock("gt-react", async (importOriginal) => {
   };
 });
 
+vi.mock("../ui/tooltip", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../ui/tooltip")>()),
+  Tooltip: ({ children }: { children?: ReactNode }) => children ?? null,
+  TooltipTrigger: ({ render }: { render?: ReactElement }) =>
+    render && isValidElement(render) ? render : null,
+  TooltipPopup: () => null,
+}));
+
 import { Dialog } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Select, SelectItem } from "../ui/select";
@@ -185,6 +193,10 @@ const EXPANDABLE_COMPONENTS = new Set<string>([
   "PluginManagementSections",
   "PluginRowCard",
   "PluginLayoutPreferencesSection",
+  "PluginWorkspaceBindingCard",
+  "Tooltip",
+  "TooltipTrigger",
+  "TooltipPopup",
 ]);
 
 function expandNode(node: ReactNode, path = "root"): ReactNode {
@@ -819,5 +831,95 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
     } finally {
       usePluginStore.setState({ reloadPlugins: originalReloadPlugins });
     }
+  });
+
+  it("renders deduplicated collection workspace bindings in Manage plugins and keeps layout section compact", () => {
+    const sharedBinding = {
+      declared: true as const,
+      required: true,
+      label: "ct-studio",
+      scope: "collection" as const,
+      scopeKey: "repo:ct-studio",
+      status: "bound" as const,
+      root: "/Users/dev/ct-studio",
+      matchedRemote: "git@github.com:chancetop/ct-studio.git",
+      bindingSource: "auto" as const,
+      invalidReason: null,
+      repos: ["chancetop/ct-studio"],
+      markers: [".agents/skills"],
+      onboarding: "docs/ct-plugins-onboarding.md",
+      onboardingAvailable: true,
+      suggestedCloneUrl: "git@github.com:chancetop/ct-studio.git",
+      suggestedCloneDir: "/Users/dev/projects/ct-studio",
+      affectedPluginIds: ["ct-tasks", "ct-inbox"],
+    };
+    const ownBinding = {
+      ...sharedBinding,
+      scope: "plugin" as const,
+      scopeKey: "plugin:solo",
+      label: "Solo WS",
+      affectedPluginIds: ["solo"],
+    };
+
+    const tasks = makePlugin("ct-tasks", { name: "Tasks" }, { workspaceBinding: sharedBinding });
+    const inbox = makePlugin(
+      "ct-inbox",
+      { name: "Inbox" },
+      { workspaceBinding: { ...sharedBinding, required: false } },
+    );
+    const solo = makePlugin("solo", { name: "Solo" }, { workspaceBinding: ownBinding });
+
+    usePluginStore.setState({
+      initialized: true,
+      plugins: [inbox, tasks, solo],
+    });
+
+    const tree = renderPage();
+    const bindingSection = findFirstElement(
+      tree,
+      (el) => el.props["data-slot"] === "plugins-workspace-bindings",
+    );
+    expect(bindingSection).toBeDefined();
+    const cards = findElements(
+      bindingSection,
+      (el) => el.props["data-slot"] === "plugin-workspace-binding",
+    );
+    // Collection bindings are deduplicated to 1 card; plugin-scoped bindings are excluded here.
+    expect(cards).toHaveLength(1);
+    expect(extractText(cards[0])).toContain("Workspace: ct-studio");
+    expect(extractText(cards[0])).toContain("/Users/dev/ct-studio");
+    expect(extractText(cards[0])).toContain("Shared by 2 plugins");
+    expect(extractText(cards[0])).toContain("Manage directory");
+    expect(extractText(cards[0])).not.toContain("Solo WS");
+
+    // Layout & visibility renders one compact card with concise "Not set" shortcut copy.
+    const layoutTree = expandNode(
+      <PluginLayoutPreferencesSection
+        pluginId="ct-tasks"
+        capabilities={{
+          availableContainers: ["mainView", "rightDrawer"],
+          canConfigureContainer: true,
+          visibilitySlots: ["headerAction"],
+          hasLayoutOptions: true,
+        }}
+        preferences={undefined}
+        shortcutLabel={null}
+        onConfigureShortcut={vi.fn()}
+        onPreferredContainerChange={vi.fn()}
+        onSlotVisibilityChange={vi.fn()}
+        onReset={vi.fn()}
+      />,
+      "compact-layout-test",
+    );
+    expect(
+      findElements(layoutTree, (el) => el.props["data-slot"] === "plugin-layout-card"),
+    ).toHaveLength(1);
+    const layoutText = extractText(layoutTree);
+    expect(layoutText).toContain("Not set");
+    expect(layoutText).not.toContain(
+      "Choose where this plugin opens and which interface entries remain visible.",
+    );
+    expect(layoutText).not.toContain("Choose the default container when opening this plugin.");
+    expect(layoutText).not.toContain("Bind a key in Keybindings settings");
   });
 });

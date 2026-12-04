@@ -127,7 +127,7 @@ export interface CtPluginManifest {
       }
     | undefined;
   readonly mcp?: CtPluginMcpConfig | undefined;
-  readonly workspaceBinding?: CtPluginWorkspaceBindingDeclaration | undefined;
+  readonly workspaceBinding?: CtPluginWorkspaceBindingDeclaration | false | undefined;
 }
 
 export interface CtPluginWorkspaceBindingDeclaration {

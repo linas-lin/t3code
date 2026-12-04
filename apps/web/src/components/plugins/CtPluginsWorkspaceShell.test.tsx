@@ -122,7 +122,7 @@ import { CtPluginsSettingsPanel } from "./CtPluginsSettingsPanel";
 import { CtPluginsTopBar } from "./CtPluginsTopBar";
 import { CtPluginsWorkspaceShell } from "./CtPluginsWorkspaceShell";
 import { usePluginCommandItems } from "./pluginCommandItems";
-import { PluginWorkspaceBindingSection } from "./PluginWorkspaceBindingCard";
+import { PluginWorkspaceBindingCard } from "./PluginWorkspaceBindingCard";
 import type { ActivatePluginOptions, LoadedPluginInstance } from "./pluginRuntime";
 import { __setPluginStoreDepsForTests, usePluginStore } from "./pluginStore";
 import type {
@@ -533,20 +533,18 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
     }
   });
 
-  it("shows the binding card with onboarding in the plugin settings section", async () => {
-    await seedPlugins([
-      {
-        record: makePlugin("tasks", "Tasks", {
-          workspaceBinding: workspaceBinding({
-            status: "bound",
-            root: "/home/me/ct-studio",
-            matchedRemote: "git@github-linas:linas-lin/ct-studio.git",
-            onboardingAvailable: true,
-          }),
-        }),
-        registration: {},
-      },
-    ]);
+  it("keeps plugin-scoped bound bindings compact on the plugin settings page until Manage directory is toggled", async () => {
+    const ownBinding = workspaceBinding({
+      scope: "plugin",
+      scopeKey: "plugin:tasks",
+      status: "bound",
+      root: "/home/me/ct-studio",
+      matchedRemote: "git@github-linas:linas-lin/ct-studio.git",
+      onboardingAvailable: true,
+      affectedPluginIds: ["tasks"],
+    });
+    const tasksPlugin = makePlugin("tasks", "Tasks", { workspaceBinding: ownBinding });
+    await seedPlugins([{ record: tasksPlugin, registration: {} }]);
 
     const html = renderToStaticMarkup(
       createElement(CtPluginsSettingsPanel, {
@@ -558,13 +556,40 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
     expect(html).toContain('data-slot="plugin-workspace-binding"');
     expect(html).toContain('data-status="bound"');
     expect(html).toContain("/home/me/ct-studio");
-    expect(html).toContain("git@github-linas:linas-lin/ct-studio.git");
     expect(html).toContain('data-slot="plugin-workspace-onboarding"');
-    expect(html).toContain("Unbind");
+    expect(html).toContain('data-slot="plugin-workspace-manage-toggle"');
+    // Low-frequency details/actions stay collapsed until Manage directory is expanded.
+    expect(html).not.toContain("git@github-linas:linas-lin/ct-studio.git");
+    expect(html).not.toContain('data-slot="plugin-workspace-unbind"');
     expect(html).not.toContain("Clone repository");
+
+    const renderCard = () =>
+      hookRuntime.withInstance("plugin-bound-card", () =>
+        PluginWorkspaceBindingCard({ plugin: tasksPlugin, binding: ownBinding }),
+      );
+    const collapsedTree = renderCard();
+    const toggle = findElements(
+      collapsedTree,
+      (el) => el.props["data-slot"] === "plugin-workspace-manage-toggle",
+    )[0]!;
+    (toggle.props.onClick as () => void)();
+
+    const expandedTree = renderCard();
+    expect(
+      findElements(expandedTree, (el) => el.props["data-slot"] === "plugin-workspace-manage-panel"),
+    ).toHaveLength(1);
+    expect(
+      findElements(expandedTree, (el) => el.props["data-slot"] === "plugin-workspace-unbind"),
+    ).toHaveLength(1);
+    expect(
+      findElements(expandedTree, (el) => el.props["data-slot"] === "plugin-workspace-detect"),
+    ).toHaveLength(1);
+    expect(
+      findElements(expandedTree, (el) => el.props["data-slot"] === "plugin-workspace-choose"),
+    ).toHaveLength(1);
   });
 
-  it("shows optional plugins sharing a collection binding as a status line that points to the owner", async () => {
+  it("hides bound collection binding cards on individual plugin pages and exposes a header chip to Manage plugins", async () => {
     const shared = { affectedPluginIds: ["tasks", "inbox"] };
     await seedPlugins([
       {
@@ -582,7 +607,6 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
           workspaceBinding: workspaceBinding({
             ...shared,
             required: false,
-            label: "Inbox override",
             status: "bound",
             root: "/home/me/ct-studio",
           }),
@@ -595,31 +619,71 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
       createElement(CtPluginsSettingsPanel, {
         canClose: true,
         onClose: () => {},
-        initialSection: { kind: "plugin", pluginId: "inbox" },
+        initialSection: { kind: "plugin", pluginId: "tasks" },
       }),
     );
-    expect(html).toContain('data-slot="plugin-workspace-shared-status"');
     expect(html).not.toContain('data-slot="plugin-workspace-binding"');
-    expect(html).toContain("Uses the shared ct-studio workspace");
-    expect(html).toContain("/home/me/ct-studio");
-    expect(html).toContain("Manage in Tasks");
-    expect(html).not.toContain("Unbind");
+    expect(html).toContain('data-slot="plugin-workspace-header-chip"');
+    expect(html).toContain("ct-studio");
 
     const renderPanel = () =>
       hookRuntime.withInstance("shared-panel", () =>
         CtPluginsSettingsPanel({
           canClose: true,
           onClose: () => {},
-          initialSection: { kind: "plugin", pluginId: "inbox" },
+          initialSection: { kind: "plugin", pluginId: "tasks" },
         }),
       );
-    const section = findElements(renderPanel(), (el) => el.type === PluginWorkspaceBindingSection);
-    (section[0]!.props.onOpenPlugin as (pluginId: string) => void)("tasks");
-    const opened = findElements(
+    const chip = findElements(
       renderPanel(),
-      (el) => el.props["data-slot"] === "ct-plugins-settings-plugin",
-    )[0];
-    expect(opened?.props["data-plugin-id"]).toBe("tasks");
+      (el) => el.props["data-slot"] === "plugin-workspace-header-chip",
+    )[0]!;
+    (chip.props.onClick as () => void)();
+    const manageSection = findElements(
+      renderPanel(),
+      (el) => el.props["data-slot"] === "ct-plugins-settings-manage",
+    );
+    expect(manageSection).toHaveLength(1);
+  });
+
+  it("shows binding card on plugin settings only when collection binding is required and unbound, and stays silent when optional", async () => {
+    const shared = { affectedPluginIds: ["tasks", "inbox"] };
+    await seedPlugins([
+      {
+        record: makePlugin("tasks", "Tasks", {
+          workspaceBinding: workspaceBinding({ ...shared, required: true, status: "unbound" }),
+        }),
+        registration: {},
+      },
+      {
+        record: makePlugin("inbox", "Inbox", {
+          workspaceBinding: workspaceBinding({ ...shared, required: false, status: "unbound" }),
+        }),
+        registration: {},
+      },
+    ]);
+
+    const reqHtml = renderToStaticMarkup(
+      createElement(CtPluginsSettingsPanel, {
+        canClose: true,
+        onClose: () => {},
+        initialSection: { kind: "plugin", pluginId: "tasks" },
+      }),
+    );
+    expect(reqHtml).toContain('data-slot="plugin-workspace-binding"');
+    expect(reqHtml).toContain('data-slot="plugin-workspace-open-manage"');
+    expect(reqHtml).toContain("Clone repository");
+    expect(reqHtml).not.toContain('data-slot="plugin-workspace-header-chip"');
+
+    const optHtml = renderToStaticMarkup(
+      createElement(CtPluginsSettingsPanel, {
+        canClose: true,
+        onClose: () => {},
+        initialSection: { kind: "plugin", pluginId: "inbox" },
+      }),
+    );
+    expect(optHtml).not.toContain('data-slot="plugin-workspace-binding"');
+    expect(optHtml).not.toContain('data-slot="plugin-workspace-header-chip"');
   });
 
   it("hides TopBar reload-all shortcut when no plugins are enabled and invokes reloadPlugins when clicked", async () => {

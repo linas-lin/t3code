@@ -551,10 +551,11 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
     record: PluginRegistryRecord,
     manifest: CtPluginManifest | null,
   ): Effect.fn.Return<WorkspaceBindingContext | null> {
+    const pluginDeclaration = manifest?.workspaceBinding;
+    if (pluginDeclaration === false) return null;
     const collectionRoot = collectionRootFor(record);
     const collectionManifest =
       collectionRoot !== null ? yield* loadCollectionManifest(collectionRoot) : null;
-    const pluginDeclaration = manifest?.workspaceBinding;
     const sourceUrl = record.source.kind === "git" ? record.source.url : undefined;
     const binding = resolveEffectiveWorkspaceBinding({
       collection: collectionManifest?.workspaceBinding,

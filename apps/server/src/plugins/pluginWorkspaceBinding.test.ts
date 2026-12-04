@@ -127,6 +127,17 @@ describe("resolveEffectiveWorkspaceBinding", () => {
     expect(merged).toMatchObject({ required: false, label: "ct-studio", markers: ["output"] });
     expect(merged?.repos).toEqual([]);
   });
+
+  it("returns null when a plugin explicitly opts out with workspaceBinding: false", () => {
+    expect(
+      resolveEffectiveWorkspaceBinding({
+        collection: { required: true, label: "ct-studio", markers: [".agents/skills"] },
+        plugin: false,
+        fallbackRepoUrl: "git@github.com:chancetop/ct-studio.git",
+        fallbackLabel: "X",
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("git remotes", () => {

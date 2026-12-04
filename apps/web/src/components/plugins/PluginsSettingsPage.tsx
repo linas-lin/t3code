@@ -9,6 +9,7 @@ import {
   FolderOpenIcon,
   FolderTreeIcon,
   GitBranchIcon,
+  InfoIcon,
   KeyboardIcon,
   LayoutGridIcon,
   PuzzleIcon,
@@ -46,10 +47,12 @@ import { Separator } from "../ui/separator";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
 import { shortcutLabelForPluginToggle } from "./pluginKeybindings";
 import { reloadAllPluginsWithToast } from "./pluginReloadAll";
 import { PluginIcon } from "./pluginRuntime";
+import { PluginWorkspaceBindingCard } from "./PluginWorkspaceBindingCard";
 import {
   resolveEffectivePluginContainer,
   resolvePluginAvailableContainers,
@@ -69,6 +72,7 @@ import type {
   PluginVisibilitySlot,
 } from "./pluginTypes";
 import { PLUGIN_UI_KIT } from "./pluginUiKit";
+import { collectCollectionWorkspaceBindings } from "./pluginWorkspace";
 
 const ALL_PLUGIN_SLOTS: ReadonlyArray<CtPluginSlotName> = [
   "tab",
@@ -583,20 +587,15 @@ export function PluginLayoutPreferencesSection({
   }
 
   return (
-    <div data-plugin-layout-section={pluginId} className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 space-y-0.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="text-sm font-medium text-foreground">{gt`Layout & visibility`}</h4>
-            {hasCustomLayout ? (
-              <Badge variant="secondary" size="sm">
-                {gt`Customized`}
-              </Badge>
-            ) : null}
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {gt`Choose where this plugin opens and which interface entries remain visible.`}
-          </p>
+    <div data-plugin-layout-section={pluginId} className="space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <h4 className="text-sm font-medium text-foreground">{gt`Layout & visibility`}</h4>
+          {hasCustomLayout ? (
+            <Badge variant="secondary" size="sm">
+              {gt`Customized`}
+            </Badge>
+          ) : null}
         </div>
         <Button
           size="xs"
@@ -610,67 +609,67 @@ export function PluginLayoutPreferencesSection({
         </Button>
       </div>
 
-      {capabilities.canConfigureContainer ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 px-3.5 py-3">
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <p className="text-xs font-medium text-foreground">{gt`Default view`}</p>
-            <p className="text-xs text-muted-foreground">
-              {gt`Choose the default container when opening this plugin.`}
-            </p>
-          </div>
-          <Select
-            value={selectedContainer}
-            onValueChange={(next) => {
-              if (next) {
-                onPreferredContainerChange(next as PluginPreferredContainer);
-              }
-            }}
-          >
-            <SelectTrigger
-              size="sm"
-              className="w-52 shrink-0"
-              aria-label={gt`Default view`}
-              data-plugin-container-select={pluginId}
+      <div
+        data-slot="plugin-layout-card"
+        className="divide-y divide-border/60 rounded-xl border border-border/70 bg-muted/20"
+      >
+        {capabilities.canConfigureContainer ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
+            <span className="text-xs font-medium text-foreground">{gt`Default view`}</span>
+            <Select
+              value={selectedContainer}
+              onValueChange={(next) => {
+                if (next) {
+                  onPreferredContainerChange(next as PluginPreferredContainer);
+                }
+              }}
             >
-              <SelectValue>{preferredContainerLabel(selectedContainer, gt)}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end" alignItemWithTrigger={false}>
-              {containerOptions.map((option) => (
-                <SelectItem key={option} value={option}>
-                  {preferredContainerLabel(option, gt)}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </div>
-      ) : null}
-
-      {onConfigureShortcut ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 px-3.5 py-3">
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <p className="text-xs font-medium text-foreground">{gt`Toggle shortcut`}</p>
-            <p className="text-xs text-muted-foreground">
-              {shortcutLabel
-                ? gt`Current shortcut: ${{ shortcut: shortcutLabel }}`
-                : gt`Not set. Bind a key in Keybindings settings to toggle this plugin view.`}
-            </p>
+              <SelectTrigger
+                size="sm"
+                className="w-52 shrink-0"
+                aria-label={gt`Default view`}
+                data-plugin-container-select={pluginId}
+              >
+                <SelectValue>{preferredContainerLabel(selectedContainer, gt)}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {containerOptions.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {preferredContainerLabel(option, gt)}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
           </div>
-          <Button
-            size="xs"
-            variant="outline"
-            data-plugin-shortcut-configure={pluginId}
-            onClick={onConfigureShortcut}
-          >
-            <KeyboardIcon className="size-3" aria-hidden />
-            <span>{shortcutLabel ? shortcutLabel : gt`Configure`}</span>
-          </Button>
-        </div>
-      ) : null}
+        ) : null}
 
-      {capabilities.visibilitySlots.length > 0 ? (
-        <div className="space-y-2">
-          <p className="text-xs font-medium text-muted-foreground">{gt`Slot visibility`}</p>
-          <div className="divide-y divide-border/60 rounded-lg border border-border/70 bg-muted/20">
+        {onConfigureShortcut ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
+            <span className="text-xs font-medium text-foreground">{gt`Toggle shortcut`}</span>
+            <div className="flex shrink-0 items-center gap-2">
+              {!shortcutLabel ? (
+                <span className="text-xs text-muted-foreground">{gt`Not set`}</span>
+              ) : null}
+              <Button
+                size="xs"
+                variant="outline"
+                data-plugin-shortcut-configure={pluginId}
+                onClick={onConfigureShortcut}
+              >
+                <KeyboardIcon className="size-3" aria-hidden />
+                <span>{shortcutLabel ? shortcutLabel : gt`Configure`}</span>
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        {capabilities.visibilitySlots.length > 0 ? (
+          <>
+            {capabilities.canConfigureContainer || onConfigureShortcut ? (
+              <div className="bg-muted/30 px-3.5 py-1.5 text-3xs font-medium text-muted-foreground">
+                {gt`Slot visibility`}
+              </div>
+            ) : null}
             {capabilities.visibilitySlots.map((slot) => {
               const copy = visibilitySlotCopy(slot, gt);
               const visible = resolvePluginSlotVisibility(preferences, slot);
@@ -680,9 +679,22 @@ export function PluginLayoutPreferencesSection({
                   data-plugin-visibility-slot={slot}
                   className="flex items-center justify-between gap-3 px-3.5 py-2.5"
                 >
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <p className="text-xs font-medium text-foreground">{copy.label}</p>
-                    <p className="text-xs text-muted-foreground">{copy.description}</p>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="text-xs font-medium text-foreground">{copy.label}</span>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <span
+                            tabIndex={0}
+                            aria-label={copy.description}
+                            className="inline-flex cursor-help items-center text-muted-foreground/70 hover:text-muted-foreground"
+                          >
+                            <InfoIcon className="size-3" aria-hidden />
+                          </span>
+                        }
+                      />
+                      <TooltipPopup side="top">{copy.description}</TooltipPopup>
+                    </Tooltip>
                   </div>
                   <Switch
                     size="sm"
@@ -693,9 +705,9 @@ export function PluginLayoutPreferencesSection({
                 </div>
               );
             })}
-          </div>
-        </div>
-      ) : null}
+          </>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -1398,6 +1410,7 @@ export function PluginManagementSections({
   };
 
   const enabledPlugins = plugins.filter((plugin) => plugin.enabled);
+  const collectionWorkspaceBindings = collectCollectionWorkspaceBindings(plugins);
   const reloadingSet = new Set(reloadingPluginIds);
   const isReloadingAll =
     enabledPlugins.length > 0 && enabledPlugins.every((plugin) => reloadingSet.has(plugin.id));
@@ -1672,6 +1685,24 @@ export function PluginManagementSections({
           </div>
         </SettingsRow>
       </SettingsSection>
+
+      {collectionWorkspaceBindings.length > 0 ? (
+        <SettingsSection
+          id="plugins-workspace-bindings"
+          title={gt`Workspace bindings`}
+          variant="plain"
+        >
+          <div data-slot="plugins-workspace-bindings" className="space-y-2.5">
+            {collectionWorkspaceBindings.map((entry) => (
+              <PluginWorkspaceBindingCard
+                key={entry.scopeKey}
+                plugin={entry.plugin}
+                binding={entry.binding}
+              />
+            ))}
+          </div>
+        </SettingsSection>
+      ) : null}
 
       <SettingsSection
         id="plugins-installed"

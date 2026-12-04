@@ -23,13 +23,16 @@ export interface EffectiveWorkspaceBinding {
   readonly cloneDefaultDir: string | null;
 }
 
-/** Plugin-level fields override collection-level ones field by field. */
+/** Plugin-level fields override collection-level ones field by field; `false` opts out completely. */
 export function resolveEffectiveWorkspaceBinding(input: {
   readonly collection?: CtPluginWorkspaceBindingDeclaration | undefined;
-  readonly plugin?: CtPluginWorkspaceBindingDeclaration | undefined;
+  readonly plugin?: CtPluginWorkspaceBindingDeclaration | false | undefined;
   readonly fallbackRepoUrl?: string | undefined;
   readonly fallbackLabel: string;
 }): EffectiveWorkspaceBinding | null {
+  if (input.plugin === false) {
+    return null;
+  }
   if (input.collection === undefined && input.plugin === undefined) {
     return null;
   }

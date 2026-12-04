@@ -820,6 +820,25 @@ describe("workspaceBinding declarations", () => {
     }
   });
 
+  it("allows workspaceBinding: false only in plugin manifests and rejects it in repo manifests", () => {
+    const pluginOptOut = parsePluginManifest({ ...baseManifest, workspaceBinding: false });
+    expect(pluginOptOut.ok).toBe(true);
+    if (pluginOptOut.ok) {
+      expect(pluginOptOut.manifest.workspaceBinding).toBe(false);
+    }
+
+    const pluginTrue = parsePluginManifest({ ...baseManifest, workspaceBinding: true });
+    expect(pluginTrue.ok).toBe(false);
+    if (!pluginTrue.ok) expect(pluginTrue.error).toContain("must be an object");
+
+    const repoOptOut = parsePluginRepoManifest({ ...baseRepo, workspaceBinding: false });
+    expect(repoOptOut.ok).toBe(false);
+    if (!repoOptOut.ok) {
+      expect(repoOptOut.error).toMatch(/^Repository manifest field 'workspaceBinding/);
+      expect(repoOptOut.error).toContain("must be an object");
+    }
+  });
+
   it("names repository-manifest errors after the repository manifest", () => {
     const repo = parsePluginRepoManifest({ ...baseRepo, workspaceBinding: { required: 1 } });
     expect(repo.ok).toBe(false);

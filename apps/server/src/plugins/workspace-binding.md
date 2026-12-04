@@ -11,7 +11,7 @@ When a plugin has an active binding (`workspaceBinding.status === "bound"` with 
 
 ## Declaring it
 
-Add `workspaceBinding` to `ct-plugin-repo.json` (one binding shared by every plugin installed from the collection) or to `ct-plugin.json`. Plugin-level fields override the collection's field by field, but only `repo` and `markers` describe a different checkout: a plugin that declares either (or has no collection binding to share) gets its own binding, while one that only sets `required`, `label`, `onboarding` or `cloneDefaultDir` (for example `{ "required": false }`) keeps sharing the collection's.
+Add `workspaceBinding` to `ct-plugin-repo.json` (one binding shared by every plugin installed from the collection) or to `ct-plugin.json`. Plugin-level fields override the collection's field by field, but only `repo` and `markers` describe a different checkout: a plugin that declares either (or has no collection binding to share) gets its own binding, while one that only sets `required`, `label`, `onboarding` or `cloneDefaultDir` (for example `{ "required": false }`) keeps sharing the collection's. A plugin in a collection can set `"workspaceBinding": false` in `ct-plugin.json` to opt out of the collection's binding completely (it is not included in `affectedPluginIds`, never receives `CT_PLUGIN_WORKSPACE_ROOT`, and is never blocked by workspace binding); `ct-plugin-repo.json` still requires an object declaration.
 
 ```json
 "workspaceBinding": {
@@ -23,7 +23,7 @@ Add `workspaceBinding` to `ct-plugin-repo.json` (one binding shared by every plu
 }
 ```
 
-- `required` defaults to `true`. A required binding that is unbound or invalid keeps the backend stopped in every activation mode, and the plugin tab shows the host's bind/clone screen instead of the plugin UI. Optional bindings start the backend without the env var and get it once the shared binding is bound. In settings, an optional plugin sharing a collection binding with a required sibling shows a one-line status that links to that sibling's binding card instead of its own card.
+- `required` defaults to `true`. A required binding that is unbound or invalid keeps the backend stopped in every activation mode, and the plugin tab shows the host's bind/clone screen instead of the plugin UI. Optional bindings start the backend without the env var and get it once the shared binding is bound. In settings, shared collection bindings are managed centrally under Manage plugins; individual plugin pages only show a lightweight header link once bound (or a binding card if required and unbound/invalid), while plugin-scoped bindings stay on the plugin's own page.
 - `repo` accepts `owner/name`, `host/owner/name`, a Git URL, or a bare `name` (string or array). When omitted for a Git-installed collection, the install URL is used. It is not named `workspace` because `permissions: ["workspace"]` already means the `host.workspace` UI API.
 - `markers` are relative paths that must exist in a valid checkout. `onboarding` is a guide inside the bound checkout; when it exists, settings offer to start an agent thread in that checkout that walks the user through it.
 
