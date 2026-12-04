@@ -42,7 +42,7 @@ describe("personalContext", () => {
     assert.strictEqual(block, "");
   });
 
-  it("includes protocol, all 5 native tool names, guardrails, profile, and <=2 prioritized working items", () => {
+  it("includes protocol, all 5 native tool names, guardrails, profile, and <=2 contextual working items (excluding high/timed banner items)", () => {
     const items: ReadonlyArray<WorkingItem> = [
       makeWorkingItem({ id: "w-low", priority: "low", summary: "低优先级任务" }),
       makeWorkingItem({ id: "w-high-1", priority: "high", summary: "高优先级任务一" }),
@@ -53,20 +53,26 @@ describe("personalContext", () => {
         summary: "项目相关中优先级任务",
       }),
       makeWorkingItem({
-        id: "w-high-reminded",
-        priority: "high",
+        id: "w-med-global",
+        priority: "medium",
+        scope: "global",
+        summary: "全局中优先级任务",
+      }),
+      makeWorkingItem({
+        id: "w-med-reminded",
+        priority: "medium",
         reminded: true,
         summary: "已提醒不应再注入",
       }),
       makeWorkingItem({
-        id: "w-high-done",
-        priority: "high",
+        id: "w-med-done",
+        priority: "medium",
         status: "done",
         summary: "已完成不应注入",
       }),
       makeWorkingItem({
-        id: "w-high-expired",
-        priority: "high",
+        id: "w-med-expired",
+        priority: "medium",
         expiresAt: "2026-11-26T09:59:59.000Z",
         summary: "已过期不应注入",
       }),
@@ -75,7 +81,7 @@ describe("personalContext", () => {
     const selected = selectActiveWorkingItems(items, "t3code", "2026-11-26T10:00:00.000Z");
     assert.deepStrictEqual(
       selected.map((item) => item.id),
-      ["w-high-1", "w-med-proj"],
+      ["w-med-proj", "w-med-global"],
     );
 
     const block = buildPersonalContextBlock({
@@ -94,6 +100,8 @@ describe("personalContext", () => {
     assert.isTrue(block.startsWith("<personal_context>\n"));
     assert.isTrue(block.endsWith("\n</personal_context>"));
     assert.include(block, "P.S.");
+    assert.include(block, "界面提醒横幅");
+    assert.notInclude(block, "或为 high 且未提醒");
     assert.include(block, "质疑确认");
     assert.include(block, "回复前先调 personal_memory_note");
     assert.include(block, "覆盖旧偏好");
@@ -102,16 +110,17 @@ describe("personalContext", () => {
     assert.include(block, "personal_working_update");
     assert.include(block, "personal_thread_privacy");
     assert.include(block, "personal_reflect_now");
-    assert.include(block, "w-high-1");
     assert.include(block, "w-med-proj");
+    assert.include(block, "w-med-global");
+    assert.notInclude(block, "w-high-1");
     assert.notInclude(block, "w-low");
-    assert.notInclude(block, "w-high-reminded");
-    assert.notInclude(block, "w-high-done");
-    assert.notInclude(block, "w-high-expired");
+    assert.notInclude(block, "w-med-reminded");
+    assert.notInclude(block, "w-med-done");
+    assert.notInclude(block, "w-med-expired");
     assert.isAtMost(Buffer.byteLength(block, "utf8"), DEFAULT_PERSONAL_CONTEXT_MAX_BYTES);
   });
 
-  it("isolates medium/low items by project while surfacing cross-project high-priority items", () => {
+  it("isolates medium/low items by project and excludes high-priority items owned by UI banner", () => {
     const items: ReadonlyArray<WorkingItem> = [
       makeWorkingItem({
         id: "w-proj-a-med",
@@ -129,7 +138,13 @@ describe("personalContext", () => {
         id: "w-proj-b-high",
         priority: "high",
         scope: "project-b",
-        summary: "跨仓可见的 project-b 高优事项",
+        summary: "由顶部提醒横幅承接的 project-b 高优事项",
+      }),
+      makeWorkingItem({
+        id: "w-proj-a-high",
+        priority: "high",
+        scope: "project-a",
+        summary: "由顶部提醒横幅承接的 project-a 高优事项",
       }),
       makeWorkingItem({
         id: "w-global",
@@ -150,24 +165,25 @@ describe("personalContext", () => {
       profile: "",
       workingItems: items,
     });
-    assert.include(forA, "w-proj-b-high");
+    assert.notInclude(forA, "w-proj-b-high");
+    assert.notInclude(forA, "w-proj-a-high");
     assert.include(forA, "w-proj-a-med");
+    assert.include(forA, "w-global");
     assert.notInclude(forA, "w-proj-b-med");
 
-    const pausedB = buildPersonalContextBlock({
+    const pausedA = buildPersonalContextBlock({
       input: {
-        threadId: "t-a-paused-b",
+        threadId: "t-a-paused-a",
         projectSlug: "project-a",
         nowIso: "2026-11-26T10:00:00.000Z",
       },
       isOptOut: false,
-      guardrails: "- Pause: project-b until 2026-12-01",
+      guardrails: "- Pause: project-a until 2026-12-01",
       profile: "",
       workingItems: items,
     });
-    assert.notInclude(pausedB, "w-proj-b-high");
-    assert.include(pausedB, "w-proj-a-med");
-    assert.include(pausedB, "w-global");
+    assert.notInclude(pausedA, "w-proj-a-med");
+    assert.include(pausedA, "w-global");
 
     const withoutProject = buildPersonalContextBlock({
       input: {
@@ -180,7 +196,8 @@ describe("personalContext", () => {
       profile: "",
       workingItems: items,
     });
-    assert.include(withoutProject, "w-proj-b-high");
+    assert.notInclude(withoutProject, "w-proj-b-high");
+    assert.notInclude(withoutProject, "w-proj-a-high");
     assert.include(withoutProject, "w-global");
     assert.notInclude(withoutProject, "w-proj-a-med");
     assert.notInclude(withoutProject, "w-proj-b-med");
@@ -198,12 +215,12 @@ describe("personalContext", () => {
     const hugeWorking = [
       makeWorkingItem({
         id: "w-long-1",
-        priority: "high",
+        priority: "medium",
         summary: "跟进超长待办事项 ".repeat(40),
       }),
       makeWorkingItem({
         id: "w-long-2",
-        priority: "high",
+        priority: "medium",
         summary: "第二条超长待办事项 ".repeat(40),
       }),
     ];
@@ -266,7 +283,7 @@ describe("personalContext", () => {
       isOptOut: false,
       guardrails: "- 严禁未确认执行 force push",
       profile: "- 回复直接给结论",
-      workingItems: [makeWorkingItem({ id: "w-1", priority: "high", summary: "检查发布流程" })],
+      workingItems: [makeWorkingItem({ id: "w-1", priority: "medium", summary: "检查发布流程" })],
     });
 
     assert.isTrue(block.startsWith("<personal_context>\n[发言协议]\n"));
@@ -327,12 +344,12 @@ describe("personalContext", () => {
     const hugeWorking = [
       makeWorkingItem({
         id: "w-huge-1",
-        priority: "high",
+        priority: "medium",
         summary: "超长待跟进事项一 ".repeat(60),
       }),
       makeWorkingItem({
         id: "w-huge-2",
-        priority: "high",
+        priority: "medium",
         summary: "超长待跟进事项二 ".repeat(60),
       }),
     ];
@@ -398,15 +415,15 @@ describe("personalContext", () => {
     const items: ReadonlyArray<WorkingItem> = [
       makeWorkingItem({
         id: "w-proj",
-        priority: "high",
+        priority: "medium",
         scope: "blueapron-project",
         summary: "跟进 BLUE-10420 收尾",
       }),
       makeWorkingItem({
         id: "w-global",
-        priority: "high",
+        priority: "medium",
         scope: "global",
-        summary: "全局高优事项",
+        summary: "全局待跟进事项",
       }),
     ];
 
@@ -516,7 +533,7 @@ describe("personalContext", () => {
     assert.isAtMost(Buffer.byteLength(block, "utf8"), DEFAULT_PERSONAL_CONTEXT_MAX_BYTES);
   });
 
-  it("excludes future remindAt items from active working injection without consuming the 2-item quota", () => {
+  it("excludes both timed remindAt items (future and due) and untimed high items from active working injection", () => {
     const items: ReadonlyArray<WorkingItem> = [
       makeWorkingItem({
         id: "w-future-high",
@@ -528,7 +545,19 @@ describe("personalContext", () => {
         id: "w-due-medium",
         priority: "medium",
         remindAt: "2026-11-26T09:55:00.000Z",
-        summary: "已到点的提醒",
+        summary: "已到点的定时提醒",
+      }),
+      makeWorkingItem({
+        id: "w-untimed-high",
+        priority: "high",
+        remindAt: null,
+        summary: "无定时的高优提醒",
+      }),
+      makeWorkingItem({
+        id: "w-normal-med",
+        priority: "medium",
+        remindAt: null,
+        summary: "常规中优待跟进",
       }),
       makeWorkingItem({
         id: "w-normal-low",
@@ -541,7 +570,7 @@ describe("personalContext", () => {
     const selected = selectActiveWorkingItems(items, "t3code", "2026-11-26T10:00:00.000Z");
     assert.deepStrictEqual(
       selected.map((item) => item.id),
-      ["w-due-medium", "w-normal-low"],
+      ["w-normal-med", "w-normal-low"],
     );
 
     const block = buildPersonalContextBlock({
@@ -556,7 +585,9 @@ describe("personalContext", () => {
       workingItems: items,
     });
     assert.notInclude(block, "一小时后提醒我发版");
-    assert.include(block, "已到点的提醒");
+    assert.notInclude(block, "已到点的定时提醒");
+    assert.notInclude(block, "无定时的高优提醒");
+    assert.include(block, "常规中优待跟进");
     assert.include(block, "普通待跟进");
     assert.include(block, 'personal_memory_note(target="working", remindAt="<ISO>", ...)');
   });

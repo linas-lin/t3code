@@ -304,4 +304,104 @@ describe("personalHttp", () => {
       }).pipe(Effect.provide(NodeServices.layer)),
     ),
   );
+
+  it.live(
+    "surfaces untimed high-priority working items in /api/personal/reminders and handles snooze/done/dismiss",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "personal-http-untimed-high-",
+          });
+          const { webHandler, memoryLayer } = yield* acquireTestWebHandler({
+            baseDir,
+            enablePersonalAgent: true,
+          });
+
+          const seeded = yield* Effect.gen(function* () {
+            const memory = yield* PersonalMemoryService.PersonalMemoryService;
+            const high1 = yield* memory.addNote({
+              target: "working",
+              content: "无定时的紧急发布确认",
+              priority: "high",
+              scope: "global",
+            });
+            const high2 = yield* memory.addNote({
+              target: "working",
+              content: "无定时的紧急回滚检查",
+              priority: "high",
+              scope: "t3code",
+            });
+            yield* memory.addNote({
+              target: "working",
+              content: "常规中优跟进不应上横幅",
+              priority: "medium",
+              scope: "global",
+            });
+            return {
+              high1Id: high1.workingItem!.id,
+              high2Id: high2.workingItem!.id,
+            };
+          }).pipe(Effect.provide(memoryLayer));
+
+          const initialList = (yield* Effect.promise(async () => {
+            const res = await webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/reminders"),
+            );
+            expect(res.status).toBe(200);
+            return res.json();
+          })) as { readonly reminders: ReadonlyArray<WorkingItem> };
+          expect(initialList.reminders.map((item) => item.id)).toEqual([
+            seeded.high1Id,
+            seeded.high2Id,
+          ]);
+          expect(initialList.reminders.every((item) => item.remindAt === null)).toBe(true);
+
+          // Snooze first untimed high item -> hidden until due
+          const snoozeRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(`http://127.0.0.1:3773/api/personal/reminders/${seeded.high1Id}`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ action: "snooze", snoozeMinutes: 30 }),
+              }),
+            ),
+          );
+          expect(snoozeRes.status).toBe(200);
+          const snoozed = (yield* Effect.promise(() => snoozeRes.json())) as {
+            readonly item: WorkingItem;
+          };
+          expect(snoozed.item.remindAt).not.toBeNull();
+
+          const afterSnooze = (yield* Effect.promise(async () => {
+            const res = await webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/reminders"),
+            );
+            return res.json();
+          })) as { readonly reminders: ReadonlyArray<WorkingItem> };
+          expect(afterSnooze.reminders.map((item) => item.id)).toEqual([seeded.high2Id]);
+
+          // Done on second untimed high item -> disappears immediately
+          const doneRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(`http://127.0.0.1:3773/api/personal/reminders/${seeded.high2Id}`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ action: "done" }),
+              }),
+            ),
+          );
+          expect(doneRes.status).toBe(200);
+
+          const afterDone = (yield* Effect.promise(async () => {
+            const res = await webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/reminders"),
+            );
+            return res.json();
+          })) as { readonly reminders: ReadonlyArray<WorkingItem> };
+          expect(afterDone.reminders).toEqual([]);
+        }).pipe(Effect.provide(NodeServices.layer)),
+      ),
+  );
 });

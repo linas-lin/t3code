@@ -134,9 +134,8 @@ function compareTimestampAsc(left: string, right: string): number {
 }
 
 /**
- * Selects open, unexpired reminders whose `remindAt` is due (`<= nowIso`),
- * respecting `guardrails.md` `Pause` directives, stably sorted by urgency (`high > medium > low`)
- * and earliest `remindAt`.
+ * Selects open, unexpired, unpaused banner reminders: due timed items (`remindAt <= nowIso`)
+ * and untimed `high`-priority items, sorted by priority, `remindAt ?? createdAt`, `createdAt`, `id`.
  */
 export function selectDueReminders(
   workingItems: ReadonlyArray<WorkingItem>,
@@ -155,7 +154,9 @@ export function selectDueReminders(
       if (item.status !== "open") {
         return false;
       }
-      if (item.remindAt === null || !isTimestampDue(item.remindAt, nowIso)) {
+      const isDueTimed = item.remindAt !== null && isTimestampDue(item.remindAt, nowIso);
+      const isUnscheduledHigh = item.remindAt === null && item.priority === "high";
+      if (!isDueTimed && !isUnscheduledHigh) {
         return false;
       }
       if (isWorkingItemExpired(item.expiresAt, nowIso)) {
@@ -173,7 +174,10 @@ export function selectDueReminders(
       if (priorityDiff !== 0) {
         return priorityDiff;
       }
-      const remindDiff = compareTimestampAsc(left.remindAt ?? "", right.remindAt ?? "");
+      const remindDiff = compareTimestampAsc(
+        left.remindAt ?? left.createdAt,
+        right.remindAt ?? right.createdAt,
+      );
       if (remindDiff !== 0) {
         return remindDiff;
       }

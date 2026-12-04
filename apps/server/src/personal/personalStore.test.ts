@@ -381,7 +381,7 @@ describe("personalStore", () => {
             workingItemsUpsert: [
               {
                 id: "w-reflect-1",
-                priority: "high",
+                priority: "medium",
                 scope: "t3code",
                 summary: "跟进 Personal Agent Phase 2 工具接入",
                 sourceThreadIds: ["t-main"],
@@ -986,16 +986,57 @@ describe("personalStore", () => {
             summary: "已过期提醒",
           });
           yield* store.upsertWorkingItem({
-            id: "w-no-remind",
+            id: "w-no-remind-med",
+            priority: "medium",
+            scope: "global",
+            summary: "无提醒时间的中优普通待办",
+          });
+          const untimedHigh = yield* store.upsertWorkingItem({
+            id: "w-no-remind-high",
             priority: "high",
             scope: "global",
-            summary: "无提醒时间的普通待办",
+            summary: "无提醒时间的高优必达事项",
           });
+          // Pin createdAt of untimedHigh earlier than w-rem-high-late (09:50) to verify remindAt ?? createdAt sorting.
+          const currentBeforePin = yield* store.readWorkingItems();
+          yield* store.writeWorkingItems(
+            currentBeforePin.map((item) =>
+              item.id === untimedHigh.item.id
+                ? { ...item, createdAt: "2026-11-30T09:20:00.000Z" }
+                : item,
+            ),
+            "pin untimed high createdAt",
+          );
 
+          // Untimed high surfaces alongside due timed reminders, ordered by priority then (remindAt ?? createdAt)
           const dueBeforePause = yield* store.listDueReminders("2026-11-30T10:00:00.000Z");
           assert.deepStrictEqual(
             dueBeforePause.map((item) => item.id),
+            ["w-no-remind-high", "w-rem-high-late", "w-rem-med-early", "w-rem-1"],
+          );
+
+          // Snoozing an untimed high item hides it until the snooze target, then surfaces it again
+          const snoozedHigh = yield* store.snoozeWorkingItem(
+            "w-no-remind-high",
+            "2026-11-30T10:30:00.000Z",
+          );
+          assert.isNotNull(snoozedHigh);
+          assert.strictEqual(snoozedHigh.remindAt, "2026-11-30T10:30:00.000Z");
+          const duringHighSnooze = yield* store.listDueReminders("2026-11-30T10:00:00.000Z");
+          assert.deepStrictEqual(
+            duringHighSnooze.map((item) => item.id),
             ["w-rem-high-late", "w-rem-med-early", "w-rem-1"],
+          );
+          const afterHighSnooze = yield* store.listDueReminders("2026-11-30T10:30:00.000Z");
+          assert.isTrue(afterHighSnooze.some((item) => item.id === "w-no-remind-high"));
+
+          // Reset w-no-remind-high back to untimed to verify Pause and done/dismiss on untimed high
+          const itemsForReset = yield* store.readWorkingItems();
+          yield* store.writeWorkingItems(
+            itemsForReset.map((item) =>
+              item.id === "w-no-remind-high" ? { ...item, remindAt: null } : item,
+            ),
+            "restore untimed high",
           );
 
           // Scoped Pause in guardrails hides t3code reminder while keeping global ones
@@ -1003,10 +1044,10 @@ describe("personalStore", () => {
           const dueAfterScopePause = yield* store.listDueReminders("2026-11-30T10:00:00.000Z");
           assert.deepStrictEqual(
             dueAfterScopePause.map((item) => item.id),
-            ["w-rem-high-late", "w-rem-med-early"],
+            ["w-no-remind-high", "w-rem-high-late", "w-rem-med-early"],
           );
 
-          // Global Pause hides all reminders
+          // Global Pause hides all reminders (including untimed high)
           const allItems = yield* store.readWorkingItems();
           const pausedAll = selectDueReminders(
             allItems,
@@ -1015,13 +1056,25 @@ describe("personalStore", () => {
           );
           assert.deepStrictEqual(pausedAll, []);
 
+          // Done / dismiss hides untimed high items from listDueReminders
+          const dismissedHigh = yield* store.updateWorkingItemStatus("w-no-remind-high", "dismiss");
+          assert.strictEqual(dismissedHigh?.status, "dismissed");
+          const dueAfterDismiss = yield* store.listDueReminders("2026-11-30T10:00:00.000Z");
+          assert.deepStrictEqual(
+            dueAfterDismiss.map((item) => item.id),
+            ["w-rem-high-late", "w-rem-med-early"],
+          );
+
+          const remainingBeforePrune = yield* store.readWorkingItems();
           yield* store.applyReflectionUpdates({
             reason: "prune expired reminders",
             pruneExpiredNowIso: "2026-11-30T10:00:00.000Z",
           });
           assert.deepStrictEqual(
             yield* store.readWorkingItems(),
-            allItems.filter((item) => item.id !== "w-rem-expired"),
+            remainingBeforePrune.filter(
+              (item) => item.id !== "w-rem-expired" && item.id !== "w-no-remind-high",
+            ),
           );
         }),
       ),

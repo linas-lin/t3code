@@ -762,6 +762,7 @@ export function buildIncrementalReflectionPrompt(params: {
   - 仅当新对话明确推翻或更新了对应 scope 已有经验（且该 scope 在快照中未被截断）时使用，输出对账去重后的完整 Markdown（保留标题）。无冲突无需使用。
 - \`<working_upsert id="optional" priority="high|medium|low" scope="global|project-slug" expires="YYYY-MM-DD|none" threads="id1,id2">...</working_upsert>\`
   - **严格收紧建项门槛**：严禁把常规讨论或阶段进展写成流水账！仅在满足以下之一时才新建或更新：① 用户明确要求“帮我盯着/记一下/提醒我”；② 明确的硬未收口动作（如待发外部评论、待清理测试数据、已打包待实测、未 push/未提 PR 的分支）。更新已有项时务必复用下方已有 \`id\` 避免重复建项；新建时省略 \`id\` 或填 \`optional\`；\`expires\` 默认 7 天后（${defaultExpiry}），非长期挂起项不要填 \`none\`。
+  - **严格控制 \`priority="high"\`**：\`priority="high"\`（以及带 \`remindAt\` 的定时提醒）会持续显示在界面顶部提醒横幅直到用户手动处理，仅限紧急/必达提醒或用户明确要求强烈提醒的事项；常规待跟进统一使用 \`medium\`（次要参考用 \`low\`）。
 - \`<working_close id="W-xxx" status="done|dismissed" />\`
   - 若新对话表明下方某条 open working 已完成（\`done\`）或已取消/不再需要（\`dismissed\`），输出此标签关闭它。
 

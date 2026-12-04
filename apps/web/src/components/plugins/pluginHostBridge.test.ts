@@ -5,10 +5,12 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   buildPluginHostThreads,
   buildPluginNavigateHref,
+  buildPluginThreadMessageId,
   collectActivePluginRootThreadIds,
   createPluginHostSdk,
   resolveCrossPluginNavigationTarget,
   resolveStartThreadTargetProject,
+  startHostThread,
   syncPluginAvailabilitySnapshot,
   syncPluginWorkspaceSnapshot,
 } from "./pluginHostBridge";
@@ -555,7 +557,7 @@ describe("plugin workspace binding in host SDK", () => {
     const registered = await host.threads.start({ title: "T1", prompt: "hello" });
     expect(startThreadSpy).toHaveBeenLastCalledWith(
       { title: "T1", prompt: "hello" },
-      { defaultWorkspaceRoot: "/Users/me/ct-studio" },
+      { pluginId: "ct-studio", defaultWorkspaceRoot: "/Users/me/ct-studio" },
     );
     expect(registered).toEqual({ ok: true, threadId: "proj-studio", environmentId: "env-1" });
     expect(ensureProjectForCwd).not.toHaveBeenCalled();
@@ -665,9 +667,98 @@ describe("plugin workspace binding in host SDK", () => {
       expect(snapshot.defaultProjectId).toBe("proj-other");
 
       await host.threads.start({ title: "T", prompt: "hi" });
-      expect(startThreadSpy).toHaveBeenCalledWith({ title: "T", prompt: "hi" }, undefined);
+      expect(startThreadSpy).toHaveBeenCalledWith(
+        { title: "T", prompt: "hi" },
+        { pluginId: "ct-studio" },
+      );
 
       dispose();
     }
+  });
+
+  it("tags plugin and host thread messageIds with plugin:<id>:msg:... unless skipPersonalContext is false", async () => {
+    const startedMessageIds: string[] = [];
+    const sentMessageIds: string[] = [];
+
+    const startThreadSpy = vi.fn(async (req, options) => {
+      const messageId = buildPluginThreadMessageId(options?.pluginId, req.skipPersonalContext);
+      startedMessageIds.push(messageId);
+      return { ok: true as const, threadId: "thr-start", environmentId: "env-1" };
+    });
+    const sendThreadSpy = vi.fn(async (req, options) => {
+      const messageId = buildPluginThreadMessageId(options?.pluginId, req.skipPersonalContext);
+      sentMessageIds.push(messageId);
+      return { ok: true as const, threadId: req.threadId, environmentId: "env-1" };
+    });
+
+    usePluginStore.setState({
+      plugins: [makePluginRecord("ct-tasks", null)],
+    });
+
+    const { host, dispose } = createPluginHostSdk("ct-tasks", {
+      setNotification: () => {},
+      subscribeNavigate: () => () => {},
+      startThread: startThreadSpy,
+      sendThread: sendThreadSpy,
+    });
+
+    // Default (omitted skipPersonalContext) -> plugin:<pluginId>:msg:<uuid>
+    await host.threads.start({ title: "Task 1", prompt: "run stage" });
+    expect(startThreadSpy).toHaveBeenLastCalledWith(
+      { title: "Task 1", prompt: "run stage" },
+      { pluginId: "ct-tasks" },
+    );
+    expect(startedMessageIds.at(-1)).toMatch(/^plugin:ct-tasks:msg:[0-9a-f-]+$/i);
+
+    await host.threads.send({ threadId: "thr-start", prompt: "continue stage" });
+    expect(sendThreadSpy).toHaveBeenLastCalledWith(
+      { threadId: "thr-start", prompt: "continue stage" },
+      { pluginId: "ct-tasks" },
+    );
+    expect(sentMessageIds.at(-1)).toMatch(/^plugin:ct-tasks:msg:[0-9a-f-]+$/i);
+
+    // Explicit skipPersonalContext: false -> plain UUID (does not start with plugin:)
+    await host.threads.start({
+      title: "Interactive Task",
+      prompt: "opt in personal context",
+      skipPersonalContext: false,
+    });
+    expect(startedMessageIds.at(-1)?.startsWith("plugin:")).toBe(false);
+
+    await host.threads.send({
+      threadId: "thr-start",
+      prompt: "opt in follow-up",
+      skipPersonalContext: false,
+    });
+    expect(sentMessageIds.at(-1)?.startsWith("plugin:")).toBe(false);
+
+    // Host-owned UI thread launches default to plugin:host:msg:<uuid>
+    const hostStartSpy = vi.fn(async (req, options) => {
+      const messageId = buildPluginThreadMessageId(options?.pluginId, req.skipPersonalContext);
+      startedMessageIds.push(messageId);
+      return { ok: true as const, threadId: "thr-host", environmentId: "env-1" };
+    });
+    await startHostThread(
+      { title: "Onboarding", prompt: "setup workspace" },
+      { startThread: hostStartSpy },
+    );
+    expect(hostStartSpy).toHaveBeenLastCalledWith(
+      { title: "Onboarding", prompt: "setup workspace" },
+      { pluginId: "host" },
+    );
+    expect(startedMessageIds.at(-1)).toMatch(/^plugin:host:msg:[0-9a-f-]+$/i);
+
+    await startHostThread(
+      { title: "Onboarding opt-in", prompt: "setup", skipPersonalContext: false },
+      { startThread: hostStartSpy },
+    );
+    expect(startedMessageIds.at(-1)?.startsWith("plugin:")).toBe(false);
+
+    // Missing or blank pluginId falls back to "unknown"
+    expect(buildPluginThreadMessageId(undefined)).toMatch(/^plugin:unknown:msg:[0-9a-f-]+$/i);
+    expect(buildPluginThreadMessageId("   ")).toMatch(/^plugin:unknown:msg:[0-9a-f-]+$/i);
+    expect(buildPluginThreadMessageId(":::")).toMatch(/^plugin:unknown:msg:[0-9a-f-]+$/i);
+
+    dispose();
   });
 });

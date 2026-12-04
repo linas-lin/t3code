@@ -10,6 +10,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import {
   DEFAULT_RUNTIME_MODE,
   EnvironmentId,
+  MessageId,
   ProviderInstanceId,
   ThreadId,
   toThreadGroupTag,
@@ -26,7 +27,7 @@ import { editorLabelForPlatform } from "~/editorLabels";
 import { useOpenInPreferredEditor, usePreferredEditor } from "~/editorPreferences";
 import { getRenderedAppearance, useTheme } from "~/hooks/useTheme";
 import { m } from "~/i18n/messages";
-import { newMessageId, newProjectId, newThreadId } from "~/lib/utils";
+import { newMessageId, newProjectId, newThreadId, randomUUID } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useProjects, useThreadShells, waitForProject } from "~/state/entities";
@@ -119,6 +120,23 @@ function applyBoundWorkspaceToSnapshot(
 
 export interface PluginStartThreadOptions {
   readonly defaultWorkspaceRoot?: string | undefined;
+  readonly pluginId?: string | undefined;
+}
+
+export interface PluginSendThreadOptions {
+  readonly pluginId?: string | undefined;
+}
+
+export function buildPluginThreadMessageId(
+  pluginId: string | undefined,
+  skipPersonalContext?: boolean | undefined,
+): MessageId {
+  if (skipPersonalContext === false) {
+    return newMessageId();
+  }
+  const normalized = pluginId?.trim().replace(/[:\s]+/g, "-") ?? "";
+  const safePluginId = normalized.replace(/^-+|-+$/g, "") || "unknown";
+  return MessageId.make(`plugin:${safePluginId}:msg:${randomUUID()}`);
 }
 
 export interface ResolvedStartThreadTargetProject {
@@ -472,7 +490,10 @@ interface HostBridgeActions {
     req: PluginStartThreadRequest,
     options?: PluginStartThreadOptions,
   ) => Promise<PluginStartThreadResult>;
-  sendThread: (req: PluginSendThreadRequest) => Promise<PluginSendThreadResult>;
+  sendThread: (
+    req: PluginSendThreadRequest,
+    options?: PluginSendThreadOptions,
+  ) => Promise<PluginSendThreadResult>;
   focusThread: (threadId: string, environmentId?: string) => boolean;
   prepareWorktree: (req: PluginPrepareWorktreeRequest) => Promise<PluginPrepareWorktreeResult>;
   openDiff: (req: PluginOpenDiffRequest) => Promise<PluginOpenDiffResult>;
@@ -750,8 +771,17 @@ export function syncPluginWorkspaceSnapshot(next: PluginHostWorkspaceSnapshot): 
 }
 
 /** Host-owned UI (e.g. workspace onboarding) reuses the same thread path as plugin `threads.start`. */
-export function startHostThread(req: PluginStartThreadRequest): Promise<PluginStartThreadResult> {
-  return pluginHostBridge.actions.startThread(req);
+export function startHostThread(
+  req: PluginStartThreadRequest,
+  hooks?: {
+    readonly startThread?: (
+      req: PluginStartThreadRequest,
+      options?: PluginStartThreadOptions,
+    ) => Promise<PluginStartThreadResult>;
+  },
+): Promise<PluginStartThreadResult> {
+  const startThreadAction = hooks?.startThread ?? pluginHostBridge.actions.startThread;
+  return startThreadAction(req, { pluginId: "host" });
 }
 
 export function listHostProjectDirs(): ReadonlyArray<string> {
@@ -772,6 +802,10 @@ export interface CreatePluginHostSdkHooks {
     req: PluginStartThreadRequest,
     options?: PluginStartThreadOptions,
   ) => Promise<PluginStartThreadResult>;
+  readonly sendThread?: (
+    req: PluginSendThreadRequest,
+    options?: PluginSendThreadOptions,
+  ) => Promise<PluginSendThreadResult>;
   readonly intercom?: PluginIntercomHub;
 }
 
@@ -869,12 +903,15 @@ export function createPluginHostSdk(
           pluginId,
         );
         const startThreadAction = hooks.startThread ?? pluginHostBridge.actions.startThread;
-        return startThreadAction(
-          req,
-          boundWorkspaceRoot ? { defaultWorkspaceRoot: boundWorkspaceRoot } : undefined,
-        );
+        return startThreadAction(req, {
+          pluginId,
+          ...(boundWorkspaceRoot ? { defaultWorkspaceRoot: boundWorkspaceRoot } : {}),
+        });
       },
-      send: (req) => pluginHostBridge.actions.sendThread(req),
+      send: (req) => {
+        const sendThreadAction = hooks.sendThread ?? pluginHostBridge.actions.sendThread;
+        return sendThreadAction(req, { pluginId });
+      },
       focus: (threadId, environmentId) =>
         pluginHostBridge.actions.focusThread(threadId, environmentId),
     },
@@ -1164,7 +1201,10 @@ export function useSyncPluginHostBridge(options: {
           input: {
             threadId,
             message: {
-              messageId: newMessageId(),
+              messageId: buildPluginThreadMessageId(
+                startOptions?.pluginId,
+                req.skipPersonalContext,
+              ),
               role: "user",
               text: req.prompt,
               attachments: [],
@@ -1229,7 +1269,10 @@ export function useSyncPluginHostBridge(options: {
   );
 
   const handleSendThread = useEffectEvent(
-    async (req: PluginSendThreadRequest): Promise<PluginSendThreadResult> => {
+    async (
+      req: PluginSendThreadRequest,
+      sendOptions?: PluginSendThreadOptions,
+    ): Promise<PluginSendThreadResult> => {
       try {
         const envId = req.environmentId
           ? EnvironmentId.make(req.environmentId)
@@ -1250,7 +1293,7 @@ export function useSyncPluginHostBridge(options: {
           input: {
             threadId,
             message: {
-              messageId: newMessageId(),
+              messageId: buildPluginThreadMessageId(sendOptions?.pluginId, req.skipPersonalContext),
               role: "user",
               text: req.prompt,
               attachments: [],

@@ -58,14 +58,19 @@ const PersonalMemoryNoteTool = Tool.make("personal_memory_note", {
     scope: Schema.optionalKey(
       Schema.String.annotate({ description: "Project slug or 'global' (lesson/working)." }),
     ),
-    priority: Schema.optionalKey(WorkingPriority),
+    priority: Schema.optionalKey(
+      WorkingPriority.annotate({
+        description:
+          "Working item priority. 'high' surfaces persistently in the UI reminder banner until acted on; reserve 'high' strictly for urgent/must-deliver reminders or explicit user requests, and use 'medium' for routine follow-ups.",
+      }),
+    ),
     expiresAt: Schema.optionalKey(
       Schema.String.annotate({ description: "ISO expiry for working items." }),
     ),
     remindAt: Schema.optionalKey(
       Schema.String.annotate({
         description:
-          "Optional ISO 8601 reminder timestamp for working items; stays silent until due.",
+          "Optional ISO 8601 reminder timestamp for working items; stays silent until due, then surfaces persistently in the UI reminder banner until acted on.",
       }),
     ),
   }),

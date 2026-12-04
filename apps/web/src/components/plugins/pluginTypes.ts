@@ -401,6 +401,7 @@ export interface PluginStartThreadRequest {
   readonly interactionMode?: "default" | "plan" | undefined;
   readonly focus?: boolean | undefined;
   readonly group?: string | undefined;
+  readonly skipPersonalContext?: boolean | undefined;
 }
 
 export type PluginStartThreadResult =
@@ -420,6 +421,7 @@ export interface PluginSendThreadRequest {
   readonly prompt: string;
   readonly title?: string | undefined;
   readonly focus?: boolean | undefined;
+  readonly skipPersonalContext?: boolean | undefined;
 }
 
 export type PluginSendThreadResult =

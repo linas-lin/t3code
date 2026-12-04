@@ -762,38 +762,60 @@ describe("personalTurnContext", () => {
       }),
     );
 
-    it.effect("defers injection to turn 2 when turn 1 was a slash command", () =>
-      Effect.gen(function* () {
-        const msg1 = baseMessage({ id: MSG_1, text: "/model sonnet" });
-        const msg2 = baseMessage({ id: MSG_2, text: "现在帮我写代码" });
-        const { input, buildCalls } = makeResolveInput({
-          projection: {
-            thread: baseThread(),
-            runs: [
-              { id: RUN_1, ordinal: 1, userMessageId: MSG_1 },
-              { id: RUN_2, ordinal: 2, userMessageId: MSG_2 },
-            ],
-            messages: [msg1, msg2],
-          },
-          acceptedAttempts: [{ runId: RUN_1, nativeThreadId: "native-1" }],
-          loadedNativeThreadId: "native-1",
-          sameNativeThread: true,
-          currentRunOrdinal: 2,
-          providerMessage: msg2,
-          slashCommand: false,
-        });
+    it.effect(
+      "defers injection to turn 2 when turn 1 was a human slash command (/model or /plan)",
+      () =>
+        Effect.gen(function* () {
+          for (const slashText of ["/model sonnet", "/plan"]) {
+            const msg1 = baseMessage({ id: MSG_1, text: slashText });
+            const msg2 = baseMessage({ id: MSG_2, text: "现在帮我写代码" });
+            const { input, buildCalls } = makeResolveInput({
+              projection: {
+                thread: baseThread(),
+                runs: [
+                  { id: RUN_1, ordinal: 1, userMessageId: MSG_1 },
+                  { id: RUN_2, ordinal: 2, userMessageId: MSG_2 },
+                ],
+                messages: [msg1, msg2],
+              },
+              acceptedAttempts: [{ runId: RUN_1, nativeThreadId: "native-1" }],
+              loadedNativeThreadId: "native-1",
+              sameNativeThread: true,
+              currentRunOrdinal: 2,
+              providerMessage: msg2,
+              slashCommand: false,
+            });
 
-        const result = yield* resolveTurnPersonalContext(input);
-        assert.include(result, "<personal_context>");
-        assert.lengthOf(buildCalls, 1);
-      }),
+            const result = yield* resolveTurnPersonalContext(input);
+            assert.include(result, "<personal_context>");
+            assert.lengthOf(buildCalls, 1);
+          }
+        }),
     );
 
     it.effect(
-      "defers injection to turn 2 when turn 1 was a cross-thread message or system notification, then skips turn 3",
+      "blocks injection on later manual human follow-ups when the thread was programmatically or externally initiated",
       () =>
         Effect.gen(function* () {
-          const turn1Variants = [
+          const programmaticOrigins = [
+            baseMessage({
+              id: MessageId.make("plugin:ct-tasks:msg:origin-1"),
+              text: "Run ticket-analysis stage",
+            }),
+            baseMessage({
+              id: MessageId.make("slack-relay:C123:1700000000.000100"),
+              text: "Slack question from colleague",
+            }),
+            baseMessage({
+              id: MSG_1,
+              createdBy: "agent",
+              text: "Started via MCP or CLI agent",
+            }),
+            baseMessage({
+              id: MSG_1,
+              scheduledTaskId: ScheduledTaskId.make("sched-origin-1"),
+              text: "Scheduled daily health check",
+            }),
             baseMessage({
               id: MSG_1,
               senderThreadId: ThreadId.make("sender-thread-1"),
@@ -811,20 +833,28 @@ describe("personalTurnContext", () => {
             }),
           ];
 
-          for (const msg1 of turn1Variants) {
-            const msg2 = baseMessage({ id: MSG_2, text: "用户首轮正式问题" });
-            const msg3 = baseMessage({ id: MSG_3, text: "用户第二轮问题" });
+          for (const msg1 of programmaticOrigins) {
+            const msg2 = baseMessage({ id: MSG_2, text: "人工追加一条追问" });
             const runs = [
               { id: RUN_1, ordinal: 1, userMessageId: MSG_1 },
               { id: RUN_2, ordinal: 2, userMessageId: MSG_2 },
-              { id: RUN_3, ordinal: 3, userMessageId: MSG_3 },
             ];
+
+            assert.isFalse(
+              isEligiblePersonalContextTurn({
+                thread: baseThread(),
+                providerMessage: msg2,
+                messages: [msg1, msg2],
+                slashCommand: false,
+                manualResume: false,
+              }),
+            );
 
             const turn2 = makeResolveInput({
               projection: {
                 thread: baseThread(),
                 runs,
-                messages: [msg1, msg2, msg3],
+                messages: [msg1, msg2],
               },
               acceptedAttempts: [{ runId: RUN_1, nativeThreadId: "native-1" }],
               loadedNativeThreadId: "native-1",
@@ -833,27 +863,9 @@ describe("personalTurnContext", () => {
               providerMessage: msg2,
             });
             const turn2Result = yield* resolveTurnPersonalContext(turn2.input);
-            assert.include(turn2Result, "<personal_context>");
-            assert.lengthOf(turn2.buildCalls, 1);
-
-            const turn3 = makeResolveInput({
-              projection: {
-                thread: baseThread(),
-                runs,
-                messages: [msg1, msg2, msg3],
-              },
-              acceptedAttempts: [
-                { runId: RUN_1, nativeThreadId: "native-1" },
-                { runId: RUN_2, nativeThreadId: "native-1" },
-              ],
-              loadedNativeThreadId: "native-1",
-              sameNativeThread: true,
-              currentRunOrdinal: 3,
-              providerMessage: msg3,
-            });
-            const turn3Result = yield* resolveTurnPersonalContext(turn3.input);
-            assert.strictEqual(turn3Result, "");
-            assert.lengthOf(turn3.buildCalls, 0);
+            assert.strictEqual(turn2Result, "");
+            assert.lengthOf(turn2.getByIdCalls, 0);
+            assert.lengthOf(turn2.buildCalls, 0);
           }
         }),
     );

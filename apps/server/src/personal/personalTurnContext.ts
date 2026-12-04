@@ -63,6 +63,7 @@ function isEligiblePersonalContextMessage(message: PersonalContextEligibleMessag
 export interface PersonalContextTurnEligibilityInput {
   readonly thread: Pick<OrchestrationV2AppThread, "lineage" | "delegatedFrom" | "workflowRun">;
   readonly providerMessage: PersonalContextEligibleMessageFields;
+  readonly messages?: ReadonlyArray<PersonalContextHistoryMessage> | undefined;
   readonly slashCommand: boolean;
   readonly compact?: boolean | undefined;
   readonly manualResume: boolean;
@@ -74,10 +75,17 @@ export interface PersonalContextTurnEligibilityInput {
  * eligible to receive the `<personal_context>` block.
  */
 export function isEligiblePersonalContextTurn(input: PersonalContextTurnEligibilityInput): boolean {
-  const { thread, providerMessage, slashCommand, manualResume, unsentResumeMessage } = input;
+  const { thread, providerMessage, messages, slashCommand, manualResume, unsentResumeMessage } =
+    input;
   if (!isListedThreadLineage(thread.lineage)) return false;
   if (isDelegatedAppThread(thread)) return false;
   if (thread.workflowRun != null) return false;
+  if (messages !== undefined) {
+    const firstUserMessage = messages.find((message) => message.role === "user");
+    if (firstUserMessage !== undefined && !isEligiblePersonalContextMessage(firstUserMessage)) {
+      return false;
+    }
+  }
   if (!isEligiblePersonalContextMessage(providerMessage)) return false;
   if (slashCommand) return false;
   if (input.compact === true) return false;
@@ -230,6 +238,7 @@ export const resolveTurnPersonalContext = (
       !isEligiblePersonalContextTurn({
         thread: input.projection.thread,
         providerMessage: input.providerMessage,
+        messages: input.projection.messages,
         slashCommand: input.slashCommand,
         compact,
         manualResume: input.manualResume,

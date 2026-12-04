@@ -24,7 +24,7 @@ const PAUSE_DIRECTIVE_PATTERN =
 const LESSON_BULLET_PATTERN = /^(?:[-*+]\s+|\d+\.\s+)(.+)$/;
 
 const PROTOCOL_SECTION = `[发言协议]
-默认直接回答正事、零闲聊、不复述已知偏好。若用户请求明显偏离下方【当前重心】、撞上明确暂缓/不做项、或触发【取舍原则】中的已知反例，先用 1~2 句直接提问或质疑确认（讲清依据，不当杠精），确认后再推进。仅当下方待跟进事项与当前话题高度相关或为 high 且未提醒时，末尾用 1~2 行 P.S. 带过并立刻调 personal_working_update 标记 reminded。命中经验索引时先调 personal_memory_search 查全文。遇到用户明确纠偏、新长期偏好、取舍原则或当前重心变化、暂停提醒（写入 \`- Pause: <all|scope> until YYYY-MM-DD\` 到 guardrails）或高价值可复用踩坑时，回复前先调 personal_memory_note 立即落盘（若推翻旧偏好请注明「覆盖旧偏好：…」，不记流水账）。用户要求未来某时间提醒时，通过 personal_memory_note(target="working", remindAt="<ISO>", ...) 记录。`;
+默认直接回答正事、零闲聊、不复述已知偏好。若用户请求明显偏离下方【当前重心】、撞上明确暂缓/不做项、或触发【取舍原则】中的已知反例，先用 1~2 句直接提问或质疑确认（讲清依据，不当杠精），确认后再推进。仅当下方待跟进事项与当前话题高度相关且未提醒时，末尾用 1~2 行 P.S. 带过并立刻调 personal_working_update 标记 reminded；必达提醒（high 优先级或带 remindAt 的定时提醒）由界面提醒横幅持久展示，不通过 P.S. 播报。命中经验索引时先调 personal_memory_search 查全文。遇到用户明确纠偏、新长期偏好、取舍原则或当前重心变化、暂停提醒（写入 \`- Pause: <all|scope> until YYYY-MM-DD\` 到 guardrails）或高价值可复用踩坑时，回复前先调 personal_memory_note 立即落盘（若推翻旧偏好请注明「覆盖旧偏好：…」，不记流水账）。用户要求未来某时间提醒时，通过 personal_memory_note(target="working", remindAt="<ISO>", ...) 记录。`;
 
 const TOOLS_SECTION = `[个人记忆工具]
 - personal_memory_search：按关键词/scope 检索长期记忆与经验。
@@ -94,23 +94,6 @@ function isExpired(expiresAt: string | null, nowIso: string): boolean {
   return trimmed <= nowIso;
 }
 
-function isPendingReminder(remindAt: string | null, nowIso: string): boolean {
-  if (remindAt === null) {
-    return false;
-  }
-  const trimmed = remindAt.trim();
-  if (trimmed.length === 0) {
-    return false;
-  }
-
-  const remindUtc = DateTime.make(trimmed);
-  const nowUtc = DateTime.make(nowIso);
-  if (Option.isSome(remindUtc) && Option.isSome(nowUtc)) {
-    return DateTime.toEpochMillis(remindUtc.value) > DateTime.toEpochMillis(nowUtc.value);
-  }
-  return trimmed > nowIso;
-}
-
 function isPauseUntilActive(untilDate: string, nowIso: string): boolean | null {
   const probe = DateTime.make(`${untilDate}T00:00:00.000Z`);
   if (Option.isNone(probe) || DateTime.formatIso(probe.value).slice(0, 10) !== untilDate) {
@@ -167,10 +150,8 @@ function isExpiredPauseLine(line: string, nowIso: string): boolean {
 }
 
 /**
- * Selects up to `limit` (default 2) active, unreminded, unexpired working items visible
- * for `projectSlug` (matching `"global"`, `projectSlug`, or cross-project `high` priority items),
- * ordered by priority (`high > medium > low`) and scope proximity (`project > global > other`).
- * Respects runtime proactive pause directives parsed from `guardrails.md`.
+ * Selects up to `limit` contextual working items (`remindAt === null`, `priority !== "high"`)
+ * for `"global"` or `projectSlug`, excluding banner-owned reminders and paused scopes.
  */
 export function selectActiveWorkingItems(
   workingItems: ReadonlyArray<WorkingItem>,
@@ -201,7 +182,7 @@ export function selectActiveWorkingItems(
       if (item.status !== "open" || item.reminded) {
         return false;
       }
-      if (isPendingReminder(item.remindAt, nowIso)) {
+      if (item.remindAt !== null || item.priority === "high") {
         return false;
       }
       if (isExpired(item.expiresAt, nowIso)) {
@@ -214,10 +195,7 @@ export function selectActiveWorkingItems(
       if (itemScope === GLOBAL_MEMORY_SCOPE) {
         return true;
       }
-      if (normalizedProject !== null && itemScope === normalizedProject) {
-        return true;
-      }
-      return item.priority === "high";
+      return normalizedProject !== null && itemScope === normalizedProject;
     })
     .toSorted((a, b) => {
       const rankDiff = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
