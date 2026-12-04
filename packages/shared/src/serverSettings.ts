@@ -614,6 +614,9 @@ export function applyServerSettingsPatch(
     ...(patch.defaultProjectScripts !== undefined
       ? { defaultProjectScripts: patch.defaultProjectScripts }
       : {}),
+    ...(patch.worktreeCopyIgnoredPaths !== undefined
+      ? { worktreeCopyIgnoredPaths: patch.worktreeCopyIgnoredPaths }
+      : {}),
     ...(usageLimitSourcesPatch !== undefined
       ? {
           usageLimitSources: mergeSettingsEntries(

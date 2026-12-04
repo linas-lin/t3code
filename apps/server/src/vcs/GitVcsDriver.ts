@@ -52,6 +52,7 @@ import * as CheckoutCloner from "./CheckoutCloner.ts";
 import * as CheckpointCaptureIndex from "./checkpointCaptureIndex.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
+import type { WorktreeCopyIgnoredFilesOptions } from "./worktreeIgnoredFiles.ts";
 
 export interface ExecuteGitInput {
   readonly operation: string;
@@ -169,6 +170,8 @@ export interface CreateWorktreeOptions {
   readonly progress?: CreateWorktreeProgress;
   /** Null or omitted defers to the checkout's t3.json. */
   readonly submodules?: WorktreeSubmodules | null;
+  /** Copy matching gitignored local config files (and `.worktreeinclude` entries) into the new worktree. */
+  readonly copyIgnoredFiles?: WorktreeCopyIgnoredFilesOptions | undefined;
   readonly worktreesDirectory?: string;
   /** Clone the checkout from the macOS worktree checkout cache. */
   readonly fastCheckout?: boolean;

@@ -1105,20 +1105,39 @@ export const make = Effect.gen(function* () {
     Stream.runForEach(() => gitCore.clearWorktreeCheckoutCache),
     Effect.forkScoped,
   );
+  const readProjectWorktreeOptions = (input: {
+    readonly cwd: string;
+    readonly threadId?: ThreadId | undefined;
+    readonly projectId?: ProjectId | undefined;
+  }) =>
+    projectSettingsFor(input).pipe(
+      Effect.map(({ settings }) => ({
+        submodules: settings.worktreeSubmodules,
+        copyIgnoredFiles: {
+          enabled: settings.worktreeCopyIgnoredFiles,
+          paths: settings.worktreeCopyIgnoredPaths,
+        },
+      })),
+      Effect.orElseSucceed(() => ({
+        submodules: null,
+        copyIgnoredFiles: undefined,
+      })),
+    );
+
   const createWorktree: GitManager["Service"]["createWorktree"] = Effect.fn(
     "GitManager.createWorktree",
   )(function* (input, options) {
-    const submodules =
-      options?.submodules !== undefined
-        ? options.submodules
-        : yield* projectSettingsFor(input).pipe(
-            Effect.map(({ settings }) => settings.worktreeSubmodules),
-            Effect.orElseSucceed(() => null),
-          );
+    const projectWorktreeOptions = yield* readProjectWorktreeOptions(input);
     const result = yield* gitCore.createWorktree(input, {
       ...(yield* readWorktreeCreationSettings),
+      ...projectWorktreeOptions,
       ...options,
-      submodules,
+      submodules:
+        options?.submodules !== undefined ? options.submodules : projectWorktreeOptions.submodules,
+      copyIgnoredFiles:
+        options?.copyIgnoredFiles !== undefined
+          ? options.copyIgnoredFiles
+          : projectWorktreeOptions.copyIgnoredFiles,
     });
     if (input.newRefName && input.baseRefName) {
       yield* shareBranchBase(input.cwd, input.newRefName);
@@ -4375,10 +4394,7 @@ export const make = Effect.gen(function* () {
           {
             ...(onWorktreeClaimed ? { progress: { onWorktreeClaimed } } : {}),
             ...(yield* readWorktreeCreationSettings),
-            submodules: yield* projectSettingsFor(input).pipe(
-              Effect.map(({ settings }) => settings.worktreeSubmodules),
-              Effect.orElseSucceed(() => null),
-            ),
+            ...(yield* readProjectWorktreeOptions(input)),
           },
         );
       });

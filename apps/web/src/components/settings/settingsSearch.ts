@@ -943,6 +943,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("git submodule init recursive top-level none worktree t3.json")],
   },
   {
+    id: "worktree-copy-ignored-files",
+    title: msg("Copy gitignored files"),
+    to: "/settings/worktrees",
+    scope: "project-defaults",
+    searchTerms: [
+      msg("copy gitignored ignored files worktreeinclude env azure.properties local.properties"),
+    ],
+  },
+  {
     id: "start-from-origin",
     title: msg("Start from remote"),
     to: "/settings/worktrees",

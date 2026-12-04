@@ -56,6 +56,7 @@ import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEm
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import { gitConfigEnv, serverGitConfigEnv, unsetInheritedRepositoryEnv } from "./VcsProcess.ts";
 import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
+import { copyWorktreeIgnoredFiles } from "./worktreeIgnoredFiles.ts";
 import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemoval.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
@@ -7444,6 +7445,73 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ),
       ),
     );
+
+    if (options?.copyIgnoredFiles?.enabled) {
+      yield* Effect.gen(function* () {
+        const repository = yield* resolveRepositoryPaths(input.cwd).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        const sourceRoots: string[] = [repository?.worktreeRoot ?? input.cwd];
+        if (repository?.gitCommonDir && path.basename(repository.gitCommonDir) === ".git") {
+          sourceRoots.push(path.dirname(repository.gitCommonDir));
+        }
+
+        const copyResult = yield* copyWorktreeIgnoredFiles({
+          sourceRoots,
+          worktreePath,
+          paths: options.copyIgnoredFiles!.paths,
+          checkIgnoredPaths: (candidatePaths) =>
+            executeGit(
+              "GitVcsDriver.createWorktree.checkIgnore",
+              worktreePath,
+              ["check-ignore", "-z", "--stdin"],
+              {
+                stdin: `${candidatePaths.join("\0")}\0`,
+                allowNonZeroExit: true,
+                timeoutMs: 10_000,
+              },
+            ).pipe(
+              Effect.flatMap((result) => {
+                if (result.exitCode === 1) {
+                  return Effect.succeed(new Set<string>() as ReadonlySet<string>);
+                }
+                if (result.exitCode !== 0) {
+                  return Effect.logWarning(
+                    "worktree ignored-file verification failed; skipping copy",
+                    {
+                      worktreePath,
+                      exitCode: result.exitCode,
+                      stderr: result.stderr,
+                    },
+                  ).pipe(Effect.as(null));
+                }
+                const ignored = new Set<string>();
+                for (const entry of result.stdout.split("\0")) {
+                  if (entry.length > 0) {
+                    ignored.add(entry.replaceAll("\\", "/"));
+                  }
+                }
+                return Effect.succeed(ignored as ReadonlySet<string>);
+              }),
+              Effect.catch((cause) =>
+                Effect.logWarning("worktree ignored-file verification failed; skipping copy", {
+                  worktreePath,
+                  cause,
+                }).pipe(Effect.as(null)),
+              ),
+            ),
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
+        if (copyResult.copied.length > 0) {
+          yield* Effect.logDebug("copied gitignored files into new worktree", {
+            worktreePath,
+            count: copyResult.copied.length,
+          });
+        }
+      });
+    }
 
     if (newRefName && base) {
       yield* Effect.gen(function* () {

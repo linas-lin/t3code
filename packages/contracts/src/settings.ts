@@ -1226,6 +1226,28 @@ export const WorktreeCleanup = Schema.NullOr(
 );
 export type WorktreeCleanup = typeof WorktreeCleanup.Type;
 
+export const MAX_WORKTREE_COPY_IGNORED_PATHS = 100;
+export const MAX_WORKTREE_COPY_IGNORED_PATH_LENGTH = 512;
+
+export const DEFAULT_WORKTREE_COPY_IGNORED_PATHS: ReadonlyArray<string> = [
+  "azure.properties",
+  "local.properties",
+  "android/local.properties",
+  ".env",
+  ".env.local",
+  ".env.*.local",
+];
+
+export const WorktreeCopyIgnoredPath = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(MAX_WORKTREE_COPY_IGNORED_PATH_LENGTH),
+);
+export type WorktreeCopyIgnoredPath = typeof WorktreeCopyIgnoredPath.Type;
+
+export const WorktreeCopyIgnoredPaths = Schema.Array(WorktreeCopyIgnoredPath).check(
+  Schema.isMaxLength(MAX_WORKTREE_COPY_IGNORED_PATHS),
+);
+export type WorktreeCopyIgnoredPaths = typeof WorktreeCopyIgnoredPaths.Type;
+
 export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "worktreeCleanup",
   "defaultModelSelection",
@@ -1233,6 +1255,8 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "defaultThreadEnvMode",
   "newWorktreesStartFromOrigin",
   "worktreeSubmodules",
+  "worktreeCopyIgnoredFiles",
+  "worktreeCopyIgnoredPaths",
   "defaultAutoPull",
   "defaultProjectScripts",
   "enableAgentBrowserAccess",
@@ -1273,6 +1297,8 @@ export const ProjectSettingsOverrides = Schema.Struct({
   defaultThreadEnvMode: Schema.optionalKey(ThreadEnvMode),
   newWorktreesStartFromOrigin: Schema.optionalKey(Schema.Boolean),
   worktreeSubmodules: ForwardCompatibleOptional(WorktreeSubmodules),
+  worktreeCopyIgnoredFiles: Schema.optionalKey(Schema.Boolean),
+  worktreeCopyIgnoredPaths: Schema.optionalKey(WorktreeCopyIgnoredPaths),
   defaultAutoPull: Schema.optionalKey(Schema.Boolean),
   defaultProjectScripts: Schema.optionalKey(Schema.Array(ProjectScript)),
   enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
@@ -1605,6 +1631,12 @@ export const ServerSettings = Schema.Struct({
   /** Null inherits t3.json, then recursive; unknown values decode to null for older clients. */
   worktreeSubmodules: ForwardCompatibleNullable(WorktreeSubmodules).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Automatically copy matching gitignored local config files into new worktrees. */
+  worktreeCopyIgnoredFiles: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Relative paths or globs of gitignored files to copy into new worktrees (in addition to .worktreeinclude). */
+  worktreeCopyIgnoredPaths: WorktreeCopyIgnoredPaths.pipe(
+    Schema.withDecodingDefault(Effect.succeed([...DEFAULT_WORKTREE_COPY_IGNORED_PATHS])),
   ),
   addProjectBaseDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   /** Clones default to `<addProjectBaseDirectory>/<host>/<owner>/<repo>`, like ghq. */
@@ -2028,6 +2060,8 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultThreadEnvMode: Schema.optionalKey(Schema.NullOr(ThreadEnvMode)),
   newWorktreesStartFromOrigin: Schema.optionalKey(Schema.Boolean),
   worktreeSubmodules: Schema.optionalKey(Schema.NullOr(WorktreeSubmodules)),
+  worktreeCopyIgnoredFiles: Schema.optionalKey(Schema.Boolean),
+  worktreeCopyIgnoredPaths: Schema.optionalKey(WorktreeCopyIgnoredPaths),
   addProjectBaseDirectory: Schema.optionalKey(TrimmedString),
   ghqCloneLayout: Schema.optionalKey(Schema.Boolean),
   textGenerationModelSelection: Schema.optionalKey(ModelSelectionPatch),

@@ -9276,4 +9276,63 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       ]);
     }),
   );
+
+  it.effect(
+    "copies gitignored files via GitManager.createWorktree according to server settings",
+    () =>
+      Effect.gen(function* () {
+        const root = yield* makeTempDir("t3code-git-manager-copy-ignored-");
+        const repoDir = NodePath.join(root, "repo");
+        NodeFS.mkdirSync(repoDir);
+        yield* initRepo(repoDir);
+        NodeFS.writeFileSync(
+          NodePath.join(repoDir, ".gitignore"),
+          "azure.properties\ncustom.properties\n",
+        );
+        yield* runGit(repoDir, ["add", ".gitignore"]);
+        yield* runGit(repoDir, ["commit", "-m", "Add .gitignore"]);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "azure.properties"), "default-token=1\n");
+        NodeFS.writeFileSync(NodePath.join(repoDir, "custom.properties"), "custom-token=2\n");
+
+        const defaultManager = (yield* makeManager()).manager;
+        const defaultWt = NodePath.join(root, "wt-default");
+        yield* defaultManager.createWorktree({
+          cwd: repoDir,
+          refName: "main",
+          newRefName: "feature/default-copy",
+          path: defaultWt,
+        });
+        expect(NodeFS.readFileSync(NodePath.join(defaultWt, "azure.properties"), "utf8")).toBe(
+          "default-token=1\n",
+        );
+        expect(NodeFS.existsSync(NodePath.join(defaultWt, "custom.properties"))).toBe(false);
+
+        const disabledManager = (yield* makeManager({
+          serverSettings: { worktreeCopyIgnoredFiles: false },
+        })).manager;
+        const disabledWt = NodePath.join(root, "wt-disabled");
+        yield* disabledManager.createWorktree({
+          cwd: repoDir,
+          refName: "main",
+          newRefName: "feature/disabled-copy",
+          path: disabledWt,
+        });
+        expect(NodeFS.existsSync(NodePath.join(disabledWt, "azure.properties"))).toBe(false);
+
+        const customManager = (yield* makeManager({
+          serverSettings: { worktreeCopyIgnoredPaths: ["custom.properties"] },
+        })).manager;
+        const customWt = NodePath.join(root, "wt-custom");
+        yield* customManager.createWorktree({
+          cwd: repoDir,
+          refName: "main",
+          newRefName: "feature/custom-copy",
+          path: customWt,
+        });
+        expect(NodeFS.existsSync(NodePath.join(customWt, "azure.properties"))).toBe(false);
+        expect(NodeFS.readFileSync(NodePath.join(customWt, "custom.properties"), "utf8")).toBe(
+          "custom-token=2\n",
+        );
+      }),
+  );
 });

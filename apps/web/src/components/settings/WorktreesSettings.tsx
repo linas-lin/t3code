@@ -1,6 +1,12 @@
-import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_UNIFIED_SETTINGS,
+  MAX_WORKTREE_COPY_IGNORED_PATH_LENGTH,
+  MAX_WORKTREE_COPY_IGNORED_PATHS,
+} from "@t3tools/contracts/settings";
 import { useGT } from "gt-react";
+import { useRef } from "react";
 
+import { Textarea } from "../ui/textarea";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { BranchNamingSettings } from "./BranchNamingSettings";
 import { WorktreeSubmodulesRow } from "./ProjectDefaultsSettings";
@@ -14,7 +20,126 @@ import {
 } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { WorktreeCleanupSection, WorktreesDirectoryRow } from "./StorageSettings";
-import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
+import {
+  useScopedSettings,
+  useScopedSettingsMixed,
+  useUpdateScopedSettings,
+} from "./useScopedSettings";
+
+function stringArraysEqual(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index]);
+}
+
+function parseCopyIgnoredPathsInput(raw: string): Array<string> {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && line.length <= MAX_WORKTREE_COPY_IGNORED_PATH_LENGTH)
+    .slice(0, MAX_WORKTREE_COPY_IGNORED_PATHS);
+}
+
+function CopyIgnoredFilesSettings() {
+  const gt = useGT();
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const { targets } = useSettingsScope();
+  const scopeKey = targets.map((target) => `${target.environmentId}:${target.projectId}`).join(",");
+  const enabledMixed = useScopedSettingsMixed(["worktreeCopyIgnoredFiles"]);
+  const pathsMixed = useScopedSettingsMixed(["worktreeCopyIgnoredPaths"]);
+  const pathsEdited = useRef(false);
+  const pathsValue = settings.worktreeCopyIgnoredPaths.join("\n");
+
+  return (
+    <>
+      <SettingsRow
+        serverScoped
+        settingKeys={["worktreeCopyIgnoredFiles"]}
+        {...searchableSetting("worktree-copy-ignored-files")}
+        description={gt`Copies matching gitignored local config files from the source checkout into each new worktree. Also reads .worktreeinclude in the repository root if present.`}
+        resetAction={
+          enabledMixed ||
+          settings.worktreeCopyIgnoredFiles !==
+            DEFAULT_UNIFIED_SETTINGS.worktreeCopyIgnoredFiles ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset copy gitignored files to default`}
+              onClick={() =>
+                updateSettings({
+                  worktreeCopyIgnoredFiles: DEFAULT_UNIFIED_SETTINGS.worktreeCopyIgnoredFiles,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <ScopedSwitch
+            settingKeys={["worktreeCopyIgnoredFiles"]}
+            checked={settings.worktreeCopyIgnoredFiles}
+            onCheckedChange={(checked) =>
+              updateSettings({ worktreeCopyIgnoredFiles: Boolean(checked) })
+            }
+            aria-label={gt`Copy gitignored files into new worktrees`}
+          />
+        }
+      />
+      {enabledMixed || settings.worktreeCopyIgnoredFiles ? (
+        <SettingsRow
+          serverScoped
+          settingKeys={["worktreeCopyIgnoredPaths"]}
+          title={gt`Gitignored paths to copy`}
+          description={gt`One relative path or glob per line (supports *, **, and !exclude). Only files ignored by Git are copied; existing files are never overwritten.`}
+          resetAction={
+            pathsMixed ||
+            !stringArraysEqual(
+              settings.worktreeCopyIgnoredPaths,
+              DEFAULT_UNIFIED_SETTINGS.worktreeCopyIgnoredPaths,
+            ) ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset gitignored paths to default`}
+                onClick={() =>
+                  updateSettings({
+                    worktreeCopyIgnoredPaths: [
+                      ...DEFAULT_UNIFIED_SETTINGS.worktreeCopyIgnoredPaths,
+                    ],
+                  })
+                }
+              />
+            ) : null
+          }
+        >
+          <div className="mt-3 max-w-2xl pb-3.5">
+            <Textarea
+              key={`${scopeKey}:${pathsMixed}:${pathsValue}`}
+              aria-label={gt`Gitignored paths to copy`}
+              size="sm"
+              spellCheck={false}
+              rows={6}
+              onChange={() => {
+                pathsEdited.current = true;
+              }}
+              defaultValue={pathsMixed ? "" : pathsValue}
+              placeholder={
+                pathsMixed
+                  ? gt`Mixed. Enter one path per line to apply to all selected targets.`
+                  : DEFAULT_UNIFIED_SETTINGS.worktreeCopyIgnoredPaths.slice(0, 3).join("\n")
+              }
+              onBlur={(event) => {
+                const nextPaths = parseCopyIgnoredPathsInput(event.target.value);
+                if (
+                  pathsEdited.current &&
+                  (pathsMixed || !stringArraysEqual(nextPaths, settings.worktreeCopyIgnoredPaths))
+                ) {
+                  updateSettings({ worktreeCopyIgnoredPaths: nextPaths });
+                }
+                pathsEdited.current = false;
+              }}
+            />
+          </div>
+        </SettingsRow>
+      ) : null}
+    </>
+  );
+}
 
 function StartFromRemoteRow() {
   const gt = useGT();
@@ -68,6 +193,7 @@ export function WorktreesSettingsPanel() {
       >
         {!isProjectScope && <WorktreesDirectoryRow />}
         <StartFromRemoteRow />
+        <CopyIgnoredFilesSettings />
         <AdvancedSettings targetIds={[searchableSetting("worktree-submodules").id]}>
           <WorktreeSubmodulesRow />
         </AdvancedSettings>
