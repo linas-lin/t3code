@@ -4015,7 +4015,11 @@ export default function ChatView(props: ChatViewProps) {
                       />
                     ) : null}
                     <ChildThreadApprovals threadRef={activeThreadRef} />
-                    <PluginThreadBannerSlots threadRef={activeThreadRef} />
+                    <PluginThreadBannerSlots
+                      threadRef={activeThreadRef}
+                      projectId={activeProjectRef?.projectId ?? null}
+                      isDraft={isDraftHeroState}
+                    />
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host

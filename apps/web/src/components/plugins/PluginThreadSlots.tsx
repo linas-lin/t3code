@@ -74,6 +74,20 @@ export function useThreadPluginDecorations({
   return { belowCard, popoverFooter };
 }
 
+function resolveThreadPanelOrder(order: number | undefined): number {
+  return typeof order === "number" && !Number.isNaN(order) ? order : Number.POSITIVE_INFINITY;
+}
+
+function compareThreadPanelEntries(
+  a: { readonly order: number; readonly index: number },
+  b: { readonly order: number; readonly index: number },
+): number {
+  if (a.order !== b.order) {
+    return a.order < b.order ? -1 : 1;
+  }
+  return a.index - b.index;
+}
+
 const PluginThreadPanelSlots = memo(function PluginThreadPanelSlots({
   threadRef,
 }: {
@@ -84,16 +98,27 @@ const PluginThreadPanelSlots = memo(function PluginThreadPanelSlots({
   const layoutPreferencesById = usePluginStore((state) => state.layoutPreferencesById);
   const thread = useThreadShell(threadRef);
 
-  const cards = plugins.flatMap((plugin) => {
-    if (!plugin.enabled) return [];
-    if (!resolvePluginSlotVisibility(layoutPreferencesById[plugin.id], "threadPanel")) {
-      return [];
-    }
-    const runtime = runtimeById[plugin.id];
-    const Card = runtime?.registration?.threadPanel?.Card;
-    if (runtime?.status !== "loaded" || !Card || !runtime.host) return [];
-    return [{ plugin, runtime, Card, host: runtime.host }];
-  });
+  const cards = plugins
+    .flatMap((plugin, index) => {
+      if (!plugin.enabled) return [];
+      if (!resolvePluginSlotVisibility(layoutPreferencesById[plugin.id], "threadPanel")) {
+        return [];
+      }
+      const runtime = runtimeById[plugin.id];
+      const Card = runtime?.registration?.threadPanel?.Card;
+      if (runtime?.status !== "loaded" || !Card || !runtime.host) return [];
+      return [
+        {
+          plugin,
+          runtime,
+          Card,
+          host: runtime.host,
+          order: resolveThreadPanelOrder(runtime.registration?.threadPanel?.order),
+          index,
+        },
+      ];
+    })
+    .sort(compareThreadPanelEntries);
 
   if (cards.length === 0) return null;
 
@@ -113,6 +138,7 @@ const PluginThreadPanelSlots = memo(function PluginThreadPanelSlots({
             threadId={threadRef.threadId}
             environmentId={threadRef.environmentId}
             projectId={thread?.projectId}
+            isDraft={thread === null}
             title={thread?.title}
             branch={thread?.branch}
             worktreePath={thread?.worktreePath}
@@ -136,16 +162,27 @@ const PluginThreadPopoverSlots = memo(function PluginThreadPopoverSlots({
   const layoutPreferencesById = usePluginStore((state) => state.layoutPreferencesById);
   const thread = useThreadShell(threadRef);
 
-  const rows = plugins.flatMap((plugin) => {
-    if (!plugin.enabled) return [];
-    if (!resolvePluginSlotVisibility(layoutPreferencesById[plugin.id], "threadPanel")) {
-      return [];
-    }
-    const runtime = runtimeById[plugin.id];
-    const PopoverRow = runtime?.registration?.threadPanel?.PopoverRow;
-    if (runtime?.status !== "loaded" || !PopoverRow || !runtime.host) return [];
-    return [{ plugin, runtime, PopoverRow, host: runtime.host }];
-  });
+  const rows = plugins
+    .flatMap((plugin, index) => {
+      if (!plugin.enabled) return [];
+      if (!resolvePluginSlotVisibility(layoutPreferencesById[plugin.id], "threadPanel")) {
+        return [];
+      }
+      const runtime = runtimeById[plugin.id];
+      const PopoverRow = runtime?.registration?.threadPanel?.PopoverRow;
+      if (runtime?.status !== "loaded" || !PopoverRow || !runtime.host) return [];
+      return [
+        {
+          plugin,
+          runtime,
+          PopoverRow,
+          host: runtime.host,
+          order: resolveThreadPanelOrder(runtime.registration?.threadPanel?.order),
+          index,
+        },
+      ];
+    })
+    .sort(compareThreadPanelEntries);
 
   if (rows.length === 0) return null;
 
@@ -165,6 +202,7 @@ const PluginThreadPopoverSlots = memo(function PluginThreadPopoverSlots({
             threadId={threadRef.threadId}
             environmentId={threadRef.environmentId}
             projectId={thread?.projectId}
+            isDraft={thread === null}
             title={thread?.title}
             branch={thread?.branch}
             worktreePath={thread?.worktreePath}
@@ -180,12 +218,17 @@ const PluginThreadPopoverSlots = memo(function PluginThreadPopoverSlots({
 
 export const PluginThreadBannerSlots = memo(function PluginThreadBannerSlots({
   threadRef,
+  projectId,
+  isDraft,
 }: {
   readonly threadRef: ScopedThreadRef | null;
+  readonly projectId?: string | null | undefined;
+  readonly isDraft?: boolean | undefined;
 }) {
   const plugins = usePluginStore((state) => state.plugins);
   const runtimeById = usePluginStore((state) => state.runtimeById);
   const layoutPreferencesById = usePluginStore((state) => state.layoutPreferencesById);
+  const thread = useThreadShell(threadRef);
 
   if (!threadRef) return null;
 
@@ -202,8 +245,11 @@ export const PluginThreadBannerSlots = memo(function PluginThreadBannerSlots({
 
   if (banners.length === 0) return null;
 
+  const resolvedProjectId = projectId ?? thread?.projectId;
+  const resolvedIsDraft = isDraft ?? thread === null;
+
   return (
-    <div data-slot="plugin-thread-banners" className="mb-2 space-y-2">
+    <div data-slot="plugin-thread-banners" className="mb-2 space-y-2 empty:hidden">
       {banners.map(({ plugin, runtime, Banner, host }) => (
         <PluginErrorBoundary
           key={plugin.id}
@@ -217,6 +263,9 @@ export const PluginThreadBannerSlots = memo(function PluginThreadBannerSlots({
             pluginId={plugin.id}
             threadId={threadRef.threadId}
             environmentId={threadRef.environmentId}
+            projectId={resolvedProjectId}
+            isDraft={resolvedIsDraft}
+            branch={thread?.branch ?? null}
             host={host}
             uiKit={PLUGIN_UI_KIT}
           />

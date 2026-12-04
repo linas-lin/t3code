@@ -655,6 +655,7 @@ export interface PluginThreadSlotProps {
   readonly threadId: string;
   readonly environmentId: string;
   readonly projectId?: string | undefined;
+  readonly isDraft?: boolean | undefined;
   readonly title?: string | undefined;
   readonly branch?: string | null | undefined;
   readonly worktreePath?: string | null | undefined;
@@ -667,6 +668,9 @@ export interface PluginThreadBannerProps {
   readonly pluginId: string;
   readonly threadId: string;
   readonly environmentId: string;
+  readonly projectId?: string | undefined;
+  readonly isDraft?: boolean | undefined;
+  readonly branch?: string | null | undefined;
   readonly host: CtPluginHostSdk;
   readonly uiKit: CtPluginUiKit;
 }
@@ -761,6 +765,7 @@ export interface CtPluginRegistration {
   readonly composerAction?: ComponentType<PluginComposerActionProps> | undefined;
   readonly threadPanel?:
     | {
+        readonly order?: number | undefined;
         readonly Card?: ComponentType<PluginThreadSlotProps> | undefined;
         readonly PopoverRow?: ComponentType<PluginThreadSlotProps> | undefined;
       }
