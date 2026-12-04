@@ -8,6 +8,8 @@ export interface PersonalPaths {
   readonly guardrailsPath: string;
   readonly profilePath: string;
   readonly workingPath: string;
+  readonly tasksDbPath: string;
+  readonly briefsDir: string;
   readonly lessonsDir: string;
   readonly statePath: string;
 }
@@ -57,6 +59,8 @@ export function derivePersonalPaths(baseDir: string, path: Pick<Path.Path, "join
     guardrailsPath: path.join(personalDir, "guardrails.md"),
     profilePath: path.join(personalDir, "profile.md"),
     workingPath: path.join(personalDir, "working.md"),
+    tasksDbPath: path.join(personalDir, "personal.db"),
+    briefsDir: path.join(personalDir, "briefs"),
     lessonsDir: path.join(personalDir, "lessons"),
     statePath: path.join(personalDir, "state.json"),
   };

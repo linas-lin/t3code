@@ -1,0 +1,1082 @@
+import { it } from "@effect/vitest";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ProjectId,
+  ThreadId,
+  type OrchestrationV2ConversationMessage,
+  type Project,
+} from "@t3tools/contracts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import { describe, expect } from "vite-plus/test";
+
+import * as ServerConfig from "../config.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as PluginService from "../plugins/PluginService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import {
+  PersonalHeartbeatService,
+  layerTaskTriggerHook,
+  makeLayer,
+  type HeartbeatTickResult,
+} from "./PersonalHeartbeatService.ts";
+import * as PersonalMemoryService from "./PersonalMemoryService.ts";
+import {
+  canAutoCloseInboxItem,
+  type InboxCloseAction,
+  type InboxCloseItemResult,
+  type InboxIngestResult,
+  type InboxItemView,
+  type PersonalInboxBridge,
+  type PersonalInboxIngestItem,
+  type ReopenedAgentFeedback,
+} from "./personalInboxBridge.ts";
+import { PersonalTaskTriggerHook } from "./personalMcp.ts";
+
+interface FakeInboxState {
+  available: boolean;
+  externalItems: Array<InboxItemView>;
+  agentItems: Array<InboxItemView>;
+  reopenFeedback: Array<ReopenedAgentFeedback>;
+  closedCalls: Array<{ id: number; action: InboxCloseAction; reason: string }>;
+  ingestedBatches: Array<ReadonlyArray<PersonalInboxIngestItem>>;
+}
+
+function makeFakeInboxBridge(state: FakeInboxState): PersonalInboxBridge {
+  return {
+    fetchExternalOpenDelta: (updatedAfter) =>
+      Effect.sync(() => {
+        if (!state.available) return { available: false, items: [] };
+        const afterMs = updatedAfter ? Date.parse(updatedAfter) : NaN;
+        const items = state.externalItems.filter((item) => {
+          if (item.status !== "open") return false;
+          if (Number.isFinite(afterMs)) {
+            return Date.parse(item.updatedAt) > afterMs;
+          }
+          return true;
+        });
+        return { available: true, items };
+      }),
+    fetchAgentItems: () =>
+      Effect.sync(() =>
+        state.available
+          ? { available: true, items: [...state.agentItems] }
+          : { available: false, items: [] },
+      ),
+    fetchRecentlyReopenedFeedback: () =>
+      Effect.sync(() =>
+        state.available
+          ? { available: true, feedback: [...state.reopenFeedback] }
+          : { available: false, feedback: [] },
+      ),
+    ingestItems: (items) =>
+      Effect.sync((): InboxIngestResult => {
+        if (!state.available) {
+          return {
+            available: false,
+            ok: false,
+            inserted: 0,
+            updated: 0,
+            unchanged: 0,
+            error: "unavailable",
+          };
+        }
+        state.ingestedBatches.push(items);
+        return {
+          available: true,
+          ok: true,
+          inserted: items.length,
+          updated: 0,
+          unchanged: 0,
+        };
+      }),
+    closeItemAsAgent: (item, action, reason) =>
+      Effect.sync((): InboxCloseItemResult => {
+        const check = canAutoCloseInboxItem(item);
+        if (!check.allowed) {
+          return { available: true, closed: false, blocked: true, blockedReason: check.reason };
+        }
+        if (!state.available) {
+          return { available: false, closed: false, blocked: false, error: "unavailable" };
+        }
+        state.closedCalls.push({ id: item.id, action, reason });
+        return { available: true, closed: true, blocked: false };
+      }),
+  };
+}
+
+function makeInboxItem(overrides?: Partial<InboxItemView>): InboxItemView {
+  return {
+    id: 1,
+    externalId: "ext-1",
+    source: "github-assist",
+    kind: "pr",
+    title: "Routine PR notification",
+    summary: "Dependabot minor bump",
+    url: null,
+    actor: null,
+    occurredAt: null,
+    payload: null,
+    lane: "fyi",
+    priority: "low",
+    audience: "me",
+    status: "open",
+    surfaces: ["inbox"],
+    tone: "neutral",
+    expiresAt: null,
+    target: null,
+    pinned: false,
+    snoozeUntil: null,
+    closeReason: null,
+    closedBy: null,
+    closedReasonDetail: null,
+    scope: null,
+    createdAt: "2026-04-20T09:00:00.000Z",
+    updatedAt: "2026-04-20T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+interface HarnessOptions {
+  readonly enablePersonalAgent?: boolean;
+  readonly nowMs?: () => number;
+  readonly triageResponses?: Array<string>;
+  readonly inboxState?: Partial<FakeInboxState>;
+  readonly activeHumanThreads?: ReadonlyArray<{
+    readonly id: ThreadId;
+    readonly projectId: ProjectId;
+    readonly title: string;
+    readonly branch: string | null;
+    readonly updatedAtMs: number;
+    readonly userText: string;
+  }>;
+  readonly analysisResponseText?: string;
+  readonly analysisLaunchError?: string;
+  readonly driftCheckMinIntervalMs?: number;
+  readonly driftNudgeCooldownMs?: number;
+}
+
+function makeHarness(options: HarnessOptions = {}) {
+  const projMain = ProjectId.make("proj-t3code");
+  const projects: ReadonlyArray<Project> = [
+    {
+      id: projMain,
+      title: "T3 Code",
+      workspaceRoot: "/work/t3code",
+      deletedAt: null,
+    } as unknown as Project,
+  ];
+  const projectMap = new Map(projects.map((p) => [p.id, p]));
+
+  const inboxState: FakeInboxState = {
+    available: options.inboxState?.available ?? true,
+    externalItems: options.inboxState?.externalItems ?? [],
+    agentItems: options.inboxState?.agentItems ?? [],
+    reopenFeedback: options.inboxState?.reopenFeedback ?? [],
+    closedCalls: [],
+    ingestedBatches: [],
+  };
+
+  const triageQueue = [...(options.triageResponses ?? [])];
+  const triagePrompts: Array<string> = [];
+  const launchedAnalyses: Array<{
+    readonly threadId: ThreadId;
+    readonly messageId: string;
+    readonly prompt: string;
+    readonly projectId: ProjectId;
+  }> = [];
+  const settledThreadIds: Array<ThreadId> = [];
+
+  const analysisThreads = new Map<
+    ThreadId,
+    {
+      readonly id: ThreadId;
+      readonly projectId: ProjectId;
+      readonly title: string;
+      readonly branch: string | null;
+      readonly updatedAt: DateTime.Utc;
+      readonly lineage: { readonly kind: "root" };
+      readonly messages: ReadonlyArray<Partial<OrchestrationV2ConversationMessage>>;
+    }
+  >();
+
+  let currentNow = options.nowMs ? options.nowMs() : Date.parse("2026-04-20T12:00:00.000Z");
+  const getNowMs = () => (options.nowMs ? options.nowMs() : currentNow);
+  const setNowMs = (ms: number) => {
+    currentNow = ms;
+  };
+
+  let dynamicActiveThreads = [...(options.activeHumanThreads ?? [])];
+  const setActiveThreads = (threads: NonNullable<HarnessOptions["activeHumanThreads"]>) => {
+    dynamicActiveThreads = [...threads];
+  };
+
+  const baseLayer = NodeServices.layer;
+  const configLayer = ServerConfig.layerTest(process.cwd(), {
+    prefix: "personal-heartbeat-test-",
+  }).pipe(Layer.provide(baseLayer));
+
+  const settingsLayer = Layer.succeed(ServerSettings.ServerSettingsService, {
+    getSettings: Effect.succeed({
+      ...DEFAULT_SERVER_SETTINGS,
+      enablePersonalAgent: options.enablePersonalAgent ?? true,
+      defaultModelSelection: {
+        provider: "claudeAgent",
+        model: "claude-haiku-4-5",
+      },
+    }),
+  } as unknown as ServerSettings.ServerSettingsService["Service"]);
+
+  const memoryLayer = PersonalMemoryService.layer.pipe(
+    Layer.provide(settingsLayer),
+    Layer.provide(configLayer),
+    Layer.provide(baseLayer),
+  );
+
+  const textGenLayer = Layer.succeed(TextGeneration.TextGeneration, {
+    generateTranscriptionPostProcessing: (input: { readonly prompt: string }) =>
+      Effect.sync(() => {
+        triagePrompts.push(input.prompt);
+        const next = triageQueue.shift() ?? "{}";
+        return { transcription: next };
+      }),
+  } as unknown as TextGeneration.TextGeneration["Service"]);
+
+  const projectServiceLayer = Layer.succeed(ProjectService.ProjectService, {
+    getById: (id: ProjectId) => Effect.succeed(Option.fromNullishOr(projectMap.get(id))),
+    snapshot: Effect.succeed({ projects }),
+  } as unknown as ProjectService.ProjectService["Service"]);
+
+  interface FakeThreadSnapshot {
+    readonly id: ThreadId;
+    readonly projectId: ProjectId;
+    readonly title: string;
+    readonly branch: string | null;
+    readonly updatedAt: DateTime.Utc;
+    readonly lineage: { readonly kind: "root" };
+    readonly messages: ReadonlyArray<Partial<OrchestrationV2ConversationMessage>>;
+  }
+
+  const resolveThreadSnapshot = (
+    threadId: ThreadId,
+  ): Effect.Effect<FakeThreadSnapshot, { readonly message: string }> => {
+    const analysis = analysisThreads.get(threadId);
+    if (analysis) {
+      return Effect.succeed(analysis);
+    }
+    const active = dynamicActiveThreads.find((t) => t.id === threadId);
+    if (active) {
+      return Effect.succeed({
+        id: active.id,
+        projectId: active.projectId,
+        title: active.title,
+        branch: active.branch,
+        updatedAt: DateTime.makeUnsafe(active.updatedAtMs),
+        lineage: { kind: "root" as const },
+        messages: [
+          {
+            id: `user-${active.id}` as OrchestrationV2ConversationMessage["id"],
+            role: "user" as const,
+            text: active.userText,
+            createdBy: "user" as const,
+          },
+        ],
+      });
+    }
+    return Effect.fail({ message: "thread not found" });
+  };
+
+  const threadManagementLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+    listProjectThreads: () =>
+      Effect.sync(() =>
+        dynamicActiveThreads.map((t) => ({
+          id: t.id,
+          projectId: t.projectId,
+          title: t.title,
+          branch: t.branch,
+          updatedAt: DateTime.makeUnsafe(t.updatedAtMs),
+          lineage: { kind: "root" as const },
+        })),
+      ),
+    readThread: (threadId: ThreadId) => Effect.suspend(() => resolveThreadSnapshot(threadId)),
+    getThreadShell: (threadId: ThreadId) => Effect.suspend(() => resolveThreadSnapshot(threadId)),
+    getThreadRecords: (threadId: ThreadId) =>
+      Effect.suspend(() =>
+        Effect.map(resolveThreadSnapshot(threadId), (snap) => ({
+          messages: snap.messages,
+          runs: [],
+        })),
+      ),
+    waitForThread: (input: { readonly threadId: ThreadId }) =>
+      Effect.succeed({
+        threadId: input.threadId,
+        timedOut: false,
+        resultRun: { status: "completed" as const },
+        run: { status: "completed" as const },
+      }),
+    settleThread: (input: { readonly threadId: ThreadId }) =>
+      Effect.sync(() => {
+        settledThreadIds.push(input.threadId);
+      }),
+  } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
+
+  const threadLaunchLayer = Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
+    launch: (input: {
+      readonly threadId: ThreadId;
+      readonly projectId: ProjectId;
+      readonly title: string;
+      readonly initialMessage: {
+        readonly messageId: string;
+        readonly text: string;
+      };
+    }) =>
+      Effect.suspend(() => {
+        if (options.analysisLaunchError) {
+          return Effect.fail({ message: options.analysisLaunchError });
+        }
+        launchedAnalyses.push({
+          threadId: input.threadId,
+          messageId: String(input.initialMessage.messageId),
+          prompt: input.initialMessage.text,
+          projectId: input.projectId,
+        });
+        analysisThreads.set(input.threadId, {
+          id: input.threadId,
+          projectId: input.projectId,
+          title: input.title,
+          branch: "linas-lab",
+          updatedAt: DateTime.makeUnsafe(getNowMs()),
+          lineage: { kind: "root" },
+          messages: [
+            {
+              id: input.initialMessage.messageId as OrchestrationV2ConversationMessage["id"],
+              role: "user",
+              text: input.initialMessage.text,
+            },
+            {
+              id: `assistant-${input.threadId}` as OrchestrationV2ConversationMessage["id"],
+              role: "assistant",
+              text:
+                options.analysisResponseText ??
+                "## 结论\nPR #42 有 1 处并发边界问题需要修。\n\n## 详情\n详见 `apps/server/src/personal/PersonalHeartbeatService.ts`。",
+            },
+          ],
+        });
+        return Effect.succeed({ threadId: input.threadId });
+      }),
+  } as unknown as ThreadLaunchService.ThreadLaunchService["Service"]);
+
+  const pluginServiceLayer = Layer.succeed(PluginService.PluginService, {
+    ensureBackendReady: () => Effect.fail({ message: "not used when inboxBridge injected" }),
+  } as unknown as PluginService.PluginService["Service"]);
+
+  const heartbeatLayer = makeLayer({
+    enableScheduler: false,
+    inboxBridge: makeFakeInboxBridge(inboxState),
+    now: getNowMs,
+    ...(options.driftCheckMinIntervalMs !== undefined
+      ? { driftCheckMinIntervalMs: options.driftCheckMinIntervalMs }
+      : {}),
+    ...(options.driftNudgeCooldownMs !== undefined
+      ? { driftNudgeCooldownMs: options.driftNudgeCooldownMs }
+      : {}),
+  }).pipe(
+    Layer.provide(memoryLayer),
+    Layer.provide(settingsLayer),
+    Layer.provide(textGenLayer),
+    Layer.provide(threadLaunchLayer),
+    Layer.provide(threadManagementLayer),
+    Layer.provide(projectServiceLayer),
+    Layer.provide(pluginServiceLayer),
+    Layer.provide(baseLayer),
+  );
+
+  const fullLayer = Layer.mergeAll(
+    memoryLayer,
+    heartbeatLayer,
+    layerTaskTriggerHook.pipe(Layer.provide(heartbeatLayer)),
+    baseLayer,
+  );
+
+  return {
+    fullLayer,
+    inboxState,
+    triageQueue,
+    triagePrompts,
+    launchedAnalyses,
+    settledThreadIds,
+    projMain,
+    setNowMs,
+    setActiveThreads,
+  };
+}
+
+describe("PersonalHeartbeatService", () => {
+  it.effect("returns skipped with zero LLM calls when Personal Agent is disabled", () => {
+    const h = makeHarness({ enablePersonalAgent: false });
+    return Effect.gen(function* () {
+      const heartbeat = yield* PersonalHeartbeatService;
+      const result = yield* heartbeat.runHeartbeatNow({ force: true });
+      expect(result.skipped).toBe(true);
+      expect(result.outcome).toBe("skipped");
+      expect(h.triagePrompts).toHaveLength(0);
+    }).pipe(Effect.provide(h.fullLayer));
+  });
+
+  it.effect(
+    "hits 0-token noop fast-path when no inbox delta, no due tasks, and no active focus",
+    () => {
+      const h = makeHarness({});
+      return Effect.gen(function* () {
+        const heartbeat = yield* PersonalHeartbeatService;
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+
+        const res = yield* heartbeat.runHeartbeatNow();
+        expect(res.outcome).toBe("noop");
+        expect(res.inputTokens).toBe(0);
+        expect(res.outputTokens).toBe(0);
+        expect(h.triagePrompts).toHaveLength(0);
+
+        const stats = yield* memory.getHeartbeatStats("2026-04-20T12:00:00.000Z", 10);
+        expect(stats.last7d.totalRuns).toBe(1);
+        expect(stats.last7d.noopRuns).toBe(1);
+        expect(stats.last7d.totalInputTokens).toBe(0);
+      }).pipe(Effect.provide(h.fullLayer));
+    },
+  );
+
+  it.effect(
+    "executes Capability A triage in auto mode with hard auto-close guardrails, digests, task mutations, banner dedupe, and cursor advance",
+    () => {
+      const dueTaskTitle = "检查部署前配置";
+      const h = makeHarness({
+        inboxState: {
+          externalItems: [
+            makeInboxItem({
+              id: 10,
+              source: "github-assist",
+              title: "Dependabot patch PR",
+              lane: "fyi",
+              priority: "low",
+              audience: "me",
+              updatedAt: "2026-04-20T11:30:00.000Z",
+            }),
+            makeInboxItem({
+              id: 11,
+              source: "slack-assist",
+              title: "Urgent prod alert",
+              lane: "fyi",
+              priority: "high",
+              audience: "team",
+              updatedAt: "2026-04-20T11:31:00.000Z",
+            }),
+            makeInboxItem({
+              id: 12,
+              source: "github-assist",
+              title: "PR review requested from me",
+              lane: "action",
+              priority: "low",
+              audience: "me",
+              updatedAt: "2026-04-20T11:32:00.000Z",
+            }),
+            makeInboxItem({
+              id: 13,
+              source: "github-assist",
+              title: "CI info notice A",
+              lane: "fyi",
+              priority: "normal",
+              audience: "team",
+              updatedAt: "2026-04-20T11:33:00.000Z",
+            }),
+          ],
+        },
+      });
+
+      return Effect.gen(function* () {
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+        const heartbeat = yield* PersonalHeartbeatService;
+
+        const dueTask = yield* memory.upsertTask({
+          source: "user",
+          title: dueTaskTitle,
+          triggerMode: "auto",
+          actionKind: "remind",
+          priority: "high",
+          nextRunAt: "2026-04-20T11:00:00.000Z",
+          remindAt: "2026-04-20T11:00:00.000Z",
+        });
+
+        h.triageQueue.push(
+          JSON.stringify({
+            autoClose: [
+              { inboxItemId: 10, action: "done", reason: "Dependabot noise" },
+              { inboxItemId: 11, action: "mute", reason: "Attempted high-priority close" },
+              { inboxItemId: 12, action: "done", reason: "Attempted action+me close" },
+            ],
+            digests: [
+              {
+                title: "CI 汇总",
+                summary: "1 条 CI 通知已合并",
+                markdown: "- CI info notice A",
+                closeInboxItemIds: [13],
+                surfaces: ["inbox"],
+                tone: "info",
+                priority: "low",
+              },
+            ],
+            upsertTasks: [
+              {
+                sourceRef: "inbox:12",
+                title: "评审 PR #99",
+                scope: "t3code",
+                keywords: ["PR #99", "review"],
+                triggerMode: "on_chat",
+                actionKind: "remind",
+                priority: "medium",
+              },
+            ],
+            pushInbox: [
+              {
+                taskId: dueTask.id,
+                kind: "reminder",
+                title: dueTaskTitle,
+                summary: "部署前请检查环境变量",
+                lane: "action",
+                priority: "high",
+                tone: "warning",
+                surfaces: ["inbox", "threadBanner"],
+              },
+            ],
+          }),
+        );
+
+        const res: HeartbeatTickResult = yield* heartbeat.runHeartbeatNow();
+        expect(res.outcome).toBe("triage");
+        expect(res.autoClosedCount).toBe(2); // item 10 + digest-closed item 13
+        expect(res.blockedAutoCloseCount).toBe(2); // item 11 (high) + item 12 (action+me)
+        expect(res.digestCount).toBe(1);
+        expect(res.upsertedTasksCount).toBe(1);
+        expect(res.pushedInboxCount).toBe(2); // 1 digest + 1 reminder
+        expect(res.inputTokens).toBeGreaterThan(0);
+        expect(res.outputTokens).toBeGreaterThan(0);
+        expect(h.inboxState.closedCalls.map((c) => c.id)).toEqual([10, 13]);
+
+        // Banner dedupe: deliveredInboxExternalId was set -> native listDueReminders omits it!
+        const updatedTask = yield* memory.getTask(dueTask.id);
+        expect(updatedTask?.deliveredInboxExternalId).toBe(`personal-task:${dueTask.id}`);
+        const nativeReminders = yield* memory.listDueReminders("2026-04-20T12:00:00.000Z");
+        expect(nativeReminders.find((r) => r.id === dueTask.id)).toBeUndefined();
+
+        // Cursor advanced to 11:33:00 -> immediate second tick is 0-token noop!
+        const second = yield* heartbeat.runHeartbeatNow();
+        expect(second.outcome).toBe("noop");
+        expect(second.inputTokens).toBe(0);
+
+        const stats = yield* memory.getHeartbeatStats("2026-04-20T12:00:00.000Z", 10);
+        expect(stats.last7d.triageRuns).toBe(1);
+        expect(stats.last7d.noopRuns).toBe(1);
+        expect(stats.last7d.autoClosedCount).toBe(2);
+        expect(stats.last7d.pushedInboxCount).toBe(2);
+      }).pipe(Effect.provide(h.fullLayer));
+    },
+  );
+
+  it.effect("respects suggest and off autoTriageMode settings", () => {
+    const h = makeHarness({
+      inboxState: {
+        externalItems: [
+          makeInboxItem({
+            id: 21,
+            title: "Low-priority FYI",
+            lane: "fyi",
+            priority: "low",
+            updatedAt: "2026-04-20T11:40:00.000Z",
+          }),
+        ],
+      },
+    });
+
+    return Effect.gen(function* () {
+      const heartbeat = yield* PersonalHeartbeatService;
+
+      const updatedSuggest = yield* heartbeat.updateConfig({ autoTriageMode: "suggest" });
+      expect(updatedSuggest.autoTriageMode).toBe("suggest");
+
+      h.triageQueue.push(
+        JSON.stringify({
+          autoClose: [{ inboxItemId: 21, action: "mute", reason: "noise" }],
+          digests: [
+            {
+              title: "FYI 摘要",
+              summary: "汇总",
+              closeInboxItemIds: [21],
+            },
+          ],
+        }),
+      );
+
+      const suggestRes = yield* heartbeat.runHeartbeatNow();
+      expect(suggestRes.autoClosedCount).toBe(0);
+      expect(h.inboxState.closedCalls).toHaveLength(0);
+      expect(suggestRes.digestCount).toBe(1);
+      // 1 suggest-close card + 1 digest card
+      expect(suggestRes.pushedInboxCount).toBe(2);
+
+      // Now switch to "off" -> neither autoClose nor digests execute
+      const updatedOff = yield* heartbeat.updateConfig({ autoTriageMode: "off" });
+      expect(updatedOff.autoTriageMode).toBe("off");
+
+      h.inboxState.externalItems.push(
+        makeInboxItem({
+          id: 22,
+          title: "Another FYI",
+          lane: "fyi",
+          priority: "low",
+          updatedAt: "2026-04-20T11:45:00.000Z",
+        }),
+      );
+      h.triageQueue.push(
+        JSON.stringify({
+          autoClose: [{ inboxItemId: 22, action: "done", reason: "noise" }],
+          digests: [{ title: "Should be skipped", closeInboxItemIds: [22] }],
+        }),
+      );
+
+      const offRes = yield* heartbeat.runHeartbeatNow();
+      expect(offRes.autoClosedCount).toBe(0);
+      expect(offRes.digestCount).toBe(0);
+      expect(offRes.pushedInboxCount).toBe(0);
+      expect(h.inboxState.closedCalls).toHaveLength(0);
+    }).pipe(Effect.provide(h.fullLayer));
+  });
+
+  it.effect(
+    "enforces 4-hour drift_nudge cooldown and respects Pause directives in guardrails",
+    () => {
+      const startMs = Date.parse("2026-04-20T12:00:00.000Z");
+      const h = makeHarness({
+        driftCheckMinIntervalMs: 30 * 60_000,
+        driftNudgeCooldownMs: 4 * 60 * 60_000,
+      });
+      h.setNowMs(startMs);
+      h.setActiveThreads([
+        {
+          id: ThreadId.make("th-focus-1"),
+          projectId: h.projMain,
+          title: "Random side quest refactor",
+          branch: "exp",
+          updatedAtMs: startMs - 5 * 60_000,
+          userText: "Let's refactor icons instead of shipping the P0 bugfix",
+        },
+      ]);
+
+      return Effect.gen(function* () {
+        const heartbeat = yield* PersonalHeartbeatService;
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+
+        // 1st tick: driftCheckDue = true -> drift_nudge allowed & targets primary thread!
+        h.triageQueue.push(
+          JSON.stringify({
+            pushInbox: [
+              {
+                kind: "drift_nudge",
+                title: "小提醒：当前偏离主线重心",
+                summary: "你当前重心是完成 P0 缺陷修复，图标重构可延后。",
+                surfaces: ["inbox", "threadPanel"],
+                targetPrimaryThread: true,
+              },
+            ],
+          }),
+        );
+        const first = yield* heartbeat.runHeartbeatNow();
+        expect(first.driftCheckDue).toBe(true);
+        expect(first.driftNudgesPushed).toBe(1);
+        expect(first.driftNudgesSuppressed).toBe(0);
+        expect(h.inboxState.ingestedBatches[0]?.[0]).toMatchObject({
+          kind: "drift_nudge",
+          surfaces: ["inbox", "threadPanel"],
+          target: {
+            projectId: h.projMain,
+            threadId: ThreadId.make("th-focus-1"),
+          },
+        });
+
+        // 1 hour later with new activity: driftCheckDue = true, but drift_nudge MUST be suppressed by 4h cooldown!
+        h.setNowMs(startMs + 60 * 60_000);
+        h.setActiveThreads([
+          {
+            id: ThreadId.make("th-focus-1"),
+            projectId: h.projMain,
+            title: "Random side quest refactor",
+            branch: "exp",
+            updatedAtMs: startMs + 55 * 60_000,
+            userText: "Still refactoring icons",
+          },
+        ]);
+        h.triageQueue.push(
+          JSON.stringify({
+            pushInbox: [
+              {
+                kind: "drift_nudge",
+                title: "第二次提醒（应被 4h 冷却拦截）",
+                summary: "冷却中不应发送",
+              },
+            ],
+          }),
+        );
+        const second = yield* heartbeat.runHeartbeatNow();
+        expect(second.driftNudgesPushed).toBe(0);
+        expect(second.driftNudgesSuppressed).toBe(1);
+
+        // 5 hours later (past 4h cooldown) BUT with Pause directive in guardrails -> suppressed!
+        h.setNowMs(startMs + 5 * 60 * 60_000);
+        yield* memory.addNote({
+          target: "guardrails",
+          content: "Pause: t3-code until 2099-01-01",
+        });
+        h.setActiveThreads([
+          {
+            id: ThreadId.make("th-focus-1"),
+            projectId: h.projMain,
+            title: "Random side quest refactor",
+            branch: "exp",
+            updatedAtMs: startMs + 5 * 60 * 60_000 - 60_000,
+            userText: "Continuing icon work",
+          },
+        ]);
+        h.triageQueue.push(
+          JSON.stringify({
+            pushInbox: [
+              {
+                kind: "drift_nudge",
+                title: "Pause 期内应被拦截",
+                summary: "不应发送",
+              },
+            ],
+          }),
+        );
+        const third = yield* heartbeat.runHeartbeatNow();
+        expect(third.driftNudgesPushed).toBe(0);
+        expect(third.driftNudgesSuppressed).toBe(1);
+      }).pipe(Effect.provide(h.fullLayer));
+    },
+  );
+
+  it.effect(
+    "syncs closed/muted/snoozed agent items back to personal_tasks and records deduplicated calibration lessons on reopen feedback",
+    () => {
+      const h = makeHarness({});
+      return Effect.gen(function* () {
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+        const heartbeat = yield* PersonalHeartbeatService;
+
+        const tDone = yield* memory.upsertTask({
+          source: "user",
+          title: "已完成的卡片",
+          triggerMode: "on_chat",
+        });
+        yield* memory.updateTask(tDone.id, {
+          deliveredInboxExternalId: `personal-task:${tDone.id}`,
+        });
+
+        const tMuted = yield* memory.upsertTask({
+          source: "user",
+          title: "已静音的卡片",
+          triggerMode: "on_chat",
+        });
+        yield* memory.updateTask(tMuted.id, {
+          deliveredInboxExternalId: `personal-task:${tMuted.id}`,
+        });
+
+        const tSnoozed = yield* memory.upsertTask({
+          source: "user",
+          title: "已延后的卡片",
+          triggerMode: "auto",
+        });
+        yield* memory.updateTask(tSnoozed.id, {
+          deliveredInboxExternalId: `personal-task:${tSnoozed.id}`,
+        });
+
+        h.inboxState.agentItems.push(
+          makeInboxItem({
+            id: 501,
+            source: "personal-agent",
+            externalId: `personal-task:${tDone.id}`,
+            status: "closed",
+            closeReason: "done",
+          }),
+          makeInboxItem({
+            id: 502,
+            source: "personal-agent",
+            externalId: `personal-task:${tMuted.id}`,
+            status: "closed",
+            closeReason: "muted",
+          }),
+          makeInboxItem({
+            id: 503,
+            source: "personal-agent",
+            externalId: `personal-task:${tSnoozed.id}`,
+            status: "snoozed",
+            snoozeUntil: "2026-04-21T08:00:00.000Z",
+          }),
+        );
+
+        h.inboxState.reopenFeedback.push({
+          item: makeInboxItem({
+            id: 601,
+            source: "slack-assist",
+            title: "Production Redis latency warning",
+            lane: "fyi",
+            priority: "normal",
+            audience: "team",
+          }),
+          eventId: 77,
+          reopenedAt: "2026-04-20T11:50:00.000Z",
+        });
+
+        h.triageQueue.push("{}");
+        const first = yield* heartbeat.runHeartbeatNow();
+        expect(first.syncedAgentTasks).toBe(3);
+        expect(first.reopenFeedbackCount).toBe(1);
+        expect(h.triagePrompts[0]).toContain("Production Redis latency warning");
+
+        expect((yield* memory.getTask(tDone.id))?.status).toBe("done");
+        expect((yield* memory.getTask(tMuted.id))?.status).toBe("dismissed");
+        expect((yield* memory.getTask(tSnoozed.id))?.status).toBe("snoozed");
+        expect((yield* memory.getTask(tSnoozed.id))?.nextRunAt).toBe("2026-04-21T08:00:00.000Z");
+
+        const snapshot1 = yield* memory.readSnapshotForReflection();
+        const lessonMatches1 =
+          (snapshot1.lessons.global ?? "").match(/Production Redis latency warning/g) ?? [];
+        expect(lessonMatches1).toHaveLength(1);
+
+        // Second tick with same reopen feedback must dedupe and hit 0-token noop!
+        const second = yield* heartbeat.runHeartbeatNow();
+        expect(second.reopenFeedbackCount).toBe(0);
+        expect(second.outcome).toBe("noop");
+        const snapshot2 = yield* memory.readSnapshotForReflection();
+        const lessonMatches2 =
+          (snapshot2.lessons.global ?? "").match(/Production Redis latency warning/g) ?? [];
+        expect(lessonMatches2).toHaveLength(1);
+      }).pipe(Effect.provide(h.fullLayer));
+    },
+  );
+
+  it.effect(
+    "runs Capability B read-only background analysis, writes brief file, pushes ct-inbox card, enforces cooldown & daily budget, and wires PersonalTaskTriggerHook",
+    () => {
+      const startMs = Date.parse("2026-04-20T12:00:00.000Z");
+      const h = makeHarness({});
+      h.setNowMs(startMs);
+      h.setActiveThreads([
+        {
+          id: ThreadId.make("th-active-main"),
+          projectId: h.projMain,
+          title: "Working on heartbeat",
+          branch: "linas-lab",
+          updatedAtMs: startMs - 5 * 60_000,
+          userText: "Working on personal heartbeat",
+        },
+      ]);
+
+      return Effect.gen(function* () {
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+        const heartbeat = yield* PersonalHeartbeatService;
+        const triggerHook = yield* PersonalTaskTriggerHook;
+        const fs = yield* FileSystem.FileSystem;
+
+        const task = yield* memory.upsertTask({
+          source: "inbox",
+          title: "分析 PR #42 的并发问题",
+          detail: "请检查锁与边界条件",
+          scope: "t3code",
+          triggerMode: "auto",
+          actionKind: "analyze",
+          priority: "medium",
+          cooldownMinutes: 60,
+        });
+
+        // Trigger via PersonalTaskTriggerHook (same entry point as MCP personal_task_trigger)
+        const hookRes = yield* triggerHook.triggerTask({
+          taskId: task.id,
+          reason: "user asked for pre-analysis",
+        });
+        expect(hookRes.triggered).toBe(true);
+        expect(hookRes.status).toBe("ready");
+        expect(hookRes.analysisThreadId).toBeTruthy();
+
+        expect(h.launchedAnalyses).toHaveLength(1);
+        expect(h.launchedAnalyses[0]?.messageId.startsWith("personal-heartbeat:msg:")).toBe(true);
+        expect(h.launchedAnalyses[0]?.prompt).toContain("只读");
+        expect(h.settledThreadIds).toHaveLength(1);
+
+        const readyTask = yield* memory.getTask(task.id);
+        expect(readyTask?.status).toBe("ready");
+        expect(readyTask?.runCount).toBe(1);
+        expect(readyTask?.preparedBrief).toContain("PR #42");
+        expect(readyTask?.detailPath).toBeTruthy();
+        expect(yield* fs.exists(readyTask!.detailPath!)).toBe(true);
+        expect(readyTask?.deliveredInboxExternalId).toBe(`personal-task:${task.id}`);
+
+        // Verify ct-inbox brief card with focus_thread action and analysis.md attachment
+        const card = h.inboxState.ingestedBatches.at(-1)?.[0];
+        expect(card).toMatchObject({
+          externalId: `personal-task:${task.id}`,
+          kind: "brief",
+          surfaces: ["inbox", "threadPanel"],
+          target: {
+            projectId: h.projMain,
+            threadId: ThreadId.make("th-active-main"),
+          },
+          actions: [
+            {
+              id: "open-analysis",
+              kind: "focus_thread",
+              threadId: readyTask?.analysisThreadId,
+            },
+          ],
+          attachments: [
+            {
+              name: "analysis.md",
+              mime: "text/markdown",
+              path: readyTask?.detailPath,
+              kind: "file",
+            },
+          ],
+        });
+
+        // Non-forced re-trigger within 60-minute cooldown -> skipped with cooldown message
+        const cooldownRes = yield* heartbeat.triggerTaskAnalysis({
+          taskId: task.id,
+          force: false,
+        });
+        expect(cooldownRes.triggered).toBe(false);
+        expect(cooldownRes.message?.toLowerCase()).toContain("cooldown");
+
+        // Enforce daily budget = 1 (already ran 1 analyzed task!)
+        yield* heartbeat.updateConfig({ dailyAnalyzeLimit: 1 });
+        const secondTask = yield* memory.upsertTask({
+          source: "user",
+          title: "第二项分析",
+          scope: "t3code",
+          triggerMode: "auto",
+          actionKind: "analyze",
+        });
+        const budgetRes = yield* heartbeat.triggerTaskAnalysis({
+          taskId: secondTask.id,
+          force: false,
+        });
+        expect(budgetRes.triggered).toBe(false);
+        expect(budgetRes.message?.toLowerCase()).toContain("budget");
+      }).pipe(Effect.provide(h.fullLayer));
+    },
+  );
+
+  it.effect(
+    "recovers gracefully on Capability B launch error and falls back to native banner when ct-inbox is unavailable",
+    () => {
+      const h = makeHarness({
+        inboxState: { available: false },
+        analysisLaunchError: "provider offline",
+      });
+
+      return Effect.gen(function* () {
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+        const heartbeat = yield* PersonalHeartbeatService;
+
+        const analyzeTask = yield* memory.upsertTask({
+          source: "user",
+          title: "离线测试分析",
+          scope: "t3code",
+          triggerMode: "auto",
+          actionKind: "analyze",
+          cooldownMinutes: 30,
+        });
+
+        const failRes = yield* heartbeat.triggerTaskAnalysis({
+          taskId: analyzeTask.id,
+          force: true,
+        });
+        expect(failRes.triggered).toBe(false);
+        expect(failRes.status).toBe("pending");
+        const afterFail = yield* memory.getTask(analyzeTask.id);
+        expect(afterFail?.status).toBe("pending");
+        expect(afterFail?.lastError).toContain("provider offline");
+        expect(afterFail?.nextRunAt).not.toBeNull();
+
+        // Native banner fallback when ct-inbox is unavailable:
+        const dueRemind = yield* memory.upsertTask({
+          source: "user",
+          title: "无 ct-inbox 时的兜底提醒",
+          triggerMode: "auto",
+          actionKind: "remind",
+          priority: "high",
+          remindAt: "2026-04-20T11:00:00.000Z",
+          nextRunAt: "2026-04-20T11:00:00.000Z",
+        });
+        h.triageQueue.push(
+          JSON.stringify({
+            pushInbox: [
+              {
+                taskId: dueRemind.id,
+                kind: "reminder",
+                title: dueRemind.title,
+                summary: "测试兜底",
+              },
+            ],
+          }),
+        );
+        const tick = yield* heartbeat.runHeartbeatNow();
+        expect(tick.inboxAvailable).toBe(false);
+        expect(tick.pushedInboxCount).toBe(0);
+        const afterTick = yield* memory.getTask(dueRemind.id);
+        expect(afterTick?.deliveredInboxExternalId).toBeNull();
+        const nativeReminders = yield* memory.listDueReminders("2026-04-20T12:00:00.000Z");
+        expect(nativeReminders.some((r) => r.id === dueRemind.id)).toBe(true);
+      }).pipe(Effect.provide(h.fullLayer));
+    },
+  );
+
+  it.effect(
+    "does not double-count tokens in heartbeat_runs when multiple Capability B analyses execute in a single tick",
+    () => {
+      const h = makeHarness({});
+      return Effect.gen(function* () {
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+        const heartbeat = yield* PersonalHeartbeatService;
+
+        h.inboxState.externalItems.push(
+          makeInboxItem({
+            id: 701,
+            source: "github-assist",
+            title: "PR #100 & PR #101 need deep analysis",
+            updatedAt: "2026-04-20T11:55:00.000Z",
+          }),
+        );
+        h.triageQueue.push(
+          JSON.stringify({
+            queueAnalyze: [
+              { title: "深度分析 PR #100", scope: "t3code", priority: "medium" },
+              { title: "深度分析 PR #101", scope: "t3code", priority: "medium" },
+            ],
+          }),
+        );
+
+        const tick = yield* heartbeat.runHeartbeatNow();
+        expect(tick.analyzedTasksCount).toBe(2);
+
+        const stats = yield* memory.getHeartbeatStats("2026-04-20T12:05:00.000Z", 10);
+        expect(stats.last24h.analyzedRuns).toBe(2);
+        expect(stats.last24h.totalInputTokens).toBe(tick.inputTokens);
+        expect(stats.last24h.totalOutputTokens).toBe(tick.outputTokens);
+      }).pipe(Effect.provide(h.fullLayer));
+    },
+  );
+});

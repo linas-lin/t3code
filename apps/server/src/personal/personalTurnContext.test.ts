@@ -103,6 +103,19 @@ const makeMemoryStub = (
   updateWorkingItem: () => Effect.die("unexpected updateWorkingItem"),
   snoozeWorkingItem: () => Effect.die("unexpected snoozeWorkingItem"),
   listDueReminders: () => Effect.die("unexpected listDueReminders"),
+  listTasks: () => Effect.die("unexpected listTasks"),
+  getTask: () => Effect.die("unexpected getTask"),
+  upsertTask: () => Effect.die("unexpected upsertTask"),
+  updateTask: () => Effect.die("unexpected updateTask"),
+  getTaskBySourceRef: () => Effect.die("unexpected getTaskBySourceRef"),
+  getTaskByDeliveredInboxExternalId: () =>
+    Effect.die("unexpected getTaskByDeliveredInboxExternalId"),
+  listDueAutoTasks: () => Effect.die("unexpected listDueAutoTasks"),
+  recordHeartbeatRun: () => Effect.die("unexpected recordHeartbeatRun"),
+  getHeartbeatStats: () => Effect.die("unexpected getHeartbeatStats"),
+  getKv: () => Effect.die("unexpected getKv"),
+  setKv: () => Effect.die("unexpected setKv"),
+  writeTaskBriefFile: () => Effect.die("unexpected writeTaskBriefFile"),
   setThreadOptOut: () => Effect.die("unexpected setThreadOptOut"),
   isThreadOptOut: () => Effect.die("unexpected isThreadOptOut"),
   readState: () => Effect.die("unexpected readState"),
@@ -175,13 +188,27 @@ const makeResolveInput = (
 
 describe("personalTurnContext", () => {
   describe("isAutomatedExternalMessageId", () => {
-    it("matches slack-relay: and plugin: prefixes only", () => {
+    it("matches slack-relay:, plugin:, and personal-heartbeat: prefixes only", () => {
       assert.isTrue(isAutomatedExternalMessageId("slack-relay:msg:123"));
       assert.isTrue(isAutomatedExternalMessageId("plugin:ct-slack-relay:msg:123"));
       assert.isTrue(isAutomatedExternalMessageId("plugin:ct-pipeline:msg:123"));
       assert.isTrue(isAutomatedExternalMessageId("plugin:custom:launch:abc"));
+      assert.isTrue(isAutomatedExternalMessageId("personal-heartbeat:msg:abc"));
       assert.isFalse(isAutomatedExternalMessageId("msg-123"));
       assert.isFalse(isAutomatedExternalMessageId("my-plugin:msg:123"));
+      assert.isFalse(isAutomatedExternalMessageId("my-personal-heartbeat:msg:123"));
+    });
+
+    it("excludes personal-heartbeat: turns from human-chat <personal_context> injection", () => {
+      assert.isFalse(
+        isEligiblePersonalContextTurn(
+          makeEligibilityInput({
+            providerMessage: baseMessage({
+              id: MessageId.make("personal-heartbeat:msg:task-1"),
+            }),
+          }),
+        ),
+      );
     });
   });
 
@@ -705,6 +732,7 @@ describe("personalTurnContext", () => {
               projectSlug: "t3-code",
               projectTitle: "T3 Code",
               nowIso: NOW_ISO,
+              userPrompt: "请帮我排查这个问题",
             },
           ]);
         }),

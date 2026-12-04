@@ -103,6 +103,7 @@ import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
 import * as PluginHostCallbackHttp from "./plugins/pluginHostCallbackHttp.ts";
 import * as PluginHttp from "./plugins/pluginHttp.ts";
 import * as PluginService from "./plugins/PluginService.ts";
+import * as PersonalHeartbeatService from "./personal/PersonalHeartbeatService.ts";
 import * as PersonalHttp from "./personal/personalHttp.ts";
 import * as PersonalMemoryService from "./personal/PersonalMemoryService.ts";
 import * as PersonalReflectionService from "./personal/PersonalReflectionService.ts";
@@ -1006,7 +1007,12 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
-  Layer.provide(PluginService.PluginService.layer.pipe(Layer.provide(NetService.layer))),
+  Layer.provide(
+    PersonalHeartbeatService.layerTaskTriggerHook.pipe(
+      Layer.provideMerge(PersonalHeartbeatService.layer),
+      Layer.provideMerge(PluginService.PluginService.layer.pipe(Layer.provide(NetService.layer))),
+    ),
+  ),
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),

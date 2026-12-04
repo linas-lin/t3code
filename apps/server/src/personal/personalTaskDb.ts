@@ -1,0 +1,1491 @@
+// @effect-diagnostics nodeBuiltinImport:off -- personal.db uses synchronous node:sqlite with deterministic local paths.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
+
+import { DateTime } from "effect";
+
+import { GLOBAL_MEMORY_SCOPE, normalizeMemoryScope } from "./personalPaths.ts";
+import { sanitizePersonalText } from "./personalSanitizer.ts";
+import type {
+  HeartbeatOutcome,
+  HeartbeatRunInput,
+  HeartbeatRunRecord,
+  HeartbeatStatsSummary,
+  HeartbeatWindowStats,
+  PersonalTask,
+  PersonalTaskActionKind,
+  PersonalTaskListFilter,
+  PersonalTaskPatchInput,
+  PersonalTaskSource,
+  PersonalTaskStatus,
+  PersonalTaskTriggerMode,
+  PersonalTaskUpsertInput,
+  WorkingItem,
+  WorkingPriority,
+  WorkingStatus,
+} from "./personalTypes.ts";
+
+export const MAX_PREPARED_BRIEF_CHARS = 1500;
+const DEFAULT_COOLDOWN_MINUTES = 60;
+const DEFAULT_RECENT_HEARTBEAT_LIMIT = 20;
+const MAX_FALLBACK_KEYWORDS = 8;
+
+const ENGLISH_STOP_WORDS = new Set([
+  "a",
+  "an",
+  "the",
+  "and",
+  "or",
+  "for",
+  "with",
+  "from",
+  "this",
+  "that",
+  "these",
+  "those",
+  "into",
+  "onto",
+  "about",
+  "after",
+  "before",
+  "check",
+  "todo",
+  "task",
+  "remind",
+  "reminder",
+  "please",
+  "need",
+  "needs",
+  "have",
+  "has",
+  "had",
+  "will",
+  "should",
+  "must",
+  "can",
+  "not",
+  "are",
+  "was",
+  "were",
+  "been",
+]);
+
+const CJK_STOP_PHRASES = new Set([
+  "提醒",
+  "一下",
+  "帮我",
+  "需要",
+  "处理",
+  "跟进",
+  "检查",
+  "看看",
+  "明天",
+  "今天",
+  "稍后",
+  "记得",
+  "不要",
+  "一个",
+  "这个",
+  "那个",
+]);
+
+const PRIORITY_RANK: Record<WorkingPriority, number> = {
+  high: 0,
+  medium: 1,
+  low: 2,
+};
+
+interface PersonalTaskRow {
+  id: string;
+  source: string;
+  source_ref: string | null;
+  title: string;
+  detail: string;
+  scope: string;
+  keywords_json: string;
+  trigger_mode: string;
+  action_kind: string;
+  priority: string;
+  status: string;
+  reminded: number;
+  remind_at: string | null;
+  expires_at: string | null;
+  next_run_at: string | null;
+  cooldown_minutes: number;
+  run_count: number;
+  last_run_at: string | null;
+  last_error: string | null;
+  prepared_brief: string | null;
+  detail_path: string | null;
+  source_thread_ids_json: string;
+  analysis_thread_id: string | null;
+  inbox_source: string | null;
+  inbox_external_id: string | null;
+  inbox_item_id: number | null;
+  delivered_inbox_external_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface HeartbeatRunRow {
+  id: number;
+  ran_at: string;
+  outcome: string;
+  inbox_delta: number;
+  tasks_due: number;
+  triage_actions_json: string | null;
+  model: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  tokens_estimated: number;
+  duration_ms: number;
+  error: string | null;
+}
+
+interface KvRow {
+  value: string;
+}
+
+export interface PersonalTaskStatusUpdateOptions {
+  readonly reminded?: boolean | undefined;
+  readonly remindAt?: string | null | undefined;
+  readonly nextRunAt?: string | null | undefined;
+  readonly deliveredInboxExternalId?: string | null | undefined;
+  readonly lastRunAt?: string | null | undefined;
+  readonly lastError?: string | null | undefined;
+  readonly preparedBrief?: string | null | undefined;
+  readonly detailPath?: string | null | undefined;
+  readonly analysisThreadId?: string | null | undefined;
+  readonly incrementRunCount?: boolean | undefined;
+  readonly nowIso?: string | undefined;
+}
+
+export interface UpsertPersonalTaskDetailedResult {
+  readonly task: PersonalTask;
+  readonly redactedCount: number;
+  readonly created: boolean;
+}
+
+export interface PersonalTaskDb {
+  readonly dbPath: string;
+  readonly listTasks: (filter?: PersonalTaskListFilter) => ReadonlyArray<PersonalTask>;
+  readonly listTasksInInsertionOrder: () => ReadonlyArray<PersonalTask>;
+  readonly getTask: (id: string) => PersonalTask | null;
+  readonly getTaskBySourceRef: (sourceRef: string) => PersonalTask | null;
+  readonly getTaskByDeliveredInboxExternalId: (externalId: string) => PersonalTask | null;
+  readonly upsertTask: (input: PersonalTaskUpsertInput, nowIso: string) => PersonalTask;
+  readonly upsertTaskDetailed: (
+    input: PersonalTaskUpsertInput,
+    nowIso: string,
+  ) => UpsertPersonalTaskDetailedResult;
+  readonly updateTaskFields: (
+    id: string,
+    patch: PersonalTaskPatchInput,
+    nowIso: string,
+  ) => PersonalTask | null;
+  readonly updateTaskStatus: (
+    id: string,
+    status: PersonalTaskStatus,
+    opts?: PersonalTaskStatusUpdateOptions,
+  ) => PersonalTask | null;
+  readonly deleteTask: (id: string) => boolean;
+  readonly replaceAllTasks: (tasks: ReadonlyArray<PersonalTask>) => void;
+  readonly listDueAutoTasks: (nowIso: string, limit?: number) => ReadonlyArray<PersonalTask>;
+  readonly listDueBannerTasks: (nowIso: string) => ReadonlyArray<PersonalTask>;
+  readonly recordHeartbeatRun: (run: HeartbeatRunInput) => HeartbeatRunRecord;
+  readonly getHeartbeatStats: (nowIso: string, recentLimit?: number) => HeartbeatStatsSummary;
+  readonly getKv: (key: string) => string | null;
+  readonly setKv: (key: string, value: string, nowIso: string) => void;
+  readonly close: () => void;
+}
+
+function parseTimestampMs(value: string | null | undefined): number | null {
+  if (!value) {
+    return null;
+  }
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function isExpiredAt(expiresAt: string | null, nowMs: number | null): boolean {
+  if (!expiresAt || nowMs === null) {
+    return false;
+  }
+  const expMs = parseTimestampMs(expiresAt);
+  return expMs !== null && expMs <= nowMs;
+}
+
+function isTimestampAfter(value: string | null | undefined, referenceIso: string): boolean {
+  const valueMs = parseTimestampMs(value);
+  const referenceMs = parseTimestampMs(referenceIso);
+  return valueMs !== null && referenceMs !== null && valueMs > referenceMs;
+}
+
+function parseJsonStringArray(raw: string | null | undefined): ReadonlyArray<string> {
+  if (!raw) {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter((item): item is string => typeof item === "string" && item.trim() !== "");
+  } catch {
+    return [];
+  }
+}
+
+function dedupeStrings(values: ReadonlyArray<string>): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  const out: Array<string> = [];
+  for (const raw of values) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function sanitizeOptionalString(value: string | null | undefined): {
+  readonly text: string | null;
+  readonly redactedCount: number;
+} {
+  if (value === null || value === undefined) {
+    return { text: null, redactedCount: 0 };
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return { text: null, redactedCount: 0 };
+  }
+  const sanitized = sanitizePersonalText(trimmed);
+  return { text: sanitized.text, redactedCount: sanitized.redactedCount };
+}
+
+function clampPreparedBrief(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (trimmed.length <= MAX_PREPARED_BRIEF_CHARS) {
+    return trimmed;
+  }
+  return `${trimmed.slice(0, MAX_PREPARED_BRIEF_CHARS - 1).trimEnd()}…`;
+}
+
+function extractFallbackKeywords(title: string, detail = ""): ReadonlyArray<string> {
+  const combined = `${title}\n${detail}`.trim();
+  if (!combined) {
+    return [];
+  }
+  const candidates: Array<string> = [];
+
+  // Preserve issue keys and numeric ticket references first.
+  for (const match of combined.matchAll(/\b[A-Z]{2,12}-\d{1,8}\b/g)) {
+    candidates.push(match[0]);
+  }
+  for (const match of combined.matchAll(/#\d{2,8}\b/g)) {
+    candidates.push(match[0]);
+  }
+
+  // Extract ASCII identifiers / words of length >= 2.
+  for (const match of combined.matchAll(/[A-Za-z][A-Za-z0-9_./:-]{1,40}/g)) {
+    const token = match[0].replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, "");
+    if (token.length < 2) continue;
+    if (ENGLISH_STOP_WORDS.has(token.toLowerCase())) continue;
+    candidates.push(token);
+  }
+
+  // Extract CJK contiguous segments (2-8 chars).
+  for (const match of combined.matchAll(/[\u4e00-\u9fff]{2,}/g)) {
+    const segment = match[0];
+    if (CJK_STOP_PHRASES.has(segment)) continue;
+    if (segment.length <= 8) {
+      candidates.push(segment);
+    } else {
+      const sliced = segment.slice(0, 6);
+      if (!CJK_STOP_PHRASES.has(sliced)) {
+        candidates.push(sliced);
+      }
+    }
+  }
+
+  return dedupeStrings(candidates).slice(0, MAX_FALLBACK_KEYWORDS);
+}
+
+function normalizeSource(value: string | undefined): PersonalTaskSource {
+  switch (value) {
+    case "inbox":
+    case "reflection":
+    case "user":
+    case "migrated_working":
+      return value;
+    default:
+      return "user";
+  }
+}
+
+function normalizeTriggerMode(value: string | undefined): PersonalTaskTriggerMode {
+  return value === "auto" ? "auto" : "on_chat";
+}
+
+function normalizeActionKind(value: string | undefined): PersonalTaskActionKind {
+  return value === "analyze" ? "analyze" : "remind";
+}
+
+function normalizePriority(value: string | undefined): WorkingPriority {
+  if (value === "high" || value === "medium" || value === "low") {
+    return value;
+  }
+  return "medium";
+}
+
+function normalizeTaskStatus(value: string | undefined): PersonalTaskStatus {
+  switch (value) {
+    case "pending":
+    case "running":
+    case "ready":
+    case "snoozed":
+    case "done":
+    case "dismissed":
+      return value;
+    default:
+      return "pending";
+  }
+}
+
+function normalizeOutcome(value: string): HeartbeatOutcome {
+  switch (value) {
+    case "noop":
+    case "triage":
+    case "analyzed":
+    case "error":
+      return value;
+    default:
+      return "error";
+  }
+}
+
+function rowToPersonalTask(row: PersonalTaskRow): PersonalTask {
+  return {
+    id: row.id,
+    source: normalizeSource(row.source),
+    sourceRef: row.source_ref ?? null,
+    title: row.title,
+    detail: row.detail ?? "",
+    scope: normalizeMemoryScope(row.scope),
+    keywords: parseJsonStringArray(row.keywords_json),
+    triggerMode: normalizeTriggerMode(row.trigger_mode),
+    actionKind: normalizeActionKind(row.action_kind),
+    priority: normalizePriority(row.priority),
+    status: normalizeTaskStatus(row.status),
+    reminded: row.reminded !== 0,
+    remindAt: row.remind_at ?? null,
+    expiresAt: row.expires_at ?? null,
+    nextRunAt: row.next_run_at ?? null,
+    cooldownMinutes: Number.isFinite(row.cooldown_minutes)
+      ? Math.max(0, Math.trunc(row.cooldown_minutes))
+      : DEFAULT_COOLDOWN_MINUTES,
+    runCount: Number.isFinite(row.run_count) ? Math.max(0, Math.trunc(row.run_count)) : 0,
+    lastRunAt: row.last_run_at ?? null,
+    lastError: row.last_error ?? null,
+    preparedBrief: row.prepared_brief ?? null,
+    detailPath: row.detail_path ?? null,
+    sourceThreadIds: parseJsonStringArray(row.source_thread_ids_json),
+    analysisThreadId: row.analysis_thread_id ?? null,
+    inboxSource: row.inbox_source ?? null,
+    inboxExternalId: row.inbox_external_id ?? null,
+    inboxItemId: row.inbox_item_id ?? null,
+    deliveredInboxExternalId: row.delivered_inbox_external_id ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function rowToHeartbeatRun(row: HeartbeatRunRow): HeartbeatRunRecord {
+  return {
+    id: row.id,
+    ranAt: row.ran_at,
+    outcome: normalizeOutcome(row.outcome),
+    inboxDelta: row.inbox_delta ?? 0,
+    tasksDue: row.tasks_due ?? 0,
+    triageActionsJson: row.triage_actions_json ?? null,
+    model: row.model ?? null,
+    inputTokens: row.input_tokens ?? 0,
+    outputTokens: row.output_tokens ?? 0,
+    tokensEstimated: row.tokens_estimated !== 0,
+    durationMs: row.duration_ms ?? 0,
+    error: row.error ?? null,
+  };
+}
+
+function makeTaskId(): string {
+  return `w-${NodeCrypto.randomBytes(6).toString("hex")}`;
+}
+
+function parseTriageActionCounts(raw: string | null): {
+  readonly autoClosed: number;
+  readonly pushedInbox: number;
+} {
+  if (!raw || raw.trim().length === 0) {
+    return { autoClosed: 0, pushedInbox: 0 };
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const countFromArray = (items: ReadonlyArray<unknown>) => {
+      let autoClosed = 0;
+      let pushedInbox = 0;
+      for (const entry of items) {
+        if (!entry || typeof entry !== "object") continue;
+        const record = entry as Record<string, unknown>;
+        const kind = String(record.action ?? record.type ?? record.kind ?? "").toLowerCase();
+        if (
+          record.autoClosed === true ||
+          kind === "auto_close" ||
+          kind === "auto_closed" ||
+          kind === "close" ||
+          kind === "close_task" ||
+          kind === "done" ||
+          kind === "dismiss"
+        ) {
+          autoClosed += 1;
+        }
+        if (
+          record.pushedInbox === true ||
+          typeof record.deliveredInboxExternalId === "string" ||
+          kind === "push_inbox" ||
+          kind === "pushed_inbox" ||
+          kind === "notify_inbox" ||
+          kind === "inbox_push" ||
+          kind === "deliver_inbox"
+        ) {
+          pushedInbox += 1;
+        }
+      }
+      return { autoClosed, pushedInbox };
+    };
+
+    if (Array.isArray(parsed)) {
+      return countFromArray(parsed);
+    }
+
+    if (parsed && typeof parsed === "object") {
+      const record = parsed as Record<string, unknown>;
+      const explicitAutoClosed =
+        typeof record.autoClosedCount === "number"
+          ? record.autoClosedCount
+          : typeof record.autoClosed === "number"
+            ? record.autoClosed
+            : null;
+      const explicitPushedInbox =
+        typeof record.pushedInboxCount === "number"
+          ? record.pushedInboxCount
+          : typeof record.pushedInbox === "number"
+            ? record.pushedInbox
+            : null;
+
+      if (explicitAutoClosed !== null || explicitPushedInbox !== null) {
+        return {
+          autoClosed: Math.max(0, Math.trunc(explicitAutoClosed ?? 0)),
+          pushedInbox: Math.max(0, Math.trunc(explicitPushedInbox ?? 0)),
+        };
+      }
+      if (Array.isArray(record.actions)) {
+        return countFromArray(record.actions);
+      }
+    }
+  } catch {
+    return { autoClosed: 0, pushedInbox: 0 };
+  }
+  return { autoClosed: 0, pushedInbox: 0 };
+}
+
+function emptyWindowStats(): HeartbeatWindowStats {
+  return {
+    totalRuns: 0,
+    noopRuns: 0,
+    triageRuns: 0,
+    analyzedRuns: 0,
+    errorRuns: 0,
+    totalInputTokens: 0,
+    totalOutputTokens: 0,
+    autoClosedCount: 0,
+    pushedInboxCount: 0,
+  };
+}
+
+function computeWindowStats(runs: ReadonlyArray<HeartbeatRunRecord>): HeartbeatWindowStats {
+  let noopRuns = 0;
+  let triageRuns = 0;
+  let analyzedRuns = 0;
+  let errorRuns = 0;
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let autoClosedCount = 0;
+  let pushedInboxCount = 0;
+
+  for (const run of runs) {
+    if (run.outcome === "noop") noopRuns += 1;
+    else if (run.outcome === "triage") triageRuns += 1;
+    else if (run.outcome === "analyzed") analyzedRuns += 1;
+    else errorRuns += 1;
+
+    totalInputTokens += run.inputTokens;
+    totalOutputTokens += run.outputTokens;
+    const actionCounts = parseTriageActionCounts(run.triageActionsJson);
+    autoClosedCount += actionCounts.autoClosed;
+    pushedInboxCount += actionCounts.pushedInbox;
+  }
+
+  return {
+    totalRuns: runs.length,
+    noopRuns,
+    triageRuns,
+    analyzedRuns,
+    errorRuns,
+    totalInputTokens,
+    totalOutputTokens,
+    autoClosedCount,
+    pushedInboxCount,
+  };
+}
+
+function personalTaskStatusToWorkingStatus(status: PersonalTaskStatus): WorkingStatus {
+  if (status === "done") {
+    return "done";
+  }
+  if (status === "dismissed") {
+    return "dismissed";
+  }
+  return "open";
+}
+
+function workingStatusToPersonalTaskStatus(status: WorkingStatus): PersonalTaskStatus {
+  if (status === "done") {
+    return "done";
+  }
+  if (status === "dismissed") {
+    return "dismissed";
+  }
+  return "pending";
+}
+
+export function personalTaskToWorkingItem(task: PersonalTask): WorkingItem {
+  return {
+    id: task.id,
+    priority: task.priority,
+    scope: task.scope,
+    reminded: task.reminded,
+    status: personalTaskStatusToWorkingStatus(task.status),
+    expiresAt: task.expiresAt,
+    remindAt: task.remindAt,
+    sourceThreadIds: [...task.sourceThreadIds],
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+    summary: task.title,
+  };
+}
+
+export function workingItemToTaskUpsert(
+  item: WorkingItem,
+  options?: { readonly source?: PersonalTaskSource | undefined },
+): PersonalTaskUpsertInput {
+  const triggerMode: PersonalTaskTriggerMode =
+    item.remindAt !== null || item.priority === "high" ? "auto" : "on_chat";
+  return {
+    id: item.id,
+    source: options?.source ?? "user",
+    title: item.summary,
+    detail: "",
+    scope: item.scope,
+    triggerMode,
+    actionKind: "remind",
+    priority: item.priority,
+    status: workingStatusToPersonalTaskStatus(item.status),
+    reminded: item.reminded,
+    remindAt: item.remindAt,
+    expiresAt: item.expiresAt,
+    nextRunAt: item.remindAt,
+    sourceThreadIds: [...item.sourceThreadIds],
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+  };
+}
+
+function initializeSchema(db: NodeSqlite.DatabaseSync): void {
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
+
+    CREATE TABLE IF NOT EXISTS personal_tasks (
+      id TEXT PRIMARY KEY,
+      source TEXT NOT NULL,
+      source_ref TEXT,
+      title TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '',
+      scope TEXT NOT NULL DEFAULT 'global',
+      keywords_json TEXT NOT NULL DEFAULT '[]',
+      trigger_mode TEXT NOT NULL DEFAULT 'on_chat',
+      action_kind TEXT NOT NULL DEFAULT 'remind',
+      priority TEXT NOT NULL DEFAULT 'medium',
+      status TEXT NOT NULL DEFAULT 'pending',
+      reminded INTEGER NOT NULL DEFAULT 0,
+      remind_at TEXT,
+      expires_at TEXT,
+      next_run_at TEXT,
+      cooldown_minutes INTEGER NOT NULL DEFAULT 60,
+      run_count INTEGER NOT NULL DEFAULT 0,
+      last_run_at TEXT,
+      last_error TEXT,
+      prepared_brief TEXT,
+      detail_path TEXT,
+      source_thread_ids_json TEXT NOT NULL DEFAULT '[]',
+      analysis_thread_id TEXT,
+      inbox_source TEXT,
+      inbox_external_id TEXT,
+      inbox_item_id INTEGER,
+      delivered_inbox_external_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_personal_tasks_source_ref
+      ON personal_tasks (source_ref)
+      WHERE source_ref IS NOT NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_personal_tasks_status_trigger_next_run
+      ON personal_tasks (status, trigger_mode, next_run_at);
+
+    CREATE INDEX IF NOT EXISTS idx_personal_tasks_scope_status
+      ON personal_tasks (scope, status);
+
+    CREATE INDEX IF NOT EXISTS idx_personal_tasks_delivered_inbox_external_id
+      ON personal_tasks (delivered_inbox_external_id);
+
+    CREATE TABLE IF NOT EXISTS heartbeat_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ran_at TEXT NOT NULL,
+      outcome TEXT NOT NULL,
+      inbox_delta INTEGER NOT NULL DEFAULT 0,
+      tasks_due INTEGER NOT NULL DEFAULT 0,
+      triage_actions_json TEXT,
+      model TEXT,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      tokens_estimated INTEGER NOT NULL DEFAULT 0,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      error TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_heartbeat_runs_ran_at
+      ON heartbeat_runs (ran_at DESC);
+
+    CREATE TABLE IF NOT EXISTS personal_kv (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+}
+
+function writeTaskRow(db: NodeSqlite.DatabaseSync, task: PersonalTask): void {
+  const stmt = db.prepare(`
+    INSERT INTO personal_tasks (
+      id,
+      source,
+      source_ref,
+      title,
+      detail,
+      scope,
+      keywords_json,
+      trigger_mode,
+      action_kind,
+      priority,
+      status,
+      reminded,
+      remind_at,
+      expires_at,
+      next_run_at,
+      cooldown_minutes,
+      run_count,
+      last_run_at,
+      last_error,
+      prepared_brief,
+      detail_path,
+      source_thread_ids_json,
+      analysis_thread_id,
+      inbox_source,
+      inbox_external_id,
+      inbox_item_id,
+      delivered_inbox_external_id,
+      created_at,
+      updated_at
+    ) VALUES (
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    )
+    ON CONFLICT(id) DO UPDATE SET
+      source = excluded.source,
+      source_ref = excluded.source_ref,
+      title = excluded.title,
+      detail = excluded.detail,
+      scope = excluded.scope,
+      keywords_json = excluded.keywords_json,
+      trigger_mode = excluded.trigger_mode,
+      action_kind = excluded.action_kind,
+      priority = excluded.priority,
+      status = excluded.status,
+      reminded = excluded.reminded,
+      remind_at = excluded.remind_at,
+      expires_at = excluded.expires_at,
+      next_run_at = excluded.next_run_at,
+      cooldown_minutes = excluded.cooldown_minutes,
+      run_count = excluded.run_count,
+      last_run_at = excluded.last_run_at,
+      last_error = excluded.last_error,
+      prepared_brief = excluded.prepared_brief,
+      detail_path = excluded.detail_path,
+      source_thread_ids_json = excluded.source_thread_ids_json,
+      analysis_thread_id = excluded.analysis_thread_id,
+      inbox_source = excluded.inbox_source,
+      inbox_external_id = excluded.inbox_external_id,
+      inbox_item_id = excluded.inbox_item_id,
+      delivered_inbox_external_id = excluded.delivered_inbox_external_id,
+      created_at = excluded.created_at,
+      updated_at = excluded.updated_at
+  `);
+
+  stmt.run(
+    task.id,
+    task.source,
+    task.sourceRef,
+    task.title,
+    task.detail,
+    task.scope,
+    JSON.stringify(task.keywords),
+    task.triggerMode,
+    task.actionKind,
+    task.priority,
+    task.status,
+    task.reminded ? 1 : 0,
+    task.remindAt,
+    task.expiresAt,
+    task.nextRunAt,
+    task.cooldownMinutes,
+    task.runCount,
+    task.lastRunAt,
+    task.lastError,
+    task.preparedBrief,
+    task.detailPath,
+    JSON.stringify(task.sourceThreadIds),
+    task.analysisThreadId,
+    task.inboxSource,
+    task.inboxExternalId,
+    task.inboxItemId,
+    task.deliveredInboxExternalId,
+    task.createdAt,
+    task.updatedAt,
+  );
+}
+
+export function createPersonalTaskDb(dbPath: string): PersonalTaskDb {
+  let db: NodeSqlite.DatabaseSync | null = null;
+
+  const ensureDb = (): NodeSqlite.DatabaseSync => {
+    if (db !== null) {
+      return db;
+    }
+    const dir = NodePath.dirname(dbPath);
+    if (dir && dir !== ".") {
+      NodeFS.mkdirSync(dir, { recursive: true });
+    }
+    const instance = new NodeSqlite.DatabaseSync(dbPath);
+    initializeSchema(instance);
+    db = instance;
+    return instance;
+  };
+
+  // Initialize eagerly so direct callers get the schema created immediately.
+  ensureDb();
+
+  const getTask = (id: string): PersonalTask | null => {
+    const trimmed = id.trim();
+    if (!trimmed) return null;
+    const row = ensureDb().prepare("SELECT * FROM personal_tasks WHERE id = ?").get(trimmed) as
+      | PersonalTaskRow
+      | undefined;
+    return row ? rowToPersonalTask(row) : null;
+  };
+
+  const getTaskBySourceRef = (sourceRef: string): PersonalTask | null => {
+    const trimmed = sourceRef.trim();
+    if (!trimmed) return null;
+    const row = ensureDb()
+      .prepare("SELECT * FROM personal_tasks WHERE source_ref = ?")
+      .get(trimmed) as PersonalTaskRow | undefined;
+    return row ? rowToPersonalTask(row) : null;
+  };
+
+  const getTaskByDeliveredInboxExternalId = (externalId: string): PersonalTask | null => {
+    const trimmed = externalId.trim();
+    if (!trimmed) return null;
+    const row = ensureDb()
+      .prepare("SELECT * FROM personal_tasks WHERE delivered_inbox_external_id = ? LIMIT 1")
+      .get(trimmed) as PersonalTaskRow | undefined;
+    return row ? rowToPersonalTask(row) : null;
+  };
+
+  const listTasksInInsertionOrder = (): ReadonlyArray<PersonalTask> => {
+    const rows = ensureDb()
+      .prepare("SELECT * FROM personal_tasks ORDER BY rowid ASC")
+      .all() as unknown as Array<PersonalTaskRow>;
+    return rows.map(rowToPersonalTask);
+  };
+
+  const listTasks = (filter?: PersonalTaskListFilter): ReadonlyArray<PersonalTask> => {
+    const where: Array<string> = [];
+    const params: Array<string | number> = [];
+
+    if (filter?.status !== undefined) {
+      const statuses = Array.isArray(filter.status) ? filter.status : [filter.status];
+      if (statuses.length === 0) {
+        return [];
+      }
+      where.push(`status IN (${statuses.map(() => "?").join(", ")})`);
+      params.push(...statuses);
+    } else if (filter?.includeClosed !== true) {
+      where.push("status NOT IN ('done', 'dismissed')");
+    }
+
+    if (filter?.scope !== undefined && filter.scope !== null && filter.scope.trim().length > 0) {
+      const normalizedScope = normalizeMemoryScope(filter.scope);
+      if (filter.includeGlobal && normalizedScope !== GLOBAL_MEMORY_SCOPE) {
+        where.push("(scope = ? OR scope = ?)");
+        params.push(normalizedScope, GLOBAL_MEMORY_SCOPE);
+      } else {
+        where.push("scope = ?");
+        params.push(normalizedScope);
+      }
+    }
+
+    if (filter?.source !== undefined) {
+      const sources = Array.isArray(filter.source) ? filter.source : [filter.source];
+      if (sources.length === 0) {
+        return [];
+      }
+      where.push(`source IN (${sources.map(() => "?").join(", ")})`);
+      params.push(...sources);
+    }
+
+    if (filter?.triggerMode !== undefined) {
+      where.push("trigger_mode = ?");
+      params.push(filter.triggerMode);
+    }
+
+    if (filter?.actionKind !== undefined) {
+      where.push("action_kind = ?");
+      params.push(filter.actionKind);
+    }
+
+    if (filter?.priority !== undefined) {
+      where.push("priority = ?");
+      params.push(filter.priority);
+    }
+
+    const whereClause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const limitClause =
+      filter?.limit !== undefined && Number.isFinite(filter.limit) && filter.limit > 0
+        ? `LIMIT ${Math.trunc(filter.limit)}`
+        : "";
+
+    const sql = `
+      SELECT * FROM personal_tasks
+      ${whereClause}
+      ORDER BY
+        CASE status
+          WHEN 'ready' THEN 0
+          WHEN 'running' THEN 1
+          WHEN 'pending' THEN 2
+          WHEN 'snoozed' THEN 3
+          WHEN 'done' THEN 4
+          ELSE 5
+        END ASC,
+        CASE priority
+          WHEN 'high' THEN 0
+          WHEN 'medium' THEN 1
+          ELSE 2
+        END ASC,
+        updated_at DESC,
+        rowid ASC
+      ${limitClause}
+    `;
+
+    const rows = ensureDb()
+      .prepare(sql)
+      .all(...params) as unknown as Array<PersonalTaskRow>;
+    return rows.map(rowToPersonalTask);
+  };
+
+  const upsertTaskDetailed = (
+    input: PersonalTaskUpsertInput,
+    nowIso: string,
+  ): UpsertPersonalTaskDetailedResult => {
+    const requestedId = input.id?.trim() ? input.id.trim() : null;
+    const requestedSourceRef =
+      input.sourceRef !== undefined && input.sourceRef !== null && input.sourceRef.trim().length > 0
+        ? input.sourceRef.trim()
+        : null;
+
+    let existing: PersonalTask | null = null;
+    if (requestedId) {
+      existing = getTask(requestedId);
+    }
+    if (!existing && requestedSourceRef) {
+      existing = getTaskBySourceRef(requestedSourceRef);
+    }
+
+    let redactedCount = 0;
+
+    const sanitizedTitle = sanitizePersonalText(input.title.trim());
+    redactedCount += sanitizedTitle.redactedCount;
+    const title = sanitizedTitle.text;
+
+    const detailRaw = input.detail !== undefined ? input.detail : (existing?.detail ?? "");
+    const sanitizedDetail = sanitizePersonalText(detailRaw.trim());
+    redactedCount += sanitizedDetail.redactedCount;
+    const detail = sanitizedDetail.text;
+
+    let preparedBrief = existing?.preparedBrief ?? null;
+    if (input.preparedBrief !== undefined) {
+      const sanitizedBrief = sanitizeOptionalString(input.preparedBrief);
+      redactedCount += sanitizedBrief.redactedCount;
+      preparedBrief = clampPreparedBrief(sanitizedBrief.text);
+    }
+
+    let lastError = existing?.lastError ?? null;
+    if (input.lastError !== undefined) {
+      const sanitizedError = sanitizeOptionalString(input.lastError);
+      redactedCount += sanitizedError.redactedCount;
+      lastError = sanitizedError.text;
+    }
+
+    const scope =
+      input.scope !== undefined
+        ? normalizeMemoryScope(input.scope)
+        : (existing?.scope ?? GLOBAL_MEMORY_SCOPE);
+
+    let keywords: ReadonlyArray<string>;
+    if (input.keywords !== undefined) {
+      const cleaned: Array<string> = [];
+      for (const kw of input.keywords) {
+        const sanitizedKw = sanitizePersonalText(kw.trim());
+        redactedCount += sanitizedKw.redactedCount;
+        if (sanitizedKw.text.length > 0) {
+          cleaned.push(sanitizedKw.text);
+        }
+      }
+      keywords = dedupeStrings(cleaned);
+    } else {
+      keywords = existing?.keywords ?? [];
+    }
+    if (keywords.length === 0) {
+      keywords = extractFallbackKeywords(title, detail);
+    }
+
+    const priority = input.priority ?? existing?.priority ?? "medium";
+    const remindAt = input.remindAt !== undefined ? input.remindAt : (existing?.remindAt ?? null);
+    const expiresAt =
+      input.expiresAt !== undefined ? input.expiresAt : (existing?.expiresAt ?? null);
+
+    let nextRunAt: string | null;
+    if (input.nextRunAt !== undefined) {
+      nextRunAt = input.nextRunAt;
+    } else if (existing) {
+      if (input.remindAt !== undefined && existing.nextRunAt === existing.remindAt) {
+        nextRunAt = remindAt;
+      } else {
+        nextRunAt = existing.nextRunAt;
+      }
+    } else {
+      nextRunAt = remindAt;
+    }
+
+    const triggerMode: PersonalTaskTriggerMode =
+      input.triggerMode ??
+      existing?.triggerMode ??
+      (remindAt !== null || priority === "high" ? "auto" : "on_chat");
+    const actionKind: PersonalTaskActionKind = input.actionKind ?? existing?.actionKind ?? "remind";
+    const source: PersonalTaskSource = input.source ?? existing?.source ?? "user";
+    const status: PersonalTaskStatus = input.status ?? existing?.status ?? "pending";
+
+    let reminded: boolean;
+    if (input.reminded !== undefined) {
+      reminded = input.reminded;
+    } else if (existing) {
+      // A future remindAt reschedule resets the reminded flag on an existing item.
+      const remindAtMovedFuture =
+        input.remindAt !== undefined &&
+        remindAt !== existing.remindAt &&
+        isTimestampAfter(remindAt, nowIso);
+      reminded = remindAtMovedFuture ? false : existing.reminded;
+    } else {
+      reminded = false;
+    }
+
+    const mergedThreads = dedupeStrings([
+      ...(existing?.sourceThreadIds ?? []),
+      ...(input.sourceThreadIds ?? []),
+    ]);
+
+    const task: PersonalTask = {
+      id: existing?.id ?? requestedId ?? makeTaskId(),
+      source,
+      sourceRef: input.sourceRef !== undefined ? requestedSourceRef : (existing?.sourceRef ?? null),
+      title,
+      detail,
+      scope,
+      keywords,
+      triggerMode,
+      actionKind,
+      priority,
+      status,
+      reminded,
+      remindAt,
+      expiresAt,
+      nextRunAt,
+      cooldownMinutes:
+        input.cooldownMinutes !== undefined
+          ? Math.max(0, Math.trunc(input.cooldownMinutes))
+          : (existing?.cooldownMinutes ?? DEFAULT_COOLDOWN_MINUTES),
+      runCount:
+        input.runCount !== undefined
+          ? Math.max(0, Math.trunc(input.runCount))
+          : (existing?.runCount ?? 0),
+      lastRunAt: input.lastRunAt !== undefined ? input.lastRunAt : (existing?.lastRunAt ?? null),
+      lastError,
+      preparedBrief,
+      detailPath:
+        input.detailPath !== undefined ? input.detailPath : (existing?.detailPath ?? null),
+      sourceThreadIds: mergedThreads,
+      analysisThreadId:
+        input.analysisThreadId !== undefined
+          ? input.analysisThreadId
+          : (existing?.analysisThreadId ?? null),
+      inboxSource:
+        input.inboxSource !== undefined ? input.inboxSource : (existing?.inboxSource ?? null),
+      inboxExternalId:
+        input.inboxExternalId !== undefined
+          ? input.inboxExternalId
+          : (existing?.inboxExternalId ?? null),
+      inboxItemId:
+        input.inboxItemId !== undefined ? input.inboxItemId : (existing?.inboxItemId ?? null),
+      deliveredInboxExternalId:
+        input.deliveredInboxExternalId !== undefined
+          ? input.deliveredInboxExternalId
+          : (existing?.deliveredInboxExternalId ?? null),
+      createdAt: existing?.createdAt ?? input.createdAt ?? nowIso,
+      updatedAt: input.updatedAt ?? nowIso,
+    };
+
+    writeTaskRow(ensureDb(), task);
+    return {
+      task,
+      redactedCount,
+      created: existing === null,
+    };
+  };
+
+  const upsertTask = (input: PersonalTaskUpsertInput, nowIso: string): PersonalTask =>
+    upsertTaskDetailed(input, nowIso).task;
+
+  const updateTaskFields = (
+    id: string,
+    patch: PersonalTaskPatchInput,
+    nowIso: string,
+  ): PersonalTask | null => {
+    const existing = getTask(id);
+    if (!existing) {
+      return null;
+    }
+
+    const title =
+      patch.title !== undefined ? sanitizePersonalText(patch.title.trim()).text : existing.title;
+    const detail =
+      patch.detail !== undefined ? sanitizePersonalText(patch.detail.trim()).text : existing.detail;
+    const preparedBrief =
+      patch.preparedBrief !== undefined
+        ? clampPreparedBrief(sanitizeOptionalString(patch.preparedBrief).text)
+        : existing.preparedBrief;
+    const lastError =
+      patch.lastError !== undefined
+        ? sanitizeOptionalString(patch.lastError).text
+        : existing.lastError;
+    const keywords =
+      patch.keywords !== undefined
+        ? dedupeStrings(patch.keywords.map((kw) => sanitizePersonalText(kw.trim()).text))
+        : existing.keywords;
+    const finalKeywords = keywords.length > 0 ? keywords : extractFallbackKeywords(title, detail);
+
+    const updated: PersonalTask = {
+      ...existing,
+      source: patch.source ?? existing.source,
+      sourceRef:
+        patch.sourceRef !== undefined ? patch.sourceRef?.trim() || null : existing.sourceRef,
+      title,
+      detail,
+      scope: patch.scope !== undefined ? normalizeMemoryScope(patch.scope) : existing.scope,
+      keywords: finalKeywords,
+      triggerMode: patch.triggerMode ?? existing.triggerMode,
+      actionKind: patch.actionKind ?? existing.actionKind,
+      priority: patch.priority ?? existing.priority,
+      status: patch.status ?? existing.status,
+      reminded: patch.reminded ?? existing.reminded,
+      remindAt: patch.remindAt !== undefined ? patch.remindAt : existing.remindAt,
+      expiresAt: patch.expiresAt !== undefined ? patch.expiresAt : existing.expiresAt,
+      nextRunAt: patch.nextRunAt !== undefined ? patch.nextRunAt : existing.nextRunAt,
+      cooldownMinutes:
+        patch.cooldownMinutes !== undefined
+          ? Math.max(0, Math.trunc(patch.cooldownMinutes))
+          : existing.cooldownMinutes,
+      runCount:
+        patch.runCount !== undefined ? Math.max(0, Math.trunc(patch.runCount)) : existing.runCount,
+      lastRunAt: patch.lastRunAt !== undefined ? patch.lastRunAt : existing.lastRunAt,
+      lastError,
+      preparedBrief,
+      detailPath: patch.detailPath !== undefined ? patch.detailPath : existing.detailPath,
+      sourceThreadIds:
+        patch.sourceThreadIds !== undefined
+          ? dedupeStrings(patch.sourceThreadIds)
+          : existing.sourceThreadIds,
+      analysisThreadId:
+        patch.analysisThreadId !== undefined ? patch.analysisThreadId : existing.analysisThreadId,
+      inboxSource: patch.inboxSource !== undefined ? patch.inboxSource : existing.inboxSource,
+      inboxExternalId:
+        patch.inboxExternalId !== undefined ? patch.inboxExternalId : existing.inboxExternalId,
+      inboxItemId: patch.inboxItemId !== undefined ? patch.inboxItemId : existing.inboxItemId,
+      deliveredInboxExternalId:
+        patch.deliveredInboxExternalId !== undefined
+          ? patch.deliveredInboxExternalId
+          : existing.deliveredInboxExternalId,
+      updatedAt: nowIso,
+    };
+
+    writeTaskRow(ensureDb(), updated);
+    return updated;
+  };
+
+  const updateTaskStatus = (
+    id: string,
+    status: PersonalTaskStatus,
+    opts?: PersonalTaskStatusUpdateOptions,
+  ): PersonalTask | null => {
+    const existing = getTask(id);
+    if (!existing) {
+      return null;
+    }
+    const nowIso = opts?.nowIso ?? DateTime.formatIso(DateTime.nowUnsafe());
+    const patch: PersonalTaskPatchInput = {
+      status,
+      ...(opts?.reminded !== undefined ? { reminded: opts.reminded } : {}),
+      ...(opts?.remindAt !== undefined ? { remindAt: opts.remindAt } : {}),
+      ...(opts?.nextRunAt !== undefined ? { nextRunAt: opts.nextRunAt } : {}),
+      ...(opts?.deliveredInboxExternalId !== undefined
+        ? { deliveredInboxExternalId: opts.deliveredInboxExternalId }
+        : {}),
+      ...(opts?.lastRunAt !== undefined ? { lastRunAt: opts.lastRunAt } : {}),
+      ...(opts?.lastError !== undefined ? { lastError: opts.lastError } : {}),
+      ...(opts?.preparedBrief !== undefined ? { preparedBrief: opts.preparedBrief } : {}),
+      ...(opts?.detailPath !== undefined ? { detailPath: opts.detailPath } : {}),
+      ...(opts?.analysisThreadId !== undefined ? { analysisThreadId: opts.analysisThreadId } : {}),
+      ...(opts?.incrementRunCount ? { runCount: existing.runCount + 1 } : {}),
+    };
+    return updateTaskFields(id, patch, nowIso);
+  };
+
+  const deleteTask = (id: string): boolean => {
+    const trimmed = id.trim();
+    if (!trimmed) return false;
+    const result = ensureDb().prepare("DELETE FROM personal_tasks WHERE id = ?").run(trimmed);
+    return Number(result.changes ?? 0) > 0;
+  };
+
+  const replaceAllTasks = (tasks: ReadonlyArray<PersonalTask>): void => {
+    const conn = ensureDb();
+    conn.exec("BEGIN IMMEDIATE");
+    try {
+      conn.exec("DELETE FROM personal_tasks");
+      for (const task of tasks) {
+        writeTaskRow(conn, task);
+      }
+      conn.exec("COMMIT");
+    } catch (error) {
+      conn.exec("ROLLBACK");
+      throw error;
+    }
+  };
+
+  const listDueAutoTasks = (nowIso: string, limit?: number): ReadonlyArray<PersonalTask> => {
+    const nowMs = parseTimestampMs(nowIso);
+    if (nowMs === null) {
+      return [];
+    }
+    const rows = ensureDb()
+      .prepare(
+        `
+        SELECT * FROM personal_tasks
+        WHERE trigger_mode = 'auto'
+          AND status IN ('pending', 'snoozed')
+        ORDER BY
+          CASE priority
+            WHEN 'high' THEN 0
+            WHEN 'medium' THEN 1
+            ELSE 2
+          END ASC,
+          COALESCE(next_run_at, remind_at, created_at) ASC,
+          rowid ASC
+      `,
+      )
+      .all() as unknown as Array<PersonalTaskRow>;
+
+    const tasks = rows.map(rowToPersonalTask).filter((task) => {
+      if (isExpiredAt(task.expiresAt, nowMs)) {
+        return false;
+      }
+      if (task.reminded && task.actionKind === "remind") {
+        return false;
+      }
+      if (task.status === "snoozed") {
+        const nextMs = parseTimestampMs(task.nextRunAt);
+        return nextMs !== null && nextMs <= nowMs;
+      }
+      if (task.nextRunAt !== null) {
+        const nextMs = parseTimestampMs(task.nextRunAt);
+        if (nextMs === null || nextMs > nowMs) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    if (limit !== undefined && Number.isFinite(limit) && limit > 0) {
+      return tasks.slice(0, Math.trunc(limit));
+    }
+    return tasks;
+  };
+
+  const listDueBannerTasks = (nowIso: string): ReadonlyArray<PersonalTask> => {
+    const nowMs = parseTimestampMs(nowIso);
+    if (nowMs === null) {
+      return [];
+    }
+
+    const rows = ensureDb()
+      .prepare(
+        `
+        SELECT * FROM personal_tasks
+        WHERE status IN ('pending', 'ready', 'snoozed')
+          AND reminded = 0
+          AND delivered_inbox_external_id IS NULL
+      `,
+      )
+      .all() as unknown as Array<PersonalTaskRow>;
+
+    const due = rows.map(rowToPersonalTask).filter((task) => {
+      if (isExpiredAt(task.expiresAt, nowMs)) {
+        return false;
+      }
+      if (task.remindAt !== null) {
+        const remindMs = parseTimestampMs(task.remindAt);
+        return remindMs !== null && remindMs <= nowMs;
+      }
+      return task.priority === "high";
+    });
+
+    due.sort((a, b) => {
+      const priorityDiff = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+      if (priorityDiff !== 0) {
+        return priorityDiff;
+      }
+      const aTime = parseTimestampMs(a.remindAt ?? a.createdAt) ?? 0;
+      const bTime = parseTimestampMs(b.remindAt ?? b.createdAt) ?? 0;
+      if (aTime !== bTime) {
+        return aTime - bTime;
+      }
+      const aCreated = parseTimestampMs(a.createdAt) ?? 0;
+      const bCreated = parseTimestampMs(b.createdAt) ?? 0;
+      if (aCreated !== bCreated) {
+        return aCreated - bCreated;
+      }
+      return a.id.localeCompare(b.id);
+    });
+
+    return due;
+  };
+
+  const recordHeartbeatRun = (run: HeartbeatRunInput): HeartbeatRunRecord => {
+    const conn = ensureDb();
+    const sanitizedError = sanitizeOptionalString(run.error).text;
+    const stmt = conn.prepare(`
+      INSERT INTO heartbeat_runs (
+        ran_at,
+        outcome,
+        inbox_delta,
+        tasks_due,
+        triage_actions_json,
+        model,
+        input_tokens,
+        output_tokens,
+        tokens_estimated,
+        duration_ms,
+        error
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const result = stmt.run(
+      run.ranAt,
+      run.outcome,
+      Math.max(0, Math.trunc(run.inboxDelta ?? 0)),
+      Math.max(0, Math.trunc(run.tasksDue ?? 0)),
+      run.triageActionsJson ?? null,
+      run.model ?? null,
+      Math.max(0, Math.trunc(run.inputTokens ?? 0)),
+      Math.max(0, Math.trunc(run.outputTokens ?? 0)),
+      run.tokensEstimated ? 1 : 0,
+      Math.max(0, Math.trunc(run.durationMs ?? 0)),
+      sanitizedError,
+    );
+    const insertedId = Number(result.lastInsertRowid);
+    const row = conn.prepare("SELECT * FROM heartbeat_runs WHERE id = ?").get(insertedId) as
+      | HeartbeatRunRow
+      | undefined;
+    if (!row) {
+      return {
+        id: insertedId,
+        ranAt: run.ranAt,
+        outcome: run.outcome,
+        inboxDelta: Math.max(0, Math.trunc(run.inboxDelta ?? 0)),
+        tasksDue: Math.max(0, Math.trunc(run.tasksDue ?? 0)),
+        triageActionsJson: run.triageActionsJson ?? null,
+        model: run.model ?? null,
+        inputTokens: Math.max(0, Math.trunc(run.inputTokens ?? 0)),
+        outputTokens: Math.max(0, Math.trunc(run.outputTokens ?? 0)),
+        tokensEstimated: Boolean(run.tokensEstimated),
+        durationMs: Math.max(0, Math.trunc(run.durationMs ?? 0)),
+        error: sanitizedError,
+      };
+    }
+    return rowToHeartbeatRun(row);
+  };
+
+  const getHeartbeatStats = (
+    nowIso: string,
+    recentLimit = DEFAULT_RECENT_HEARTBEAT_LIMIT,
+  ): HeartbeatStatsSummary => {
+    const conn = ensureDb();
+    const nowMs = parseTimestampMs(nowIso);
+    const clampedRecentLimit = Math.max(
+      1,
+      Math.min(
+        100,
+        Math.trunc(Number.isFinite(recentLimit) ? recentLimit : DEFAULT_RECENT_HEARTBEAT_LIMIT),
+      ),
+    );
+
+    const recentRows = conn
+      .prepare("SELECT * FROM heartbeat_runs ORDER BY ran_at DESC, id DESC LIMIT ?")
+      .all(clampedRecentLimit) as unknown as Array<HeartbeatRunRow>;
+    const recentRuns = recentRows.map(rowToHeartbeatRun);
+
+    if (nowMs === null) {
+      return {
+        last24h: emptyWindowStats(),
+        last7d: emptyWindowStats(),
+        recentRuns,
+      };
+    }
+
+    const cutoff7dMs = nowMs - 7 * 24 * 60 * 60 * 1000;
+    const cutoff24hMs = nowMs - 24 * 60 * 60 * 1000;
+    const cutoff7dIso = DateTime.formatIso(DateTime.makeUnsafe(cutoff7dMs));
+
+    const windowRows = conn
+      .prepare("SELECT * FROM heartbeat_runs WHERE ran_at >= ? ORDER BY ran_at DESC, id DESC")
+      .all(cutoff7dIso) as unknown as Array<HeartbeatRunRow>;
+
+    const runs7d: Array<HeartbeatRunRecord> = [];
+    const runs24h: Array<HeartbeatRunRecord> = [];
+    for (const row of windowRows) {
+      const record = rowToHeartbeatRun(row);
+      const ranMs = parseTimestampMs(record.ranAt);
+      if (ranMs === null || ranMs > nowMs) continue;
+      if (ranMs >= cutoff7dMs) {
+        runs7d.push(record);
+      }
+      if (ranMs >= cutoff24hMs) {
+        runs24h.push(record);
+      }
+    }
+
+    return {
+      last24h: computeWindowStats(runs24h),
+      last7d: computeWindowStats(runs7d),
+      recentRuns,
+    };
+  };
+
+  const getKv = (key: string): string | null => {
+    const row = ensureDb().prepare("SELECT value FROM personal_kv WHERE key = ?").get(key) as
+      | KvRow
+      | undefined;
+    return row ? row.value : null;
+  };
+
+  const setKv = (key: string, value: string, nowIso: string): void => {
+    ensureDb()
+      .prepare(
+        `
+        INSERT INTO personal_kv (key, value, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET
+          value = excluded.value,
+          updated_at = excluded.updated_at
+      `,
+      )
+      .run(key, value, nowIso);
+  };
+
+  const close = (): void => {
+    if (db !== null) {
+      db.close();
+      db = null;
+    }
+  };
+
+  return {
+    dbPath,
+    listTasks,
+    listTasksInInsertionOrder,
+    getTask,
+    getTaskBySourceRef,
+    getTaskByDeliveredInboxExternalId,
+    upsertTask,
+    upsertTaskDetailed,
+    updateTaskFields,
+    updateTaskStatus,
+    deleteTask,
+    replaceAllTasks,
+    listDueAutoTasks,
+    listDueBannerTasks,
+    recordHeartbeatRun,
+    getHeartbeatStats,
+    getKv,
+    setKv,
+    close,
+  };
+}

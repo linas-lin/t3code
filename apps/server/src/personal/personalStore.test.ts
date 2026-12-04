@@ -68,6 +68,7 @@ const withTempStore = <A, E>(
     const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-personal-store-" });
     const paths = derivePersonalPaths(baseDir, path);
     const store = createPersonalStore({ paths, fs, path, spawner });
+    yield* Effect.addFinalizer(() => Effect.sync(() => store.close()));
     return yield* body(store, baseDir);
   }).pipe(Effect.provide(NodeServices.layer));
 
@@ -95,10 +96,20 @@ describe("personalStore", () => {
 
         assert.isTrue(yield* fs.exists(store.paths.guardrailsPath));
         assert.isTrue(yield* fs.exists(store.paths.profilePath));
-        assert.isTrue(yield* fs.exists(store.paths.workingPath));
+        assert.isTrue(yield* fs.exists(store.paths.tasksDbPath));
+        assert.isFalse(yield* fs.exists(store.paths.workingPath));
         assert.isTrue(yield* fs.exists(path.join(store.paths.lessonsDir, "global.md")));
         assert.isTrue(yield* fs.exists(store.paths.statePath));
         assert.isTrue(yield* fs.exists(path.join(store.paths.personalDir, ".git")));
+
+        const gitignore = yield* fs.readFileString(
+          path.join(store.paths.personalDir, ".gitignore"),
+        );
+        assert.include(gitignore, "personal.db");
+        assert.include(gitignore, "personal.db-wal");
+        assert.include(gitignore, "personal.db-shm");
+        assert.include(gitignore, "briefs/");
+        assert.include(gitignore, "working.md.migrated.bak");
 
         const guardrails = yield* store.readGuardrails();
         assert.include(guardrails, "后台自主与对外边界");
@@ -198,7 +209,7 @@ describe("personalStore", () => {
     ),
   );
 
-  it.effect("removes scheduled reminders on update and returns the updated item", () =>
+  it.effect("updates scheduled reminders in personal.db and clears them from due reminders", () =>
     withTempStore((store) =>
       Effect.gen(function* () {
         const updatedAt = "2026-11-30T10:00:00.000Z";
@@ -211,11 +222,16 @@ describe("personalStore", () => {
         for (const [action, status] of actions) {
           const { item } = yield* store.upsertWorkingItem({
             remindAt: "2026-11-30T09:30:00.000Z",
-            summary: "查看发布单",
+            summary: `查看发布单-${action}`,
           });
+          assert.isTrue(
+            (yield* store.listDueReminders(updatedAt)).some((due) => due.id === item.id),
+          );
           const updated = yield* store.updateWorkingItemStatus(item.id, action);
           assert.deepStrictEqual(updated, { ...item, status, reminded: true, updatedAt });
-          assert.deepStrictEqual(yield* store.readWorkingItems(), []);
+          assert.isFalse(
+            (yield* store.listDueReminders(updatedAt)).some((due) => due.id === item.id),
+          );
         }
       }),
     ),

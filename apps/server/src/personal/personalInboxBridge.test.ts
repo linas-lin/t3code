@@ -1,0 +1,408 @@
+import { it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { describe, expect } from "vite-plus/test";
+
+import type * as PluginService from "../plugins/PluginService.ts";
+import {
+  canAutoCloseInboxItem,
+  createPersonalInboxBridge,
+  MAX_CLOSE_REASON_CHARS,
+  PERSONAL_AGENT_INBOX_SOURCE,
+  type InboxItemView,
+} from "./personalInboxBridge.ts";
+
+function makeInboxItem(overrides?: Partial<InboxItemView>): InboxItemView {
+  return {
+    id: 101,
+    externalId: "ext-101",
+    source: "github-assist",
+    kind: "pr",
+    title: "FYI: Dependabot bump",
+    summary: "Minor patch update",
+    url: null,
+    actor: null,
+    occurredAt: null,
+    payload: null,
+    lane: "fyi",
+    priority: "normal",
+    audience: "me",
+    status: "open",
+    surfaces: ["inbox"],
+    tone: "neutral",
+    expiresAt: null,
+    target: null,
+    pinned: false,
+    snoozeUntil: null,
+    closeReason: null,
+    closedBy: null,
+    closedReasonDetail: null,
+    scope: null,
+    createdAt: "2026-04-20T08:00:00.000Z",
+    updatedAt: "2026-04-20T09:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function makeMockPluginService(
+  endpoint: { readonly host: string; readonly port: number; readonly token: string } | "fail",
+) {
+  return Option.some({
+    ensureBackendReady: () =>
+      endpoint === "fail"
+        ? Effect.fail({ message: "ct-inbox plugin not installed" })
+        : Effect.succeed(endpoint),
+  } as unknown as PluginService.PluginService["Service"]);
+}
+
+describe("personalInboxBridge", () => {
+  describe("canAutoCloseInboxItem hard guardrail", () => {
+    it("blocks personal-agent own items, high priority, pinned, and action+me items", () => {
+      expect(
+        canAutoCloseInboxItem(makeInboxItem({ source: PERSONAL_AGENT_INBOX_SOURCE, lane: "fyi" })),
+      ).toMatchObject({ allowed: false, reason: expect.stringContaining("personal-agent") });
+
+      expect(
+        canAutoCloseInboxItem(makeInboxItem({ priority: "high", lane: "fyi", audience: "team" })),
+      ).toMatchObject({ allowed: false, reason: expect.stringContaining("high") });
+
+      expect(
+        canAutoCloseInboxItem(makeInboxItem({ pinned: true, lane: "fyi", priority: "low" })),
+      ).toMatchObject({ allowed: false, reason: expect.stringContaining("pinned") });
+
+      expect(
+        canAutoCloseInboxItem(makeInboxItem({ lane: "action", audience: "me", priority: "low" })),
+      ).toMatchObject({ allowed: false, reason: expect.stringContaining("action") });
+    });
+
+    it("allows fyi, low-priority non-personal-action, and non-me audience items", () => {
+      expect(
+        canAutoCloseInboxItem(makeInboxItem({ lane: "fyi", priority: "normal", audience: "me" })),
+      ).toEqual({ allowed: true });
+
+      expect(
+        canAutoCloseInboxItem(makeInboxItem({ lane: "action", priority: "low", audience: "team" })),
+      ).toEqual({ allowed: true });
+
+      expect(
+        canAutoCloseInboxItem(
+          makeInboxItem({ lane: "action", priority: "normal", audience: "broadcast" }),
+        ),
+      ).toEqual({ allowed: true });
+    });
+  });
+
+  it.effect("degrades gracefully when PluginService is absent or ct-inbox backend fails", () =>
+    Effect.gen(function* () {
+      const bridgeNone = createPersonalInboxBridge({ pluginService: Option.none() });
+      expect(yield* bridgeNone.fetchExternalOpenDelta(null)).toEqual({
+        available: false,
+        items: [],
+      });
+      expect(yield* bridgeNone.fetchAgentItems()).toEqual({ available: false, items: [] });
+      expect(yield* bridgeNone.fetchRecentlyReopenedFeedback(null)).toEqual({
+        available: false,
+        feedback: [],
+      });
+      expect(
+        yield* bridgeNone.ingestItems([{ externalId: "x", kind: "reminder", title: "Reminder" }]),
+      ).toMatchObject({ available: false, ok: false });
+
+      const bridgeFailed = createPersonalInboxBridge({
+        pluginService: makeMockPluginService("fail"),
+      });
+      expect(yield* bridgeFailed.fetchExternalOpenDelta("2026-04-20T00:00:00.000Z")).toEqual({
+        available: false,
+        items: [],
+      });
+    }),
+  );
+
+  it.effect(
+    "enforces hard guardrail before HTTP in closeItemAsAgent and trims reason to 300 chars",
+    () =>
+      Effect.gen(function* () {
+        const calls: Array<{
+          url: string;
+          method?: string;
+          headers?: NonNullable<Parameters<typeof globalThis.fetch>[1]>["headers"];
+          body?: string;
+        }> = [];
+        const mockFetch: typeof globalThis.fetch = async (input, init) => {
+          calls.push({
+            url: String(input),
+            ...(init?.method ? { method: init.method } : {}),
+            ...(init?.headers ? { headers: init.headers } : {}),
+            ...(typeof init?.body === "string" ? { body: init.body } : {}),
+          });
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        };
+
+        const bridge = createPersonalInboxBridge({
+          pluginService: makeMockPluginService({ host: "127.0.0.1", port: 4999, token: "tok-xyz" }),
+          fetch: mockFetch,
+        });
+
+        const blockedRes = yield* bridge.closeItemAsAgent(
+          makeInboxItem({ id: 55, lane: "action", audience: "me", priority: "normal" }),
+          "done",
+          "LLM wrongly tried to close this",
+        );
+        expect(blockedRes.closed).toBe(false);
+        expect(blockedRes.blocked).toBe(true);
+        expect(calls).toHaveLength(0);
+
+        const longReason = "a".repeat(500);
+        const allowedRes = yield* bridge.closeItemAsAgent(
+          makeInboxItem({ id: 56, lane: "fyi", audience: "me", priority: "low" }),
+          "mute",
+          longReason,
+        );
+        expect(allowedRes).toEqual({ available: true, closed: true, blocked: false });
+        expect(calls).toHaveLength(1);
+        expect(calls[0]?.url).toBe("http://127.0.0.1:4999/api/items/56/action");
+        const headers = calls[0]?.headers as Record<string, string>;
+        expect(headers.authorization).toBe("Bearer tok-xyz");
+        expect(headers["x-ct-plugin-token"]).toBe("tok-xyz");
+        const parsedBody = JSON.parse(calls[0]!.body!) as {
+          action: string;
+          actor: string;
+          reason: string;
+        };
+        expect(parsedBody.action).toBe("mute");
+        expect(parsedBody.actor).toBe("personal-agent");
+        expect(parsedBody.reason.length).toBe(MAX_CLOSE_REASON_CHARS);
+      }),
+  );
+
+  it.effect(
+    "fetches external open delta, agent items, and parses reopenedFromActor negative feedback",
+    () =>
+      Effect.gen(function* () {
+        const requestedUrls: Array<string> = [];
+        const mockFetch: typeof globalThis.fetch = async (input) => {
+          const url = String(input);
+          requestedUrls.push(url);
+          if (url.includes("/api/items/201/events")) {
+            return new Response(
+              JSON.stringify({
+                events: [
+                  {
+                    id: 1,
+                    itemId: 201,
+                    type: "user_reopen",
+                    detail: JSON.stringify({ reopenedFromActor: "personal-agent" }),
+                    at: "2026-04-20T09:50:00.000Z", // older than cursor
+                  },
+                  {
+                    id: 2,
+                    itemId: 201,
+                    type: "user_reopen",
+                    detail: JSON.stringify({ reopenedFromActor: "user" }),
+                    at: "2026-04-20T10:05:00.000Z", // not agent-closed
+                  },
+                  {
+                    id: 3,
+                    itemId: 201,
+                    type: "user_reopen",
+                    detail: JSON.stringify({ reopenedFromActor: "personal-agent" }),
+                    at: "2026-04-20T10:10:00.000Z", // matches!
+                  },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.includes("source=personal-agent")) {
+            return new Response(
+              JSON.stringify({
+                items: [
+                  makeInboxItem({
+                    id: 301,
+                    externalId: "personal-task:t-1",
+                    source: "personal-agent",
+                    status: "closed",
+                    closeReason: "done",
+                  }),
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              items: [
+                makeInboxItem({
+                  id: 201,
+                  source: "slack-assist",
+                  title: "Incident alert in #ops",
+                  updatedAt: "2026-04-20T10:10:00.000Z",
+                }),
+              ],
+            }),
+            { status: 200 },
+          );
+        };
+
+        const bridge = createPersonalInboxBridge({
+          pluginService: makeMockPluginService({ host: "127.0.0.1", port: 4999, token: "t" }),
+          fetch: mockFetch,
+        });
+
+        const delta = yield* bridge.fetchExternalOpenDelta("2026-04-20T10:00:00.000Z");
+        expect(delta.available).toBe(true);
+        expect(delta.items).toHaveLength(1);
+        expect(requestedUrls[0]).toContain("excludeSource=personal-agent");
+        expect(requestedUrls[0]).toContain("status=open");
+        expect(requestedUrls[0]).toContain("updatedAfter=2026-04-20T10%3A00%3A00.000Z");
+
+        const agentItems = yield* bridge.fetchAgentItems();
+        expect(agentItems.available).toBe(true);
+        expect(agentItems.items[0]?.externalId).toBe("personal-task:t-1");
+
+        const reopen = yield* bridge.fetchRecentlyReopenedFeedback(
+          "2026-04-20T10:00:00.000Z",
+          delta.items,
+        );
+        expect(reopen.available).toBe(true);
+        expect(reopen.feedback).toHaveLength(1);
+        expect(reopen.feedback[0]).toMatchObject({
+          eventId: 3,
+          reopenedAt: "2026-04-20T10:10:00.000Z",
+        });
+        expect(reopen.feedback[0]?.item.id).toBe(201);
+      }),
+  );
+
+  it.effect(
+    "ingests items with enforced personal-agent source, valid surfaces, target, actions, and attachments",
+    () =>
+      Effect.gen(function* () {
+        let sentBody: unknown = null;
+        const mockFetch: typeof globalThis.fetch = async (_input, init) => {
+          sentBody = JSON.parse(String(init?.body ?? "{}"));
+          return new Response(JSON.stringify({ inserted: 1, updated: 0, unchanged: 0 }), {
+            status: 200,
+          });
+        };
+
+        const bridge = createPersonalInboxBridge({
+          pluginService: makeMockPluginService({ host: "127.0.0.1", port: 4999, token: "t" }),
+          fetch: mockFetch,
+        });
+
+        const res = yield* bridge.ingestItems([
+          {
+            externalId: "personal-task:abc",
+            kind: "brief",
+            title: "Analysis ready",
+            summary: "Summary text",
+            markdown: "## Full Report\nDetails",
+            lane: "fyi",
+            priority: "normal",
+            tone: "info",
+            surfaces: ["inbox", "threadPanel"],
+            target: { projectId: "p-1", threadId: "th-1" },
+            actions: [
+              {
+                id: "open-analysis",
+                label: "查看分析会话",
+                kind: "focus_thread",
+                threadId: "th-2",
+              },
+            ],
+            attachments: [
+              { name: "analysis.md", mime: "text/markdown", path: "/tmp/brief.md", kind: "file" },
+            ],
+          },
+        ]);
+
+        expect(res).toEqual({ available: true, ok: true, inserted: 1, updated: 0, unchanged: 0 });
+        const payload = sentBody as { items: ReadonlyArray<Record<string, unknown>> };
+        expect(payload.items).toHaveLength(1);
+        expect(payload.items[0]).toMatchObject({
+          externalId: "personal-task:abc",
+          source: "personal-agent",
+          kind: "brief",
+          title: "Analysis ready",
+          summary: "Summary text",
+          payload: "## Full Report\nDetails",
+          surfaces: ["inbox", "threadPanel"],
+          target: { projectId: "p-1", threadId: "th-1" },
+          actions: [
+            { id: "open-analysis", label: "查看分析会话", kind: "focus_thread", threadId: "th-2" },
+          ],
+          attachments: [
+            { name: "analysis.md", mime: "text/markdown", path: "/tmp/brief.md", kind: "file" },
+          ],
+        });
+      }),
+  );
+
+  it.effect(
+    "maps ct-inbox IngestResult created/reopened/ignored counts and marks all-rejected HTTP 200 as ok: false",
+    () =>
+      Effect.gen(function* () {
+        let callIndex = 0;
+        const mockFetch: typeof globalThis.fetch = async () => {
+          callIndex += 1;
+          if (callIndex === 1) {
+            return new Response(
+              JSON.stringify({
+                created: 1,
+                updated: 1,
+                reopened: 1,
+                ignored: 2,
+                resolved: 0,
+                rejected: [],
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              created: 0,
+              updated: 0,
+              reopened: 0,
+              ignored: 0,
+              resolved: 0,
+              rejected: [{ index: 0, error: "attachment path denied" }],
+            }),
+            { status: 200 },
+          );
+        };
+
+        const bridge = createPersonalInboxBridge({
+          pluginService: makeMockPluginService({ host: "127.0.0.1", port: 4999, token: "t" }),
+          fetch: mockFetch,
+        });
+
+        const okRes = yield* bridge.ingestItems([
+          { externalId: "ext-1", kind: "reminder", title: "Valid item" },
+        ]);
+        expect(okRes).toEqual({
+          available: true,
+          ok: true,
+          inserted: 1,
+          updated: 2,
+          unchanged: 2,
+        });
+
+        const rejectedRes = yield* bridge.ingestItems([
+          { externalId: "ext-2", kind: "brief", title: "Bad attachment" },
+        ]);
+        expect(rejectedRes).toEqual({
+          available: true,
+          ok: false,
+          inserted: 0,
+          updated: 0,
+          unchanged: 0,
+          rejectedCount: 1,
+          error: "attachment path denied",
+        });
+      }),
+  );
+});

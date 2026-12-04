@@ -25,6 +25,102 @@ export const WorkingItem = Schema.Struct({
 });
 export type WorkingItem = typeof WorkingItem.Type;
 
+export const PersonalTaskSource = Schema.Literals([
+  "inbox",
+  "reflection",
+  "user",
+  "migrated_working",
+]);
+export type PersonalTaskSource = typeof PersonalTaskSource.Type;
+
+export const PersonalTaskTriggerMode = Schema.Literals(["auto", "on_chat"]);
+export type PersonalTaskTriggerMode = typeof PersonalTaskTriggerMode.Type;
+
+export const PersonalTaskActionKind = Schema.Literals(["remind", "analyze"]);
+export type PersonalTaskActionKind = typeof PersonalTaskActionKind.Type;
+
+export const PersonalTaskStatus = Schema.Literals([
+  "pending",
+  "running",
+  "ready",
+  "snoozed",
+  "done",
+  "dismissed",
+]);
+export type PersonalTaskStatus = typeof PersonalTaskStatus.Type;
+
+export const PersonalTask = Schema.Struct({
+  id: Schema.String,
+  source: PersonalTaskSource,
+  sourceRef: Schema.NullOr(Schema.String),
+  title: Schema.String,
+  detail: Schema.String,
+  scope: Schema.String,
+  keywords: Schema.Array(Schema.String),
+  triggerMode: PersonalTaskTriggerMode,
+  actionKind: PersonalTaskActionKind,
+  priority: WorkingPriority,
+  status: PersonalTaskStatus,
+  reminded: Schema.Boolean,
+  remindAt: Schema.NullOr(Schema.String),
+  expiresAt: Schema.NullOr(Schema.String),
+  nextRunAt: Schema.NullOr(Schema.String),
+  cooldownMinutes: Schema.Number,
+  runCount: Schema.Number,
+  lastRunAt: Schema.NullOr(Schema.String),
+  lastError: Schema.NullOr(Schema.String),
+  preparedBrief: Schema.NullOr(Schema.String),
+  detailPath: Schema.NullOr(Schema.String),
+  sourceThreadIds: Schema.Array(Schema.String),
+  analysisThreadId: Schema.NullOr(Schema.String),
+  inboxSource: Schema.NullOr(Schema.String),
+  inboxExternalId: Schema.NullOr(Schema.String),
+  inboxItemId: Schema.NullOr(Schema.Number),
+  deliveredInboxExternalId: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+export type PersonalTask = typeof PersonalTask.Type;
+
+export const HeartbeatOutcome = Schema.Literals(["noop", "triage", "analyzed", "error"]);
+export type HeartbeatOutcome = typeof HeartbeatOutcome.Type;
+
+export const HeartbeatRunRecord = Schema.Struct({
+  id: Schema.Number,
+  ranAt: Schema.String,
+  outcome: HeartbeatOutcome,
+  inboxDelta: Schema.Number,
+  tasksDue: Schema.Number,
+  triageActionsJson: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+  inputTokens: Schema.Number,
+  outputTokens: Schema.Number,
+  tokensEstimated: Schema.Boolean,
+  durationMs: Schema.Number,
+  error: Schema.NullOr(Schema.String),
+});
+export type HeartbeatRunRecord = typeof HeartbeatRunRecord.Type;
+
+export const HeartbeatWindowStats = Schema.Struct({
+  totalRuns: Schema.Number,
+  noopRuns: Schema.Number,
+  triageRuns: Schema.Number,
+  analyzedRuns: Schema.Number,
+  errorRuns: Schema.Number,
+  totalInputTokens: Schema.Number,
+  totalOutputTokens: Schema.Number,
+  autoClosedCount: Schema.Number,
+  pushedInboxCount: Schema.Number,
+});
+export type HeartbeatWindowStats = typeof HeartbeatWindowStats.Type;
+
+export const HeartbeatStatsSummary = Schema.Struct({
+  last24h: HeartbeatWindowStats,
+  last7d: HeartbeatWindowStats,
+  recentRuns: Schema.Array(HeartbeatRunRecord),
+});
+export type HeartbeatStatsSummary = typeof HeartbeatStatsSummary.Type;
+
 export const ThreadReflectionCursor = Schema.Struct({
   lastMessageCount: Schema.Number,
   lastUpdatedAt: Schema.String,
@@ -67,6 +163,7 @@ export const PersonalContextBuildInput = Schema.Struct({
   threadId: Schema.String,
   projectSlug: Schema.optional(Schema.NullOr(Schema.String)),
   projectTitle: Schema.optional(Schema.NullOr(Schema.String)),
+  userPrompt: Schema.optional(Schema.NullOr(Schema.String)),
   nowIso: Schema.String,
   maxBytes: Schema.optional(Schema.Number),
 });
@@ -165,4 +262,91 @@ export interface ReflectionUpdatesResult {
   readonly updatedFiles: ReadonlyArray<string>;
   readonly redactedCount: number;
   readonly state: PersonalState;
+}
+
+export interface PersonalTaskUpsertInput {
+  readonly id?: string | undefined;
+  readonly source?: PersonalTaskSource | undefined;
+  readonly sourceRef?: string | null | undefined;
+  readonly title: string;
+  readonly detail?: string | undefined;
+  readonly scope?: string | null | undefined;
+  readonly keywords?: ReadonlyArray<string> | undefined;
+  readonly triggerMode?: PersonalTaskTriggerMode | undefined;
+  readonly actionKind?: PersonalTaskActionKind | undefined;
+  readonly priority?: WorkingPriority | undefined;
+  readonly status?: PersonalTaskStatus | undefined;
+  readonly reminded?: boolean | undefined;
+  readonly remindAt?: string | null | undefined;
+  readonly expiresAt?: string | null | undefined;
+  readonly nextRunAt?: string | null | undefined;
+  readonly cooldownMinutes?: number | undefined;
+  readonly runCount?: number | undefined;
+  readonly lastRunAt?: string | null | undefined;
+  readonly lastError?: string | null | undefined;
+  readonly preparedBrief?: string | null | undefined;
+  readonly detailPath?: string | null | undefined;
+  readonly sourceThreadIds?: ReadonlyArray<string> | undefined;
+  readonly analysisThreadId?: string | null | undefined;
+  readonly inboxSource?: string | null | undefined;
+  readonly inboxExternalId?: string | null | undefined;
+  readonly inboxItemId?: number | null | undefined;
+  readonly deliveredInboxExternalId?: string | null | undefined;
+  readonly createdAt?: string | undefined;
+  readonly updatedAt?: string | undefined;
+}
+
+export interface PersonalTaskPatchInput {
+  readonly source?: PersonalTaskSource | undefined;
+  readonly sourceRef?: string | null | undefined;
+  readonly title?: string | undefined;
+  readonly detail?: string | undefined;
+  readonly scope?: string | null | undefined;
+  readonly keywords?: ReadonlyArray<string> | undefined;
+  readonly triggerMode?: PersonalTaskTriggerMode | undefined;
+  readonly actionKind?: PersonalTaskActionKind | undefined;
+  readonly priority?: WorkingPriority | undefined;
+  readonly status?: PersonalTaskStatus | undefined;
+  readonly reminded?: boolean | undefined;
+  readonly remindAt?: string | null | undefined;
+  readonly expiresAt?: string | null | undefined;
+  readonly nextRunAt?: string | null | undefined;
+  readonly cooldownMinutes?: number | undefined;
+  readonly runCount?: number | undefined;
+  readonly lastRunAt?: string | null | undefined;
+  readonly lastError?: string | null | undefined;
+  readonly preparedBrief?: string | null | undefined;
+  readonly detailPath?: string | null | undefined;
+  readonly sourceThreadIds?: ReadonlyArray<string> | undefined;
+  readonly analysisThreadId?: string | null | undefined;
+  readonly inboxSource?: string | null | undefined;
+  readonly inboxExternalId?: string | null | undefined;
+  readonly inboxItemId?: number | null | undefined;
+  readonly deliveredInboxExternalId?: string | null | undefined;
+}
+
+export interface PersonalTaskListFilter {
+  readonly status?: PersonalTaskStatus | ReadonlyArray<PersonalTaskStatus> | undefined;
+  readonly scope?: string | null | undefined;
+  readonly source?: PersonalTaskSource | ReadonlyArray<PersonalTaskSource> | undefined;
+  readonly triggerMode?: PersonalTaskTriggerMode | undefined;
+  readonly actionKind?: PersonalTaskActionKind | undefined;
+  readonly priority?: WorkingPriority | undefined;
+  readonly includeClosed?: boolean | undefined;
+  readonly includeGlobal?: boolean | undefined;
+  readonly limit?: number | undefined;
+}
+
+export interface HeartbeatRunInput {
+  readonly ranAt: string;
+  readonly outcome: HeartbeatOutcome;
+  readonly inboxDelta?: number | undefined;
+  readonly tasksDue?: number | undefined;
+  readonly triageActionsJson?: string | null | undefined;
+  readonly model?: string | null | undefined;
+  readonly inputTokens?: number | undefined;
+  readonly outputTokens?: number | undefined;
+  readonly tokensEstimated?: boolean | undefined;
+  readonly durationMs?: number | undefined;
+  readonly error?: string | null | undefined;
 }

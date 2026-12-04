@@ -2,11 +2,18 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 
 import { GLOBAL_MEMORY_SCOPE, normalizeMemoryScope, toProjectSlug } from "./personalPaths.ts";
-import type { PersonalContextBuildInput, WorkingItem, WorkingPriority } from "./personalTypes.ts";
+import type {
+  PersonalContextBuildInput,
+  PersonalTask,
+  WorkingItem,
+  WorkingPriority,
+} from "./personalTypes.ts";
 
 export const DEFAULT_PERSONAL_CONTEXT_MAX_BYTES = 5600;
 export const DEFAULT_READ_ONLY_PREFERENCES_MAX_BYTES = 2400;
 const MAX_ACTIVE_WORKING_ITEMS = 2;
+const MAX_RELEVANT_PERSONAL_TASKS = 3;
+const MAX_PREPARED_BRIEF_INLINE_CHARS = 220;
 const MAX_LESSON_INDEX_ITEMS = 7;
 const MAX_PROJECT_LESSON_INDEX_ITEMS = 4;
 const MAX_LESSON_CUE_CHARS = 56;
@@ -24,14 +31,14 @@ const PAUSE_DIRECTIVE_PATTERN =
 const LESSON_BULLET_PATTERN = /^(?:[-*+]\s+|\d+\.\s+)(.+)$/;
 
 const PROTOCOL_SECTION = `[发言协议]
-默认直接回答正事、零闲聊、不复述已知偏好。若用户请求明显偏离下方【当前重心】、撞上明确暂缓/不做项、或触发【取舍原则】中的已知反例，先用 1~2 句直接提问或质疑确认（讲清依据，不当杠精），确认后再推进。仅当下方待跟进事项与当前话题高度相关且未提醒时，末尾用 1~2 行 P.S. 带过并立刻调 personal_working_update 标记 reminded；必达提醒（high 优先级或带 remindAt 的定时提醒）由界面提醒横幅持久展示，不通过 P.S. 播报。命中经验索引时先调 personal_memory_search 查全文。遇到用户明确纠偏、新长期偏好、取舍原则或当前重心变化、暂停提醒（写入 \`- Pause: <all|scope> until YYYY-MM-DD\` 到 guardrails）或高价值可复用踩坑时，回复前先调 personal_memory_note 立即落盘（若推翻旧偏好请注明「覆盖旧偏好：…」，不记流水账）。用户要求未来某时间提醒时，通过 personal_memory_note(target="working", remindAt="<ISO>", ...) 记录。`;
+默认直接回答正事、零闲聊、不复述已知偏好。若用户请求明显偏离下方【当前重心】、撞上明确暂缓/不做项、或触发【取舍原则】中的已知反例，先用 1~2 句直接提问或质疑确认（讲清依据，不当杠精），确认后再推进。下方待跟进事项中：[已预分析] 且与当前话题相关时可直接共享结论（必要时提示详报路径）；[按需分析: 可调 personal_task_trigger] 可在不阻塞主回复前提下触发后台只读分析；[待跟进] 仅在高度相关且未提醒时末尾用 1~2 行 P.S. 带过并立刻调 personal_working_update 标记 reminded；必达提醒（high 优先级或带 remindAt 的定时提醒）由界面提醒横幅持久展示，不通过 P.S. 播报。命中经验索引时先调 personal_memory_search 查全文。遇到用户明确纠偏、新长期偏好、取舍原则或当前重心变化、暂停提醒（写入 \`- Pause: <all|scope> until YYYY-MM-DD\` 到 guardrails）或高价值可复用踩坑时，回复前先调 personal_memory_note 立即落盘（若推翻旧偏好请注明「覆盖旧偏好：…」，不记流水账）。用户要求未来某时间提醒时，通过 personal_memory_note(target="working", remindAt="<ISO>", ...) 记录。`;
 
 const TOOLS_SECTION = `[个人记忆工具]
-- personal_memory_search：按关键词/scope 检索长期记忆与经验。
+- personal_memory_search：按关键词/scope 检索长期记忆、任务与经验。
 - personal_memory_note：记录 guardrails / profile / lesson / working。
 - personal_working_update：更新待跟进事项状态（reminded / done / dismiss）。
-- personal_thread_privacy：开启或关闭当前会话无痕隐私（opt-out）。
-- personal_reflect_now：手动触发当前记忆反思整理。`;
+- personal_tasks_list / personal_task_upsert / personal_task_trigger：查询、创建更新或按需触发后台分析任务。
+- personal_thread_privacy / personal_reflect_now：切换会话隐私或手动反思整理。`;
 
 export interface ProactivePauseRules {
   readonly pauseAll: boolean;
@@ -43,7 +50,8 @@ export interface BuildPersonalContextBlockParams {
   readonly isOptOut: boolean;
   readonly guardrails: string;
   readonly profile: string;
-  readonly workingItems: ReadonlyArray<WorkingItem>;
+  readonly workingItems?: ReadonlyArray<WorkingItem> | undefined;
+  readonly personalTasks?: ReadonlyArray<PersonalTask> | undefined;
   readonly lessons?: Readonly<Record<string, string>> | undefined;
 }
 
@@ -329,6 +337,222 @@ export function buildLessonsIndex(
   return lines.join("\n");
 }
 
+const RELEVANCE_TOKEN_PATTERN = /[a-z0-9][a-z0-9._-]{1,}|[\u4e00-\u9fff]{2,}/gi;
+
+function extractRelevanceTokens(text: string): ReadonlyArray<string> {
+  const lower = text.toLowerCase();
+  const seen = new Set<string>();
+  const tokens: Array<string> = [];
+  for (const match of lower.matchAll(RELEVANCE_TOKEN_PATTERN)) {
+    const token = match[0]?.trim();
+    if (token === undefined || token.length < 2) {
+      continue;
+    }
+    if (!seen.has(token)) {
+      seen.add(token);
+      tokens.push(token);
+    }
+    // Emit CJK 2-grams so Chinese prompts without spaces still overlap concisely with keywords/titles.
+    if (/^[\u4e00-\u9fff]+$/.test(token) && token.length > 2) {
+      const cap = Math.min(token.length - 1, 16);
+      for (let i = 0; i < cap; i += 1) {
+        const bigram = token.slice(i, i + 2);
+        if (!seen.has(bigram)) {
+          seen.add(bigram);
+          tokens.push(bigram);
+        }
+      }
+    }
+  }
+  return tokens;
+}
+
+function hasPreparedBrief(task: PersonalTask): boolean {
+  return task.preparedBrief !== null && task.preparedBrief.trim().length > 0;
+}
+
+function scorePersonalTaskRelevance(
+  task: PersonalTask,
+  normalizedProject: string | null,
+  promptLower: string,
+  promptTokens: ReadonlyArray<string>,
+): { readonly score: number; readonly matchedPrompt: boolean } {
+  let score = 0;
+
+  const taskScope = normalizeMemoryScope(task.scope);
+  if (normalizedProject !== null && taskScope === normalizedProject) {
+    score += 5;
+  }
+  if (task.status === "ready" && hasPreparedBrief(task)) {
+    score += 8;
+  }
+  if (task.triggerMode === "on_chat") {
+    score += 3;
+  }
+  score += task.priority === "high" ? 2 : task.priority === "medium" ? 1 : 0;
+
+  if (promptLower.length === 0) {
+    return { score, matchedPrompt: false };
+  }
+
+  const normalizedKeywords = task.keywords
+    .map((kw) => kw.trim().toLowerCase())
+    .filter((kw) => kw.length > 0);
+  const titleLower = task.title.toLowerCase();
+  const detailLower = task.detail.toLowerCase();
+  const briefLower = (task.preparedBrief ?? "").toLowerCase();
+
+  let keywordScore = 0;
+  for (const kw of normalizedKeywords) {
+    if (promptLower.includes(kw)) {
+      keywordScore += 12;
+    }
+  }
+  score += Math.min(keywordScore, 36);
+
+  let tokenScore = 0;
+  for (const token of promptTokens) {
+    const isAscii = /^[a-z0-9._-]+$/.test(token);
+    const weight = isAscii ? 6 : token.length >= 3 ? 5 : 2;
+    if (titleLower.includes(token)) {
+      tokenScore += weight;
+    } else if (
+      normalizedKeywords.some((kw) => kw.includes(token) || (kw.length >= 2 && token.includes(kw)))
+    ) {
+      tokenScore += weight;
+    } else if (detailLower.includes(token) || briefLower.includes(token)) {
+      tokenScore += Math.max(1, Math.floor(weight / 2));
+    }
+  }
+  score += Math.min(tokenScore, 24);
+
+  return { score, matchedPrompt: keywordScore > 0 || tokenScore > 0 };
+}
+
+/**
+ * Selects up to `limit` relevant active `PersonalTask`s for human-turn `<personal_context>`
+ * injection using zero-I/O keyword/token relevance matching against `userPrompt`.
+ * Excludes delivered Inbox/banner-owned reminders so must-deliver reminders never double-show.
+ */
+export function selectRelevantPersonalTasks(
+  tasks: ReadonlyArray<PersonalTask>,
+  projectSlug: string | null,
+  nowIso: string,
+  userPrompt?: string | null,
+  limit = MAX_RELEVANT_PERSONAL_TASKS,
+  pauseRules?: ProactivePauseRules,
+): ReadonlyArray<PersonalTask> {
+  if (pauseRules?.pauseAll || limit <= 0) {
+    return [];
+  }
+
+  const normalizedProject =
+    projectSlug !== null && projectSlug.trim().length > 0 ? toProjectSlug(projectSlug) : null;
+  const promptLower = (userPrompt ?? "").trim().toLowerCase();
+  const promptTokens = promptLower.length > 0 ? extractRelevanceTokens(promptLower) : [];
+
+  const eligible = tasks.filter((task) => {
+    if (task.status !== "pending" && task.status !== "ready") {
+      return false;
+    }
+    if (isExpired(task.expiresAt, nowIso)) {
+      return false;
+    }
+    const taskScope = normalizeMemoryScope(task.scope);
+    if (pauseRules !== undefined && pauseRules.pausedScopes.has(taskScope)) {
+      return false;
+    }
+    if (
+      taskScope !== GLOBAL_MEMORY_SCOPE &&
+      (normalizedProject === null || taskScope !== normalizedProject)
+    ) {
+      return false;
+    }
+    // Exclude banner / inbox-delivered reminders so must-deliver alerts stay in Inbox/Banner.
+    if (task.deliveredInboxExternalId !== null) {
+      return false;
+    }
+    if (task.remindAt !== null) {
+      return false;
+    }
+    const readyBrief = hasPreparedBrief(task);
+    if (task.priority === "high" && task.actionKind === "remind" && !readyBrief) {
+      return false;
+    }
+    if (task.actionKind === "remind" && !readyBrief && task.reminded) {
+      return false;
+    }
+    return true;
+  });
+
+  const scored = eligible.map((task) => {
+    const { score, matchedPrompt } = scorePersonalTaskRelevance(
+      task,
+      normalizedProject,
+      promptLower,
+      promptTokens,
+    );
+    return {
+      task,
+      score,
+      matchedPrompt,
+      readyBrief: task.status === "ready" && hasPreparedBrief(task),
+    };
+  });
+
+  scored.sort((a, b) => {
+    if (a.matchedPrompt !== b.matchedPrompt) {
+      return a.matchedPrompt ? -1 : 1;
+    }
+    if (a.matchedPrompt && a.readyBrief !== b.readyBrief) {
+      return a.readyBrief ? -1 : 1;
+    }
+    if (b.score !== a.score) {
+      return b.score - a.score;
+    }
+    const rankDiff = PRIORITY_RANK[a.task.priority] - PRIORITY_RANK[b.task.priority];
+    if (rankDiff !== 0) {
+      return rankDiff;
+    }
+    const updatedDiff = b.task.updatedAt.localeCompare(a.task.updatedAt);
+    if (updatedDiff !== 0) {
+      return updatedDiff;
+    }
+    return a.task.id.localeCompare(b.task.id);
+  });
+
+  return scored.slice(0, limit).map((entry) => entry.task);
+}
+
+function formatPersonalTasks(tasks: ReadonlyArray<PersonalTask>): string {
+  return tasks
+    .map((task) => {
+      const scope = normalizeMemoryScope(task.scope);
+      const title = task.title.replace(/\s+/g, " ").trim();
+      if (hasPreparedBrief(task)) {
+        const brief = task.preparedBrief!.replace(/\s+/g, " ").trim();
+        const clippedBrief =
+          brief.length <= MAX_PREPARED_BRIEF_INLINE_CHARS
+            ? brief
+            : `${brief.slice(0, MAX_PREPARED_BRIEF_INLINE_CHARS - 1).trimEnd()}…`;
+        const detailHint =
+          task.detailPath !== null && task.detailPath.trim().length > 0
+            ? ` (详报: ${task.detailPath.trim()})`
+            : "";
+        return `- [${task.id}] [已预分析] (${task.priority}, ${scope}): ${title}: ${clippedBrief}${detailHint}`;
+      }
+      if (
+        task.triggerMode === "on_chat" &&
+        task.actionKind === "analyze" &&
+        task.status === "pending"
+      ) {
+        return `- [${task.id}] [按需分析: 可调 personal_task_trigger] (${task.priority}, ${scope}): ${title}`;
+      }
+      return `- [${task.id}] [待跟进] (${task.priority}, ${scope}): ${title}`;
+    })
+    .join("\n");
+}
+
 function formatWorkingItems(items: ReadonlyArray<WorkingItem>): string {
   return items
     .map((item) => {
@@ -405,13 +629,27 @@ export function buildPersonalContextBlock(params: BuildPersonalContextBlockParam
 
   const pauseRules = parseProactivePauseRules(params.guardrails, params.input.nowIso);
 
-  const activeWorking = selectActiveWorkingItems(
-    params.workingItems,
-    normalizedProjectSlug,
-    params.input.nowIso,
-    MAX_ACTIVE_WORKING_ITEMS,
-    pauseRules,
-  );
+  const workingRaw =
+    params.personalTasks !== undefined
+      ? formatPersonalTasks(
+          selectRelevantPersonalTasks(
+            params.personalTasks,
+            normalizedProjectSlug,
+            params.input.nowIso,
+            params.input.userPrompt,
+            MAX_RELEVANT_PERSONAL_TASKS,
+            pauseRules,
+          ),
+        )
+      : formatWorkingItems(
+          selectActiveWorkingItems(
+            params.workingItems ?? [],
+            normalizedProjectSlug,
+            params.input.nowIso,
+            MAX_ACTIVE_WORKING_ITEMS,
+            pauseRules,
+          ),
+        );
 
   const projectMeta = buildProjectMeta(params.input.projectTitle, normalizedProjectSlug);
 
@@ -435,7 +673,6 @@ export function buildPersonalContextBlock(params: BuildPersonalContextBlockParam
   }
 
   const guardrailsRaw = summarizeMarkdown(params.guardrails, params.input.nowIso);
-  const workingRaw = formatWorkingItems(activeWorking);
   const profileRaw = summarizeMarkdown(params.profile, undefined, true);
   const lessonsIndexRaw = buildLessonsIndex(params.lessons, normalizedProjectSlug);
 

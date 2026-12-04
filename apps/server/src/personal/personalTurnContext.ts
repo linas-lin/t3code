@@ -18,7 +18,11 @@ import type { ProjectOperationError } from "../project/ProjectService.ts";
 import type { PersonalMemoryServiceShape } from "./PersonalMemoryService.ts";
 import { toProjectSlug } from "./personalPaths.ts";
 
-const AUTOMATED_EXTERNAL_MESSAGE_ID_PREFIXES = ["slack-relay:", "plugin:"] as const;
+const AUTOMATED_EXTERNAL_MESSAGE_ID_PREFIXES = [
+  "slack-relay:",
+  "plugin:",
+  "personal-heartbeat:",
+] as const;
 const EXTERNAL_PROXY_MESSAGE_ID_PREFIXES = ["slack-relay:", "plugin:ct-slack-relay:"] as const;
 
 export function isAutomatedExternalMessageId(messageId: string): boolean {
@@ -285,6 +289,7 @@ export const resolveTurnPersonalContext = (
       projectSlug,
       projectTitle: project?.title ?? null,
       nowIso: input.nowIso,
+      userPrompt: input.providerMessage.text,
     });
   }).pipe(Effect.catchCause(() => Effect.succeed("")));
 };

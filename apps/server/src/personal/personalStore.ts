@@ -23,13 +23,27 @@ import {
 } from "./personalPaths.ts";
 import { sanitizePersonalText } from "./personalSanitizer.ts";
 import {
+  createPersonalTaskDb,
+  personalTaskToWorkingItem,
+  workingItemToTaskUpsert,
+  type PersonalTaskDb,
+} from "./personalTaskDb.ts";
+import {
   DEFAULT_PERSONAL_STATE,
   PersonalState,
   PersonalStoreError,
   type AddNoteInput,
   type AddNoteResult,
+  type HeartbeatRunInput,
+  type HeartbeatRunRecord,
+  type HeartbeatStatsSummary,
   type MemorySearchInput,
   type MemorySearchMatch,
+  type PersonalTask,
+  type PersonalTaskListFilter,
+  type PersonalTaskPatchInput,
+  type PersonalTaskStatus,
+  type PersonalTaskUpsertInput,
   type ReflectionSnapshot,
   type ReflectionUpdatesInput,
   type ReflectionUpdatesResult,
@@ -47,7 +61,17 @@ const GIT_TIMEOUT = "10 seconds";
 const DEFAULT_SEARCH_LIMIT = 10;
 const MAX_SNIPPET_CHARS = 240;
 const CLOSED_WORKING_RETENTION_DAYS = 1;
-const PERSONAL_GITIGNORE_ENTRIES = ["state.json", ".tmp-*"] as const;
+const WORKING_MD_MIGRATED_KV_KEY = "migrated_working_md";
+const WORKING_MD_BACKUP_FILENAME = "working.md.migrated.bak";
+const PERSONAL_GITIGNORE_ENTRIES = [
+  "state.json",
+  ".tmp-*",
+  "personal.db",
+  "personal.db-wal",
+  "personal.db-shm",
+  "briefs/",
+  WORKING_MD_BACKUP_FILENAME,
+] as const;
 
 export function sha256Text(text: string): string {
   return NodeCrypto.createHash("sha256").update(text, "utf8").digest("hex");
@@ -98,19 +122,6 @@ function isTimestampDue(targetIso: string, nowIso: string): boolean {
     return targetMs <= nowMs;
   }
   return trimmed <= nowIso;
-}
-
-function isTimestampAfter(targetIso: string, referenceIso: string): boolean {
-  const trimmed = targetIso.trim();
-  if (trimmed.length === 0) {
-    return false;
-  }
-  const targetMs = parseTimestampMillis(trimmed);
-  const referenceMs = parseTimestampMillis(referenceIso);
-  if (targetMs !== null && referenceMs !== null) {
-    return targetMs > referenceMs;
-  }
-  return trimmed > referenceIso;
 }
 
 function normalizeOptionalTimestamp(value: string | null | undefined): string | null | undefined {
@@ -189,44 +200,87 @@ export function selectDueReminders(
     });
 }
 
-/**
- * Applies `<working_close>` directives onto existing working items without overwriting
- * summaries or creating phantom entries for unknown IDs.
- */
-function applyWorkingClosures(
-  existingItems: ReadonlyArray<WorkingItem>,
+function isTaskActive(status: PersonalTaskStatus): boolean {
+  return status !== "done" && status !== "dismissed";
+}
+
+function applyTaskClosures(
+  existingTasks: ReadonlyArray<PersonalTask>,
   closures: ReadonlyArray<WorkingClosureInput>,
   nowIso: string,
-): { readonly items: ReadonlyArray<WorkingItem>; readonly changed: boolean } {
-  if (closures.length === 0 || existingItems.length === 0) {
-    return { items: existingItems, changed: false };
+): { readonly tasks: ReadonlyArray<PersonalTask>; readonly changed: boolean } {
+  if (closures.length === 0 || existingTasks.length === 0) {
+    return { tasks: existingTasks, changed: false };
   }
   const closureMap = new Map(closures.map((directive) => [directive.id, directive.status]));
   let changed = false;
-  const nextItems: Array<WorkingItem> = [];
-  for (const item of existingItems) {
-    const nextStatus = closureMap.get(item.id);
+  const nextTasks: Array<PersonalTask> = [];
+  for (const task of existingTasks) {
+    const nextStatus = closureMap.get(task.id);
     if (nextStatus === undefined) {
-      nextItems.push(item);
+      nextTasks.push(task);
       continue;
     }
-    if (item.remindAt !== null) {
-      changed = true;
-      continue;
-    }
-    if (item.status === nextStatus && item.reminded) {
-      nextItems.push(item);
+    if (task.status === nextStatus && task.reminded) {
+      nextTasks.push(task);
       continue;
     }
     changed = true;
-    nextItems.push({
-      ...item,
+    nextTasks.push({
+      ...task,
       status: nextStatus,
       reminded: true,
       updatedAt: nowIso,
     });
   }
-  return { items: nextItems, changed };
+  return { tasks: nextTasks, changed };
+}
+
+function pruneExpiredTasks(
+  tasks: ReadonlyArray<PersonalTask>,
+  nowIso: string,
+): { readonly tasks: ReadonlyArray<PersonalTask>; readonly changed: boolean } {
+  if (tasks.length === 0) {
+    return { tasks, changed: false };
+  }
+  const nowMs = parseTimestampMillis(nowIso);
+  const retentionCutoffMs =
+    nowMs !== null ? nowMs - CLOSED_WORKING_RETENTION_DAYS * 24 * 60 * 60 * 1000 : null;
+
+  let changed = false;
+  const nextTasks: Array<PersonalTask> = [];
+
+  for (const task of tasks) {
+    const active = isTaskActive(task.status);
+    const expired = active && isWorkingItemExpired(task.expiresAt, nowIso);
+    if (task.remindAt !== null && (expired || !active)) {
+      changed = true;
+      continue;
+    }
+
+    if (expired) {
+      changed = true;
+      nextTasks.push({
+        ...task,
+        status: "dismissed",
+        reminded: true,
+        updatedAt: nowIso,
+      });
+      continue;
+    }
+
+    if (!active && retentionCutoffMs !== null) {
+      const updatedMs = parseTimestampMillis(task.updatedAt);
+      if (updatedMs !== null && updatedMs <= retentionCutoffMs) {
+        changed = true;
+        continue;
+      }
+    }
+
+    nextTasks.push(task);
+  }
+
+  return { tasks: nextTasks, changed };
 }
 
 /**
@@ -305,14 +359,6 @@ export const DEFAULT_PROFILE_TEMPLATE = `# 个人画像与偏好 (Profile)
 ## 工作流与环境
 
 - （待后续协作中逐步沉淀）
-`;
-
-const DEFAULT_WORKING_TEMPLATE = `# 当前待跟进事项 (Working Memory)
-
-> 记录尚未完成或需要适时提醒的短期事项。可手动编辑；下方标记区块由系统按结构化格式读写。
-
-${WORKING_START_MARKER}
-${WORKING_END_MARKER}
 `;
 
 export const DEFAULT_GLOBAL_LESSONS_TEMPLATE = `# 全局经验与教训 (Global Lessons)
@@ -749,6 +795,40 @@ export interface PersonalStore {
   readonly listDueReminders: (
     nowIso?: string,
   ) => Effect.Effect<ReadonlyArray<WorkingItem>, PersonalStoreError>;
+  readonly listTasks: (
+    filter?: PersonalTaskListFilter,
+  ) => Effect.Effect<ReadonlyArray<PersonalTask>, PersonalStoreError>;
+  readonly getTask: (id: string) => Effect.Effect<PersonalTask | null, PersonalStoreError>;
+  readonly upsertTask: (
+    input: PersonalTaskUpsertInput,
+  ) => Effect.Effect<PersonalTask, PersonalStoreError>;
+  readonly updateTask: (
+    id: string,
+    patch: PersonalTaskPatchInput,
+  ) => Effect.Effect<PersonalTask | null, PersonalStoreError>;
+  readonly getTaskBySourceRef: (
+    sourceRef: string,
+  ) => Effect.Effect<PersonalTask | null, PersonalStoreError>;
+  readonly getTaskByDeliveredInboxExternalId: (
+    externalId: string,
+  ) => Effect.Effect<PersonalTask | null, PersonalStoreError>;
+  readonly listDueAutoTasks: (
+    nowIso: string,
+    limit?: number,
+  ) => Effect.Effect<ReadonlyArray<PersonalTask>, PersonalStoreError>;
+  readonly recordHeartbeatRun: (
+    run: HeartbeatRunInput,
+  ) => Effect.Effect<HeartbeatRunRecord, PersonalStoreError>;
+  readonly getHeartbeatStats: (
+    nowIso?: string,
+    recentLimit?: number,
+  ) => Effect.Effect<HeartbeatStatsSummary, PersonalStoreError>;
+  readonly getKv: (key: string) => Effect.Effect<string | null, PersonalStoreError>;
+  readonly setKv: (key: string, value: string) => Effect.Effect<void, PersonalStoreError>;
+  readonly writeTaskBriefFile: (
+    taskId: string,
+    markdownContent: string,
+  ) => Effect.Effect<string, PersonalStoreError>;
   readonly readState: () => Effect.Effect<PersonalState, PersonalStoreError>;
   readonly updateState: (
     updater: (current: PersonalState) => PersonalState,
@@ -767,11 +847,13 @@ export interface PersonalStore {
   readonly applyReflectionUpdates: (
     input: ReflectionUpdatesInput,
   ) => Effect.Effect<ReflectionUpdatesResult, PersonalStoreError>;
+  readonly close: () => void;
 }
 
 export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
   const { paths, fs, path, spawner } = deps;
   let itemSequence = 0;
+  let taskDb: PersonalTaskDb | null = null;
 
   const nextItemId = Effect.fn("personalStore.nextItemId")(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
@@ -782,6 +864,28 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
   const nowIsoString = Effect.fn("personalStore.nowIsoString")(function* () {
     return DateTime.formatIso(yield* DateTime.now);
   });
+
+  const openTaskDb = Effect.fn("personalStore.openTaskDb")(function* () {
+    return yield* Effect.try({
+      try: () => {
+        if (taskDb === null) {
+          taskDb = createPersonalTaskDb(paths.tasksDbPath);
+        }
+        return taskDb;
+      },
+      catch: storeError("openTasksDb", paths.tasksDbPath),
+    });
+  });
+
+  const withTaskDb = <A>(operation: string, fn: (db: PersonalTaskDb) => A) =>
+    openTaskDb().pipe(
+      Effect.flatMap((db) =>
+        Effect.try({
+          try: () => fn(db),
+          catch: storeError(operation, paths.tasksDbPath),
+        }),
+      ),
+    );
 
   const runGit = Effect.fn("personalStore.runGit")(function* (args: ReadonlyArray<string>) {
     const command = ChildProcess.make("git", args, {
@@ -937,22 +1041,32 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
       return;
     }
 
-    // Ensure state.json is never tracked in upgraded repositories while preserving the file on disk
-    // and leaving any unstaged user manual edits untouched.
-    const tracked = yield* runGit(["ls-files", "--error-unmatch", "state.json"]);
-    if (tracked.ok) {
-      yield* runGit(["rm", "--cached", "--ignore-unmatch", "state.json"]);
+    // Ensure runtime state & migrated working.md are never tracked in upgraded repositories
+    // while preserving files on disk and leaving any unstaged user manual edits untouched.
+    const stateTracked = yield* runGit(["ls-files", "--error-unmatch", "state.json"]);
+    const workingExists = yield* fs
+      .exists(paths.workingPath)
+      .pipe(Effect.orElseSucceed(() => false));
+    const workingTracked = workingExists
+      ? { ok: false }
+      : yield* runGit(["ls-files", "--error-unmatch", "working.md"]);
+
+    if (stateTracked.ok || workingTracked.ok) {
+      if (stateTracked.ok) {
+        yield* runGit(["rm", "--cached", "--ignore-unmatch", "state.json"]);
+      }
+      if (workingTracked.ok) {
+        yield* runGit(["rm", "--cached", "--ignore-unmatch", "working.md"]);
+      }
       yield* runGit(["add", ".gitignore"]);
       const staged = yield* runGit(["diff", "--cached", "--name-only"]);
       if (staged.ok && staged.stdout.trim().length > 0) {
-        const committed = yield* runGit([
-          "commit",
-          "--no-verify",
-          "-m",
-          "personal: untrack state.json",
-        ]);
+        const message = workingTracked.ok
+          ? "personal: migrate working.md to personal.db"
+          : "personal: untrack state.json";
+        const committed = yield* runGit(["commit", "--no-verify", "-m", message]);
         if (!committed.ok) {
-          yield* Effect.logWarning("Failed to commit untracking of state.json; continuing.", {
+          yield* Effect.logWarning("Failed to commit untracking of runtime files; continuing.", {
             stderr: committed.stderr.trim(),
           });
         }
@@ -1010,6 +1124,46 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     }
   });
 
+  const migrateLegacyWorkingMdIfNeeded = Effect.fn("personalStore.migrateLegacyWorkingMdIfNeeded")(
+    function* () {
+      const alreadyMigrated = yield* withTaskDb("checkWorkingMigration", (db) =>
+        db.getKv(WORKING_MD_MIGRATED_KV_KEY),
+      );
+      if (alreadyMigrated === "1") {
+        return;
+      }
+
+      const nowIso = yield* nowIsoString();
+      const hasWorkingMd = yield* fs
+        .exists(paths.workingPath)
+        .pipe(Effect.orElseSucceed(() => false));
+
+      if (hasWorkingMd) {
+        const rawWorking = yield* fs
+          .readFileString(paths.workingPath)
+          .pipe(Effect.mapError(storeError("readLegacyWorkingMd", paths.workingPath)));
+        const legacyItems = parseWorkingMarkdown(rawWorking);
+
+        yield* withTaskDb("migrateWorkingMd", (db) => {
+          for (const item of legacyItems) {
+            db.upsertTask(workingItemToTaskUpsert(item, { source: "migrated_working" }), nowIso);
+          }
+          db.setKv(WORKING_MD_MIGRATED_KV_KEY, "1", nowIso);
+        });
+
+        const backupPath = path.join(paths.personalDir, WORKING_MD_BACKUP_FILENAME);
+        yield* fs
+          .rename(paths.workingPath, backupPath)
+          .pipe(Effect.mapError(storeError("backupLegacyWorkingMd", backupPath)));
+        return;
+      }
+
+      yield* withTaskDb("markWorkingMigrationDone", (db) => {
+        db.setKv(WORKING_MD_MIGRATED_KV_KEY, "1", nowIso);
+      });
+    },
+  );
+
   const ensureInitialized = Effect.fn("personalStore.ensureInitialized")(function* () {
     yield* fs
       .makeDirectory(paths.personalDir, { recursive: true })
@@ -1031,7 +1185,6 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
 
     yield* ensureFileIfMissing(paths.guardrailsPath, DEFAULT_GUARDRAILS_TEMPLATE);
     yield* ensureFileIfMissing(paths.profilePath, DEFAULT_PROFILE_TEMPLATE);
-    yield* ensureFileIfMissing(paths.workingPath, DEFAULT_WORKING_TEMPLATE);
     yield* ensureFileIfMissing(
       lessonFilePath(paths, GLOBAL_MEMORY_SCOPE, path),
       DEFAULT_GLOBAL_LESSONS_TEMPLATE,
@@ -1042,6 +1195,7 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
       yield* writeStateFileRaw(DEFAULT_PERSONAL_STATE);
     }
 
+    yield* migrateLegacyWorkingMdIfNeeded();
     yield* ensureGitInitialized(gitignoreChanged);
   });
 
@@ -1191,8 +1345,8 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
   });
 
   const readWorkingItemsRaw = Effect.fn("personalStore.readWorkingItemsRaw")(function* () {
-    const content = yield* readTextFileIfExists(paths.workingPath, "readWorkingItems");
-    return parseWorkingMarkdown(content);
+    const tasks = yield* withTaskDb("readWorkingItems", (db) => db.listTasksInInsertionOrder());
+    return tasks.map(personalTaskToWorkingItem);
   });
 
   const readWorkingItems = Effect.fn("personalStore.readWorkingItems")(function* () {
@@ -1200,210 +1354,349 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     return yield* readWorkingItemsRaw();
   });
 
-  const writeWorkingItemsRaw = Effect.fn("personalStore.writeWorkingItemsRaw")(function* (
+  const buildTasksFromWorkingItems = (
     items: ReadonlyArray<WorkingItem>,
-  ) {
+    existingTasks: ReadonlyArray<PersonalTask>,
+    nowIso: string,
+  ): { readonly tasks: ReadonlyArray<PersonalTask>; readonly redactedCount: number } => {
+    const existingById = new Map(existingTasks.map((task) => [task.id, task]));
     let redactedCount = 0;
-    const sanitizedItems: Array<WorkingItem> = [];
+    const nextTasks: Array<PersonalTask> = [];
+
     for (const item of items) {
       const sanitized = sanitizeWorkingItem(item);
       redactedCount += sanitized.redactedCount;
-      sanitizedItems.push(sanitized.item);
+      const clean = sanitized.item;
+      const existing = existingById.get(clean.id);
+
+      const mappedStatus: PersonalTaskStatus =
+        clean.status === "done"
+          ? "done"
+          : clean.status === "dismissed"
+            ? "dismissed"
+            : existing !== undefined && isTaskActive(existing.status)
+              ? existing.status
+              : "pending";
+
+      const fallbackTriggerMode =
+        clean.remindAt !== null || clean.priority === "high" ? "auto" : "on_chat";
+
+      nextTasks.push({
+        id: clean.id,
+        source: existing?.source ?? "user",
+        sourceRef: existing?.sourceRef ?? null,
+        title: clean.summary,
+        detail: existing?.detail ?? "",
+        scope: normalizeMemoryScope(clean.scope),
+        keywords: existing?.keywords ?? [],
+        triggerMode: existing?.triggerMode ?? fallbackTriggerMode,
+        actionKind: existing?.actionKind ?? "remind",
+        priority: clean.priority,
+        status: mappedStatus,
+        reminded: clean.reminded,
+        remindAt: clean.remindAt,
+        expiresAt: clean.expiresAt,
+        nextRunAt: clean.remindAt ?? existing?.nextRunAt ?? null,
+        cooldownMinutes: existing?.cooldownMinutes ?? 0,
+        runCount: existing?.runCount ?? 0,
+        lastRunAt: existing?.lastRunAt ?? null,
+        lastError: existing?.lastError ?? null,
+        preparedBrief: existing?.preparedBrief ?? null,
+        detailPath: existing?.detailPath ?? null,
+        sourceThreadIds: dedupeStrings(clean.sourceThreadIds),
+        analysisThreadId: existing?.analysisThreadId ?? null,
+        inboxSource: existing?.inboxSource ?? null,
+        inboxExternalId: existing?.inboxExternalId ?? null,
+        inboxItemId: existing?.inboxItemId ?? null,
+        deliveredInboxExternalId: existing?.deliveredInboxExternalId ?? null,
+        createdAt: clean.createdAt || existing?.createdAt || nowIso,
+        updatedAt: clean.updatedAt || nowIso,
+      });
     }
-    const existing = yield* readTextFileIfExists(paths.workingPath, "readWorkingItems");
-    const rendered = serializeWorkingMarkdown(sanitizedItems, existing);
-    const written = yield* writeSanitizedFile(paths.workingPath, rendered, "writeWorkingItems");
-    return {
-      items: sanitizedItems,
-      redactedCount: redactedCount + written.redactedCount,
-    };
+
+    return { tasks: nextTasks, redactedCount };
+  };
+
+  const writeWorkingItemsRaw = Effect.fn("personalStore.writeWorkingItemsRaw")(function* (
+    items: ReadonlyArray<WorkingItem>,
+  ) {
+    const nowIso = yield* nowIsoString();
+    return yield* withTaskDb("writeWorkingItems", (db) => {
+      const existing = db.listTasksInInsertionOrder();
+      const converted = buildTasksFromWorkingItems(items, existing, nowIso);
+      db.replaceAllTasks(converted.tasks);
+      return {
+        items: converted.tasks.map(personalTaskToWorkingItem),
+        redactedCount: converted.redactedCount,
+      };
+    });
   });
 
   const writeWorkingItems = Effect.fn("personalStore.writeWorkingItems")(function* (
     items: ReadonlyArray<WorkingItem>,
-    reason = "update working items",
+    _reason = "update working items",
   ) {
-    return yield* withGitSnapshot(reason, writeWorkingItemsRaw(items));
+    yield* ensureInitialized();
+    return yield* writeWorkingItemsRaw(items);
   });
 
-  const mergeWorkingItemUpsert = Effect.fn("personalStore.mergeWorkingItemUpsert")(function* (
-    items: ReadonlyArray<WorkingItem>,
+  const upsertWorkingItemInDb = Effect.fn("personalStore.upsertWorkingItemInDb")(function* (
     input: WorkingItemUpsertInput,
+    defaultSource: "user" | "reflection",
   ) {
     const nowIso = yield* nowIsoString();
-    const sanitizedSummary = sanitizePersonalText(input.summary.trim());
     const targetId = input.id?.trim();
-    const existingIndex =
-      targetId !== undefined && targetId.length > 0
-        ? items.findIndex((item) => item.id === targetId)
-        : -1;
-
     const normalizedRemindAt = normalizeOptionalTimestamp(input.remindAt);
 
-    if (existingIndex >= 0) {
-      const existing = items[existingIndex]!;
-      const nextRemindAt =
-        normalizedRemindAt !== undefined ? normalizedRemindAt : existing.remindAt;
-      const shouldResetReminded =
-        normalizedRemindAt !== undefined &&
-        normalizedRemindAt !== null &&
-        isTimestampAfter(normalizedRemindAt, nowIso);
-      const nextReminded =
-        input.reminded !== undefined
-          ? input.reminded
-          : shouldResetReminded
-            ? false
-            : existing.reminded;
-      const updated: WorkingItem = {
-        id: existing.id,
-        priority: input.priority ?? existing.priority,
-        scope: input.scope !== undefined ? normalizeMemoryScope(input.scope) : existing.scope,
-        reminded: nextReminded,
-        status: input.status ?? existing.status,
-        expiresAt: input.expiresAt !== undefined ? input.expiresAt : existing.expiresAt,
-        remindAt: nextRemindAt,
-        sourceThreadIds: dedupeStrings([
-          ...existing.sourceThreadIds,
-          ...(input.sourceThreadIds ?? []),
-        ]),
-        createdAt: existing.createdAt,
-        updatedAt: nowIso,
-        summary: sanitizedSummary.text,
-      };
-      const nextItems = items.map((item, idx) => (idx === existingIndex ? updated : item));
-      return {
-        items: nextItems,
-        item: updated,
-        redactedCount: sanitizedSummary.redactedCount,
-      };
-    }
-
-    const generatedId =
+    const existing =
+      targetId !== undefined && targetId.length > 0
+        ? yield* withTaskDb("getTaskForWorkingUpsert", (db) => db.getTask(targetId))
+        : null;
+    const resolvedId =
       targetId !== undefined && targetId.length > 0 ? targetId : yield* nextItemId();
-    const created: WorkingItem = {
-      id: generatedId.replace(/[|\r\n\s]+/g, "-"),
-      priority: input.priority ?? "medium",
-      scope: normalizeMemoryScope(input.scope),
-      reminded: input.reminded ?? false,
-      status: input.status ?? "open",
-      expiresAt: input.expiresAt ?? null,
-      remindAt: normalizedRemindAt ?? null,
-      sourceThreadIds: dedupeStrings(input.sourceThreadIds ?? []),
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      summary: sanitizedSummary.text,
+
+    const mappedStatus: PersonalTaskStatus | undefined =
+      input.status === undefined
+        ? undefined
+        : input.status === "done"
+          ? "done"
+          : input.status === "dismissed"
+            ? "dismissed"
+            : existing !== null && isTaskActive(existing.status)
+              ? existing.status
+              : "pending";
+
+    const upsertPayload: PersonalTaskUpsertInput = {
+      id: resolvedId,
+      ...(existing === null ? { source: defaultSource, actionKind: "remind" as const } : {}),
+      title: input.summary,
+      ...(input.scope !== undefined ? { scope: input.scope } : {}),
+      ...(input.priority !== undefined ? { priority: input.priority } : {}),
+      ...(mappedStatus !== undefined ? { status: mappedStatus } : {}),
+      ...(input.reminded !== undefined ? { reminded: input.reminded } : {}),
+      ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+      ...(normalizedRemindAt !== undefined ? { remindAt: normalizedRemindAt } : {}),
+      ...(normalizedRemindAt !== undefined && normalizedRemindAt !== null
+        ? { triggerMode: "auto" as const, nextRunAt: normalizedRemindAt }
+        : existing === null
+          ? {
+              triggerMode: input.priority === "high" ? ("auto" as const) : ("on_chat" as const),
+            }
+          : {}),
+      ...(input.sourceThreadIds !== undefined ? { sourceThreadIds: input.sourceThreadIds } : {}),
     };
-    return {
-      items: [...items, created],
-      item: created,
-      redactedCount: sanitizedSummary.redactedCount,
-    };
+
+    return yield* withTaskDb("upsertWorkingItem", (db) => {
+      const result = db.upsertTaskDetailed(upsertPayload, nowIso);
+      return {
+        item: personalTaskToWorkingItem(result.task),
+        redactedCount: result.redactedCount,
+      };
+    });
   });
 
   const upsertWorkingItem = Effect.fn("personalStore.upsertWorkingItem")(function* (
     input: WorkingItemUpsertInput,
-    reason = "upsert working item",
+    _reason = "upsert working item",
   ) {
-    return yield* withGitSnapshot(
-      reason,
-      Effect.gen(function* () {
-        const current = yield* readWorkingItemsRaw();
-        const merged = yield* mergeWorkingItemUpsert(current, input);
-        const written = yield* writeWorkingItemsRaw(merged.items);
-        return {
-          item: merged.item,
-          redactedCount: merged.redactedCount + written.redactedCount,
-        };
-      }),
-    );
+    yield* ensureInitialized();
+    return yield* upsertWorkingItemInDb(input, "user");
   });
 
   const updateWorkingItemStatus = Effect.fn("personalStore.updateWorkingItemStatus")(function* (
     id: string,
     action: WorkingUpdateAction,
-    reason?: string,
+    _reason?: string,
   ) {
     yield* ensureInitialized();
-    const preview = yield* readWorkingItemsRaw();
-    if (!preview.some((item) => item.id === id)) {
-      return null;
-    }
-
-    return yield* withGitSnapshot(
-      reason ?? `mark working item ${id} ${action}`,
-      Effect.gen(function* () {
-        const current = yield* readWorkingItemsRaw();
-        const index = current.findIndex((item) => item.id === id);
-        if (index < 0) {
-          return null;
-        }
-        const nowIso = yield* nowIsoString();
-        const existing = current[index]!;
-        const updated: WorkingItem =
-          action === "reminded"
-            ? { ...existing, reminded: true, updatedAt: nowIso }
-            : action === "done"
-              ? { ...existing, status: "done", reminded: true, updatedAt: nowIso }
-              : { ...existing, status: "dismissed", reminded: true, updatedAt: nowIso };
-        const nextItems =
-          existing.remindAt === null
-            ? current.map((item, idx) => (idx === index ? updated : item))
-            : current.toSpliced(index, 1);
-        yield* writeWorkingItemsRaw(nextItems);
-        return updated;
-      }),
-    );
+    const nowIso = yield* nowIsoString();
+    return yield* withTaskDb("updateWorkingItemStatus", (db) => {
+      const existing = db.getTask(id);
+      if (existing === null) {
+        return null;
+      }
+      const updated =
+        action === "reminded"
+          ? db.updateTaskFields(id, { reminded: true }, nowIso)
+          : action === "done"
+            ? db.updateTaskStatus(id, "done", { nowIso, reminded: true })
+            : db.updateTaskStatus(id, "dismissed", { nowIso, reminded: true });
+      return updated === null ? null : personalTaskToWorkingItem(updated);
+    });
   });
 
   const snoozeWorkingItem = Effect.fn("personalStore.snoozeWorkingItem")(function* (
     id: string,
     remindAt: string,
-    reason?: string,
+    _reason?: string,
   ) {
     yield* ensureInitialized();
-    const preview = yield* readWorkingItemsRaw();
-    if (!preview.some((item) => item.id === id)) {
-      return null;
-    }
-
+    const nowIso = yield* nowIsoString();
     const normalizedRemindAt = normalizeOptionalTimestamp(remindAt) ?? null;
 
-    return yield* withGitSnapshot(
-      reason ?? `snooze working item ${id}`,
-      Effect.gen(function* () {
-        const current = yield* readWorkingItemsRaw();
-        const index = current.findIndex((item) => item.id === id);
-        if (index < 0) {
-          return null;
-        }
-        const nowIso = yield* nowIsoString();
-        const existing = current[index]!;
-        const updated: WorkingItem = {
-          ...existing,
-          remindAt: normalizedRemindAt,
-          status: "open",
-          reminded: false,
-          updatedAt: nowIso,
-        };
-        const nextItems = current.map((item, idx) => (idx === index ? updated : item));
-        yield* writeWorkingItemsRaw(nextItems);
-        return updated;
-      }),
-    );
+    return yield* withTaskDb("snoozeWorkingItem", (db) => {
+      const updated = db.updateTaskStatus(id, "snoozed", {
+        nowIso,
+        remindAt: normalizedRemindAt,
+        nextRunAt: normalizedRemindAt,
+        reminded: false,
+        deliveredInboxExternalId: null,
+      });
+      return updated === null ? null : personalTaskToWorkingItem(updated);
+    });
   });
 
   const listDueReminders = Effect.fn("personalStore.listDueReminders")(function* (nowIso?: string) {
-    const workingRaw = yield* readTextFileIfExists(paths.workingPath, "readWorkingItems");
-    if (workingRaw.trim().length === 0) {
-      return [] as ReadonlyArray<WorkingItem>;
+    const hasDb = yield* fs.exists(paths.tasksDbPath).pipe(Effect.orElseSucceed(() => false));
+    if (!hasDb) {
+      const workingRaw = yield* readTextFileIfExists(paths.workingPath, "readWorkingItems");
+      if (workingRaw.trim().length === 0) {
+        return [] as ReadonlyArray<WorkingItem>;
+      }
+      const items = parseWorkingMarkdown(workingRaw);
+      if (items.length === 0) {
+        return [] as ReadonlyArray<WorkingItem>;
+      }
+      const resolvedNowIso = nowIso ?? (yield* nowIsoString());
+      const guardrails = yield* readTextFileIfExists(paths.guardrailsPath, "readGuardrails");
+      return selectDueReminders(items, guardrails, resolvedNowIso);
     }
-    const items = parseWorkingMarkdown(workingRaw);
-    if (items.length === 0) {
-      return [] as ReadonlyArray<WorkingItem>;
-    }
+
     const resolvedNowIso = nowIso ?? (yield* nowIsoString());
+    const dueTasks = yield* withTaskDb("listDueBannerTasks", (db) =>
+      db.listDueBannerTasks(resolvedNowIso),
+    );
+    if (dueTasks.length === 0) {
+      return [] as ReadonlyArray<WorkingItem>;
+    }
     const guardrails = yield* readTextFileIfExists(paths.guardrailsPath, "readGuardrails");
-    return selectDueReminders(items, guardrails, resolvedNowIso);
+    const pauseRules = parseProactivePauseRules(guardrails, resolvedNowIso);
+    if (pauseRules.pauseAll) {
+      return [] as ReadonlyArray<WorkingItem>;
+    }
+    return dueTasks
+      .filter((task) => !pauseRules.pausedScopes.has(normalizeMemoryScope(task.scope)))
+      .map(personalTaskToWorkingItem);
+  });
+
+  const listTasks = Effect.fn("personalStore.listTasks")(function* (
+    filter?: PersonalTaskListFilter,
+  ) {
+    yield* ensureInitialized();
+    return yield* withTaskDb("listTasks", (db) => db.listTasks(filter));
+  });
+
+  const getTask = Effect.fn("personalStore.getTask")(function* (id: string) {
+    yield* ensureInitialized();
+    return yield* withTaskDb("getTask", (db) => db.getTask(id));
+  });
+
+  const upsertTask = Effect.fn("personalStore.upsertTask")(function* (
+    input: PersonalTaskUpsertInput,
+  ) {
+    yield* ensureInitialized();
+    const nowIso = yield* nowIsoString();
+    const providedId = input.id?.trim();
+    const providedSourceRef = input.sourceRef?.trim();
+    let idToUse = providedId && providedId.length > 0 ? providedId : undefined;
+    if (idToUse === undefined) {
+      const existingByRef =
+        providedSourceRef && providedSourceRef.length > 0
+          ? yield* withTaskDb("getTaskBySourceRef", (db) =>
+              db.getTaskBySourceRef(providedSourceRef),
+            )
+          : null;
+      if (existingByRef === null) {
+        idToUse = yield* nextItemId();
+      }
+    }
+    const normalizedInput: PersonalTaskUpsertInput =
+      idToUse !== undefined ? { ...input, id: idToUse } : input;
+    return yield* withTaskDb("upsertTask", (db) => db.upsertTask(normalizedInput, nowIso));
+  });
+
+  const updateTask = Effect.fn("personalStore.updateTask")(function* (
+    id: string,
+    patch: PersonalTaskPatchInput,
+  ) {
+    yield* ensureInitialized();
+    const nowIso = yield* nowIsoString();
+    return yield* withTaskDb("updateTask", (db) => db.updateTaskFields(id, patch, nowIso));
+  });
+
+  const getTaskBySourceRef = Effect.fn("personalStore.getTaskBySourceRef")(function* (
+    sourceRef: string,
+  ) {
+    yield* ensureInitialized();
+    return yield* withTaskDb("getTaskBySourceRef", (db) => db.getTaskBySourceRef(sourceRef));
+  });
+
+  const getTaskByDeliveredInboxExternalId = Effect.fn(
+    "personalStore.getTaskByDeliveredInboxExternalId",
+  )(function* (externalId: string) {
+    yield* ensureInitialized();
+    return yield* withTaskDb("getTaskByDeliveredInboxExternalId", (db) =>
+      db.getTaskByDeliveredInboxExternalId(externalId),
+    );
+  });
+
+  const listDueAutoTasks = Effect.fn("personalStore.listDueAutoTasks")(function* (
+    nowIso: string,
+    limit?: number,
+  ) {
+    yield* ensureInitialized();
+    return yield* withTaskDb("listDueAutoTasks", (db) => db.listDueAutoTasks(nowIso, limit));
+  });
+
+  const recordHeartbeatRun = Effect.fn("personalStore.recordHeartbeatRun")(function* (
+    run: HeartbeatRunInput,
+  ) {
+    yield* ensureInitialized();
+    const nowIso = yield* nowIsoString();
+    const normalizedRun: HeartbeatRunInput = {
+      ...run,
+      ranAt: run.ranAt ?? nowIso,
+    };
+    return yield* withTaskDb("recordHeartbeatRun", (db) => db.recordHeartbeatRun(normalizedRun));
+  });
+
+  const getHeartbeatStats = Effect.fn("personalStore.getHeartbeatStats")(function* (
+    nowIso?: string,
+    recentLimit?: number,
+  ) {
+    yield* ensureInitialized();
+    const resolvedNowIso = nowIso ?? (yield* nowIsoString());
+    return yield* withTaskDb("getHeartbeatStats", (db) =>
+      db.getHeartbeatStats(resolvedNowIso, recentLimit),
+    );
+  });
+
+  const getKv = Effect.fn("personalStore.getKv")(function* (key: string) {
+    yield* ensureInitialized();
+    return yield* withTaskDb("getKv", (db) => db.getKv(key));
+  });
+
+  const setKv = Effect.fn("personalStore.setKv")(function* (key: string, value: string) {
+    yield* ensureInitialized();
+    const nowIso = yield* nowIsoString();
+    yield* withTaskDb("setKv", (db) => {
+      db.setKv(key, value, nowIso);
+    });
+  });
+
+  const writeTaskBriefFile = Effect.fn("personalStore.writeTaskBriefFile")(function* (
+    taskId: string,
+    markdownContent: string,
+  ) {
+    yield* ensureInitialized();
+    const safeId =
+      taskId
+        .trim()
+        .replace(/[^a-zA-Z0-9._-]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "brief";
+    const filePath = path.join(paths.briefsDir, `${safeId}.md`);
+    yield* writeSanitizedFile(filePath, markdownContent, "writeTaskBriefFile");
+    return filePath;
   });
 
   const readStateRaw = Effect.fn("personalStore.readStateRaw")(function* () {
@@ -1512,11 +1805,11 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
       }
     };
 
-    const [guardrails, profile, workingRaw, lessonScopes] = yield* Effect.all(
+    const [guardrails, profile, tasks, lessonScopes] = yield* Effect.all(
       [
         readTextFileIfExists(paths.guardrailsPath, "readGuardrails"),
         readTextFileIfExists(paths.profilePath, "readProfile"),
-        readTextFileIfExists(paths.workingPath, "readWorkingItems"),
+        withTaskDb("searchTasks", (db) => db.listTasksInInsertionOrder()),
         listLessons(),
       ],
       { concurrency: "unbounded" },
@@ -1525,39 +1818,39 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     scanDocument("guardrails.md", GLOBAL_MEMORY_SCOPE, guardrails, 1.5);
     scanDocument("profile.md", GLOBAL_MEMORY_SCOPE, profile, 1.0);
 
-    // Scan working.md with per-item scope awareness so scope filtering stays accurate.
-    const workingLines = workingRaw.replace(/\r\n/g, "\n").split("\n");
-    let activeItemScope = GLOBAL_MEMORY_SCOPE;
-    for (let i = 0; i < workingLines.length; i += 1) {
-      const line = workingLines[i] ?? "";
-      const headerMatch = WORKING_HEADER_PATTERN.exec(line);
-      if (headerMatch !== null) {
-        const scopeToken = /scope=([^\s|]+)/.exec(headerMatch[2] ?? "");
-        activeItemScope = normalizeMemoryScope(scopeToken?.[1]);
-      } else if (!line.startsWith("  ") && line.trim().length > 0) {
-        activeItemScope = GLOBAL_MEMORY_SCOPE;
-      }
-
-      if (
-        filterScope !== null &&
-        activeItemScope !== GLOBAL_MEMORY_SCOPE &&
-        activeItemScope !== filterScope
-      ) {
+    // Scan personal_tasks with per-task scope awareness across title, detail, preparedBrief, keywords.
+    for (let i = 0; i < tasks.length; i += 1) {
+      const task = tasks[i]!;
+      const taskScope = normalizeMemoryScope(task.scope);
+      if (filterScope !== null && taskScope !== GLOBAL_MEMORY_SCOPE && taskScope !== filterScope) {
         continue;
       }
       const scopeBoost =
-        filterScope !== null &&
-        activeItemScope === filterScope &&
-        filterScope !== GLOBAL_MEMORY_SCOPE
+        filterScope !== null && taskScope === filterScope && filterScope !== GLOBAL_MEMORY_SCOPE
           ? 2
           : 0;
-      const score = scoreLine(line, queryTrimmed, queryLower, tokens, 1.2, scopeBoost);
+      const parts = [
+        task.title,
+        task.detail,
+        task.preparedBrief ?? "",
+        task.keywords.length > 0 ? task.keywords.join(" ") : "",
+      ].filter((part) => part.trim().length > 0);
+      const combined = parts.join(" | ");
+      const score = scoreLine(combined, queryTrimmed, queryLower, tokens, 1.2, scopeBoost);
       if (score > 0) {
+        const snippetParts = [
+          `[${task.status}] ${task.title}`,
+          ...(task.preparedBrief !== null && task.preparedBrief.trim().length > 0
+            ? [task.preparedBrief.trim()]
+            : task.detail.trim().length > 0
+              ? [task.detail.trim()]
+              : []),
+        ];
         matches.push({
-          source: "working.md",
-          scope: activeItemScope,
+          source: "personal_tasks",
+          scope: taskScope,
           line: i + 1,
-          snippet: truncateSnippet(line),
+          snippet: truncateSnippet(snippetParts.join(": ")),
           score,
         });
       }
@@ -1647,7 +1940,7 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
         );
         return {
           target: "working",
-          path: paths.workingPath,
+          path: paths.tasksDbPath,
           scope: result.item.scope,
           redactedCount: result.redactedCount,
           workingItem: result.item,
@@ -1850,56 +2143,65 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     const hasUpserts =
       input.workingItemsUpsert !== undefined && input.workingItemsUpsert.length > 0;
 
+    const updatedFiles = new Set<string>();
+
     if (hasWorkingReplace || hasPrune || hasClosures || hasUpserts) {
-      let workingItems: ReadonlyArray<WorkingItem> = hasWorkingReplace
-        ? input.workingItemsReplace!
-        : yield* readWorkingItemsRaw();
-      let workingChanged = hasWorkingReplace;
+      const nowIso = input.pruneExpiredNowIso ?? (yield* nowIsoString());
+      let tasksChanged = false;
 
-      if (hasPrune) {
-        const pruned = pruneExpiredWorkingItems(workingItems, input.pruneExpiredNowIso!);
-        if (pruned.changed) {
-          workingItems = pruned.items;
-          workingChanged = true;
+      if (hasWorkingReplace || hasClosures || hasPrune) {
+        const existingTasks = yield* withTaskDb("listTasksForReflection", (db) =>
+          db.listTasksInInsertionOrder(),
+        );
+        let nextTasks: ReadonlyArray<PersonalTask>;
+        if (hasWorkingReplace) {
+          const converted = buildTasksFromWorkingItems(
+            input.workingItemsReplace!,
+            existingTasks,
+            nowIso,
+          );
+          nextTasks = converted.tasks;
+          redactedCount += converted.redactedCount;
+          tasksChanged = true;
+        } else {
+          nextTasks = existingTasks;
         }
-      }
 
-      if (hasClosures) {
-        const closureNowIso = input.pruneExpiredNowIso ?? (yield* nowIsoString());
-        const closed = applyWorkingClosures(workingItems, input.workingClosures!, closureNowIso);
-        if (closed.changed) {
-          workingItems = closed.items;
-          workingChanged = true;
+        if (hasClosures) {
+          const closed = applyTaskClosures(nextTasks, input.workingClosures!, nowIso);
+          if (closed.changed) {
+            nextTasks = closed.tasks;
+            tasksChanged = true;
+          }
+        }
+
+        if (hasPrune) {
+          const pruned = pruneExpiredTasks(nextTasks, input.pruneExpiredNowIso!);
+          if (pruned.changed) {
+            nextTasks = pruned.tasks;
+            tasksChanged = true;
+          }
+        }
+
+        if (tasksChanged) {
+          yield* withTaskDb("replaceTasksForReflection", (db) => {
+            db.replaceAllTasks(nextTasks);
+          });
         }
       }
 
       if (hasUpserts) {
         for (const upsert of input.workingItemsUpsert!) {
-          const merged = yield* mergeWorkingItemUpsert(workingItems, upsert);
-          workingItems = merged.items;
-          redactedCount += merged.redactedCount;
-          workingChanged = true;
+          const result = yield* upsertWorkingItemInDb(upsert, "reflection");
+          redactedCount += result.redactedCount;
+          tasksChanged = true;
         }
       }
 
-      if (workingChanged) {
-        const sanitizedItems: Array<WorkingItem> = [];
-        for (const item of workingItems) {
-          const sanitized = sanitizeWorkingItem(item);
-          redactedCount += sanitized.redactedCount;
-          sanitizedItems.push(sanitized.item);
-        }
-        const existingWorking = yield* readTextFileIfExists(paths.workingPath, "readWorkingItems");
-        const rendered = serializeWorkingMarkdown(sanitizedItems, existingWorking);
-        plannedWrites.set(paths.workingPath, {
-          filePath: paths.workingPath,
-          content: rendered,
-          operation: "reflectionWriteWorking",
-        });
+      if (tasksChanged) {
+        updatedFiles.add(paths.tasksDbPath);
       }
     }
-
-    const updatedFiles = new Set<string>();
 
     // Only create git snapshots when Markdown memory files actually change.
     if (plannedWrites.size > 0) {
@@ -1951,6 +2253,13 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     } satisfies ReflectionUpdatesResult;
   });
 
+  const close = () => {
+    if (taskDb !== null) {
+      taskDb.close();
+      taskDb = null;
+    }
+  };
+
   return {
     paths,
     ensureInitialized,
@@ -1968,6 +2277,18 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     updateWorkingItemStatus,
     snoozeWorkingItem,
     listDueReminders,
+    listTasks,
+    getTask,
+    upsertTask,
+    updateTask,
+    getTaskBySourceRef,
+    getTaskByDeliveredInboxExternalId,
+    listDueAutoTasks,
+    recordHeartbeatRun,
+    getHeartbeatStats,
+    getKv,
+    setKv,
+    writeTaskBriefFile,
     readState,
     updateState,
     setThreadOptOut,
@@ -1975,5 +2296,6 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     addNote,
     readSnapshotForReflection,
     applyReflectionUpdates,
+    close,
   };
 }

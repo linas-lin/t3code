@@ -594,14 +594,18 @@ describe("personalMcp", () => {
       }).pipe(Effect.provide(makeUnavailablePersonalTestLayer())),
   );
 
-  it.effect("registers all 5 tools without anthropic/alwaysLoad and with expected hints", () =>
+  it.effect("registers all 9 tools without anthropic/alwaysLoad and with expected hints", () =>
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
       const byName = new Map(server.tools.map(({ tool }) => [tool.name, tool]));
       expect([...byName.keys()].toSorted()).toEqual([
+        "personal_heartbeat_stats",
         "personal_memory_note",
         "personal_memory_search",
         "personal_reflect_now",
+        "personal_task_trigger",
+        "personal_task_upsert",
+        "personal_tasks_list",
         "personal_thread_privacy",
         "personal_working_update",
       ]);
@@ -611,6 +615,8 @@ describe("personalMcp", () => {
         expect(tool.annotations?.destructiveHint).toBe(false);
       }
       expect(byName.get("personal_memory_search")?.annotations?.readOnlyHint).toBe(true);
+      expect(byName.get("personal_tasks_list")?.annotations?.readOnlyHint).toBe(true);
+      expect(byName.get("personal_heartbeat_stats")?.annotations?.readOnlyHint).toBe(true);
     }).pipe(Effect.provide(makeUnavailablePersonalTestLayer())),
   );
 
@@ -647,7 +653,11 @@ describe("personalMcp", () => {
           found: true,
           item: { ...created, reminded: true, updatedAt: expect.any(String) },
         });
-        expect((yield* memory.readSnapshotForReflection()).workingItems).toEqual([]);
+        const afterReminded = (yield* memory.readSnapshotForReflection()).workingItems.find(
+          (item) => item.id === reminderData.workingId,
+        );
+        expect(afterReminded?.reminded).toBe(true);
+        expect(yield* memory.listDueReminders("2026-12-01T10:35:00.000Z")).toEqual([]);
 
         const invalidCall = yield* callTool("personal_memory_note", {
           target: "working",
@@ -660,5 +670,37 @@ describe("personalMcp", () => {
           code: "invalid_request",
         });
       }).pipe(Effect.provide(makePersonalTestLayer())),
+  );
+
+  it.effect("personal_tasks_list honors statuses filter and excludes non-matching tasks", () =>
+    Effect.gen(function* () {
+      const memory = yield* PersonalMemoryService.PersonalMemoryService;
+      const pending = yield* memory.upsertTask({
+        source: "user",
+        title: "待处理的任务",
+        scope: "ct-studio",
+        triggerMode: "on_chat",
+      });
+      const ready = yield* memory.upsertTask({
+        source: "user",
+        title: "已就绪的任务",
+        scope: "ct-studio",
+        triggerMode: "auto",
+        actionKind: "analyze",
+      });
+      yield* memory.updateTask(ready.id, { status: "ready", preparedBrief: "已完成简报" });
+
+      const readyOnly = yield* callTool("personal_tasks_list", {
+        statuses: ["ready"],
+      });
+      expect(readyOnly.result.isError).not.toBe(true);
+      const readyData = readyOnly.payload as {
+        readonly count: number;
+        readonly tasks: ReadonlyArray<{ readonly id: string; readonly status: string }>;
+      };
+      expect(readyData.count).toBe(1);
+      expect(readyData.tasks.map((t) => t.id)).toEqual([ready.id]);
+      expect(readyData.tasks.map((t) => t.id)).not.toContain(pending.id);
+    }).pipe(Effect.provide(makePersonalTestLayer())),
   );
 });

@@ -17,6 +17,7 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerHttp from "../http.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as PersonalHeartbeatService from "./PersonalHeartbeatService.ts";
 import * as PersonalHttp from "./personalHttp.ts";
 import * as PersonalMemoryService from "./PersonalMemoryService.ts";
 import type { WorkingItem } from "./personalTypes.ts";
@@ -40,6 +41,7 @@ function createTestWebHandler(options?: {
   readonly baseDir?: string;
   readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
   readonly enablePersonalAgent?: boolean;
+  readonly heartbeatService?: PersonalHeartbeatService.PersonalHeartbeatServiceShape;
 }) {
   const baseLayer = NodeServices.layer;
   const configLayer = ServerConfig.layerTest(
@@ -52,9 +54,12 @@ function createTestWebHandler(options?: {
     Layer.provide(configLayer),
     Layer.provide(baseLayer),
   );
+  const heartbeatLayer = options?.heartbeatService
+    ? Layer.succeed(PersonalHeartbeatService.PersonalHeartbeatService, options.heartbeatService)
+    : Layer.empty;
 
   const appLayer = Layer.mergeAll(
-    PersonalHttp.layer,
+    PersonalHttp.layer.pipe(Layer.provide(heartbeatLayer)),
     ServerHttp.layerBrowserApiCors,
     makeAuthLayer(options?.scopes ?? [AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
   ).pipe(Layer.provide(memoryLayer), Layer.provide(configLayer), Layer.provide(baseLayer));
@@ -70,6 +75,7 @@ function acquireTestWebHandler(options?: {
   readonly baseDir?: string;
   readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
   readonly enablePersonalAgent?: boolean;
+  readonly heartbeatService?: PersonalHeartbeatService.PersonalHeartbeatServiceShape;
 }) {
   return Effect.acquireRelease(
     Effect.sync(() => createTestWebHandler(options)),
@@ -277,7 +283,15 @@ describe("personalHttp", () => {
         const snapshot = yield* PersonalMemoryService.PersonalMemoryService.use((memory) =>
           memory.readSnapshotForReflection(),
         ).pipe(Effect.provide(memoryLayer));
-        expect(snapshot.workingItems.map((item) => item.summary)).toEqual(["未来的提醒"]);
+        expect(
+          snapshot.workingItems
+            .filter((item) => item.status === "open")
+            .map((item) => item.summary),
+        ).toEqual(["未来的提醒"]);
+        expect(snapshot.workingItems.find((item) => item.id === seeded.id2)?.status).toBe("done");
+        expect(snapshot.workingItems.find((item) => item.id === seeded.id1)?.status).toBe(
+          "dismissed",
+        );
 
         // Invalid action & missing id
         const invalidRes = yield* Effect.promise(() =>
@@ -403,5 +417,173 @@ describe("personalHttp", () => {
           expect(afterDone.reminders).toEqual([]);
         }).pipe(Effect.provide(NodeServices.layer)),
       ),
+  );
+
+  it.live("exposes task PATCH/trigger and heartbeat run/config routes with scope checks", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "personal-http-heartbeat-",
+        });
+
+        let configState: PersonalHeartbeatService.HeartbeatConfig = {
+          autoTriageMode: "auto",
+          intervalMs: 300_000,
+          dailyAnalyzeLimit: 10,
+        };
+        const fakeHeartbeat: PersonalHeartbeatService.PersonalHeartbeatServiceShape = {
+          runHeartbeatNow: (input) =>
+            Effect.succeed({
+              skipped: false,
+              outcome: input?.force ? "triage" : "noop",
+              inboxAvailable: true,
+              inboxDeltaCount: 0,
+              dueTasksCount: 0,
+              reopenFeedbackCount: 0,
+              syncedAgentTasks: 0,
+              driftCheckDue: false,
+              autoClosedCount: 0,
+              blockedAutoCloseCount: 0,
+              digestCount: 0,
+              upsertedTasksCount: 0,
+              completedTasksCount: 0,
+              snoozedTasksCount: 0,
+              pushedInboxCount: 0,
+              driftNudgesPushed: 0,
+              driftNudgesSuppressed: 0,
+              analyzedTasksCount: 0,
+              inputTokens: 0,
+              outputTokens: 0,
+              durationMs: 1,
+            }),
+          triggerTaskAnalysis: (input) =>
+            Effect.succeed({
+              taskId: input.taskId,
+              triggered: true,
+              status: "ready" as const,
+              analysisThreadId: null,
+              message: "ok",
+            }),
+          getConfig: () => Effect.succeed(configState),
+          updateConfig: (patch) =>
+            Effect.sync(() => {
+              configState = {
+                ...configState,
+                ...(patch.autoTriageMode !== undefined
+                  ? { autoTriageMode: patch.autoTriageMode }
+                  : {}),
+                ...(patch.dailyAnalyzeLimit !== undefined
+                  ? { dailyAnalyzeLimit: patch.dailyAnalyzeLimit }
+                  : {}),
+              };
+              return configState;
+            }),
+        };
+
+        const { webHandler, memoryLayer } = yield* acquireTestWebHandler({
+          baseDir,
+          enablePersonalAgent: true,
+          heartbeatService: fakeHeartbeat,
+        });
+
+        const createdTask = yield* PersonalMemoryService.PersonalMemoryService.use((memory) =>
+          memory.upsertTask({
+            source: "user",
+            title: "测试任务路由",
+            triggerMode: "on_chat",
+            priority: "medium",
+          }),
+        ).pipe(Effect.provide(memoryLayer));
+
+        // GET /api/personal/tasks?status=pending
+        const listRes = yield* Effect.promise(() =>
+          webHandler.handler(
+            new Request("http://127.0.0.1:3773/api/personal/tasks?status=pending"),
+          ),
+        );
+        expect(listRes.status).toBe(200);
+        const listBody = (yield* Effect.promise(() => listRes.json())) as {
+          readonly tasks: ReadonlyArray<{ readonly id: string }>;
+        };
+        expect(listBody.tasks.map((t) => t.id)).toEqual([createdTask.id]);
+
+        // PATCH /api/personal/tasks/:id
+        const patchRes = yield* Effect.promise(() =>
+          webHandler.handler(
+            new Request(`http://127.0.0.1:3773/api/personal/tasks/${createdTask.id}`, {
+              method: "PATCH",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ priority: "high", title: "更新后的标题" }),
+            }),
+          ),
+        );
+        expect(patchRes.status).toBe(200);
+        const patchedBody = (yield* Effect.promise(() => patchRes.json())) as {
+          readonly task: { readonly priority: string; readonly title: string };
+        };
+        expect(patchedBody.task).toMatchObject({ priority: "high", title: "更新后的标题" });
+
+        // POST /api/personal/tasks/:id/trigger
+        const triggerRes = yield* Effect.promise(() =>
+          webHandler.handler(
+            new Request(`http://127.0.0.1:3773/api/personal/tasks/${createdTask.id}/trigger`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ reason: "manual click" }),
+            }),
+          ),
+        );
+        expect(triggerRes.status).toBe(200);
+        expect(yield* Effect.promise(() => triggerRes.json())).toMatchObject({
+          result: {
+            taskId: createdTask.id,
+            triggered: true,
+            status: "ready",
+          },
+        });
+
+        // POST /api/personal/heartbeat/run
+        const runRes = yield* Effect.promise(() =>
+          webHandler.handler(
+            new Request("http://127.0.0.1:3773/api/personal/heartbeat/run", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ force: true }),
+            }),
+          ),
+        );
+        expect(runRes.status).toBe(200);
+        expect(yield* Effect.promise(() => runRes.json())).toMatchObject({
+          result: {
+            outcome: "triage",
+          },
+        });
+
+        // GET & PATCH /api/personal/heartbeat/config
+        const cfgGet = yield* Effect.promise(() =>
+          webHandler.handler(new Request("http://127.0.0.1:3773/api/personal/heartbeat/config")),
+        );
+        expect(cfgGet.status).toBe(200);
+        expect(yield* Effect.promise(() => cfgGet.json())).toMatchObject({
+          enabled: true,
+          config: { autoTriageMode: "auto", dailyAnalyzeLimit: 10 },
+        });
+
+        const cfgPatch = yield* Effect.promise(() =>
+          webHandler.handler(
+            new Request("http://127.0.0.1:3773/api/personal/heartbeat/config", {
+              method: "PATCH",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ autoTriageMode: "suggest", dailyAnalyzeLimit: 5 }),
+            }),
+          ),
+        );
+        expect(cfgPatch.status).toBe(200);
+        expect(yield* Effect.promise(() => cfgPatch.json())).toMatchObject({
+          config: { autoTriageMode: "suggest", dailyAnalyzeLimit: 5 },
+        });
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
   );
 });

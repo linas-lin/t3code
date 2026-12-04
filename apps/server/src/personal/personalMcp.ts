@@ -1,4 +1,5 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -11,12 +12,44 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { PersonalMemoryService } from "./PersonalMemoryService.ts";
 import { PersonalReflectionService } from "./PersonalReflectionService.ts";
 import {
+  HeartbeatStatsSummary,
   MemorySearchMatch,
   PersonalNoteTarget,
+  PersonalTask,
+  PersonalTaskActionKind,
+  PersonalTaskSource,
+  PersonalTaskStatus,
+  PersonalTaskTriggerMode,
   WorkingItem,
   WorkingPriority,
   WorkingUpdateAction,
 } from "./personalTypes.ts";
+
+export const PersonalTaskTriggerResult = Schema.Struct({
+  taskId: Schema.String,
+  triggered: Schema.Boolean,
+  status: PersonalTaskStatus,
+  analysisThreadId: Schema.NullOr(Schema.String),
+  message: Schema.String,
+});
+export type PersonalTaskTriggerResult = typeof PersonalTaskTriggerResult.Type;
+
+export interface PersonalTaskTriggerHookShape {
+  readonly triggerTask: (input: {
+    readonly taskId: string;
+    readonly reason?: string | undefined;
+    readonly callerThreadId?: string | undefined;
+  }) => Effect.Effect<PersonalTaskTriggerResult, { readonly message: string }>;
+}
+
+/**
+ * Optional hook provided by PersonalHeartbeatService (Step 2) so `personal_task_trigger`
+ * can launch read-only background analysis on demand without coupling MCP registration.
+ */
+export class PersonalTaskTriggerHook extends Context.Service<
+  PersonalTaskTriggerHook,
+  PersonalTaskTriggerHookShape
+>()("t3/personal/personalMcp/PersonalTaskTriggerHook") {}
 
 const shared = {
   failure: OrchestratorMcpFailure,
@@ -132,12 +165,93 @@ const PersonalReflectNowTool = Tool.make("personal_reflect_now", {
   }),
 }).annotate(Tool.Destructive, false);
 
+const PersonalTasksListTool = Tool.make("personal_tasks_list", {
+  ...shared,
+  description: "List personal tasks (reminders, pre-analyzed briefs, and on-chat analysis tasks).",
+  parameters: Schema.Struct({
+    statuses: Schema.optionalKey(
+      Schema.Array(PersonalTaskStatus).annotate({
+        description: "Optional filter by task statuses.",
+      }),
+    ),
+    scope: Schema.optionalKey(
+      Schema.String.annotate({ description: "Optional project slug or 'global'." }),
+    ),
+    triggerMode: Schema.optionalKey(PersonalTaskTriggerMode),
+    actionKind: Schema.optionalKey(PersonalTaskActionKind),
+    source: Schema.optionalKey(PersonalTaskSource),
+    limit: Schema.optionalKey(
+      Schema.Number.annotate({ description: "Max tasks to return (1-200)." }),
+    ),
+  }),
+  success: Schema.Struct({
+    count: Schema.Number,
+    tasks: Schema.Array(PersonalTask),
+  }),
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+
+const PersonalTaskUpsertTool = Tool.make("personal_task_upsert", {
+  ...shared,
+  description: "Create or update a personal task (auto-redacts secrets).",
+  parameters: Schema.Struct({
+    id: Schema.optionalKey(Schema.String),
+    source: Schema.optionalKey(PersonalTaskSource),
+    sourceRef: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    title: Schema.String,
+    detail: Schema.optionalKey(Schema.String),
+    scope: Schema.optionalKey(Schema.String),
+    keywords: Schema.optionalKey(Schema.Array(Schema.String)),
+    triggerMode: Schema.optionalKey(PersonalTaskTriggerMode),
+    actionKind: Schema.optionalKey(PersonalTaskActionKind),
+    priority: Schema.optionalKey(WorkingPriority),
+    status: Schema.optionalKey(PersonalTaskStatus),
+    remindAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    expiresAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    nextRunAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    cooldownMinutes: Schema.optionalKey(Schema.Number),
+    preparedBrief: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    detailPath: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  }),
+  success: Schema.Struct({
+    task: PersonalTask,
+  }),
+}).annotate(Tool.Destructive, false);
+
+const PersonalHeartbeatStatsTool = Tool.make("personal_heartbeat_stats", {
+  ...shared,
+  description: "Read 24h/7d personal heartbeat run aggregates and recent runs.",
+  parameters: Schema.Struct({
+    recentLimit: Schema.optionalKey(
+      Schema.Number.annotate({ description: "Max recent runs to include (1-100, default 20)." }),
+    ),
+  }),
+  success: HeartbeatStatsSummary,
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+
+const PersonalTaskTriggerTool = Tool.make("personal_task_trigger", {
+  ...shared,
+  description: "Trigger background read-only analysis for an existing personal task.",
+  parameters: Schema.Struct({
+    taskId: Schema.String,
+    reason: Schema.optionalKey(Schema.String),
+  }),
+  success: PersonalTaskTriggerResult,
+}).annotate(Tool.Destructive, false);
+
 export const PersonalToolkit = Toolkit.make(
   PersonalMemorySearchTool,
   PersonalMemoryNoteTool,
   PersonalWorkingUpdateTool,
   PersonalThreadPrivacyTool,
   PersonalReflectNowTool,
+  PersonalTasksListTool,
+  PersonalTaskUpsertTool,
+  PersonalHeartbeatStatsTool,
+  PersonalTaskTriggerTool,
 );
 
 const personalAgentDisabledFailure = () =>
@@ -184,6 +298,32 @@ const toServiceFailure = (err: { readonly message: string }) =>
     code: "orchestration_error",
     message: err.message,
   });
+
+const parseOptionalIsoField = (
+  fieldName: string,
+  value: string | null | undefined,
+): Effect.Effect<string | null | undefined, OrchestratorMcpFailure> => {
+  if (value === undefined) {
+    return Effect.undefined;
+  }
+  if (value === null) {
+    return Effect.succeed(null);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return Effect.succeed(null);
+  }
+  const parsed = DateTime.make(trimmed);
+  if (Option.isNone(parsed)) {
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `${fieldName} must be a valid ISO 8601 timestamp.`,
+      }),
+    );
+  }
+  return Effect.succeed(DateTime.formatIso(parsed.value));
+};
 
 export const layerPersonalHandlers = McpToolAccess.toLayer(PersonalToolkit, {
   personal_memory_search: McpToolAccess.reads(({ query, scope, limit }) =>
@@ -365,6 +505,158 @@ export const layerPersonalHandlers = McpToolAccess.toLayer(PersonalToolkit, {
         redactedCount: result.redactedCount,
         modelUsed: result.modelUsed ?? null,
       };
+    }),
+  ),
+  personal_tasks_list: McpToolAccess.reads(
+    ({ statuses, scope, triggerMode, actionKind, source, limit }) =>
+      Effect.gen(function* () {
+        if (
+          limit !== undefined &&
+          (!Number.isFinite(limit) || !Number.isInteger(limit) || limit < 1 || limit > 200)
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "limit must be an integer between 1 and 200.",
+          });
+        }
+        const memory = yield* requirePersonalMemory;
+        const tasks = yield* memory
+          .listTasks({
+            ...(statuses === undefined ? {} : { status: statuses }),
+            ...(scope === undefined ? {} : { scope }),
+            ...(triggerMode === undefined ? {} : { triggerMode }),
+            ...(actionKind === undefined ? {} : { actionKind }),
+            ...(source === undefined ? {} : { source }),
+            ...(limit === undefined ? {} : { limit }),
+          })
+          .pipe(Effect.mapError(toServiceFailure));
+        return {
+          count: tasks.length,
+          tasks: [...tasks],
+        };
+      }),
+  ),
+  personal_task_upsert: McpToolAccess.writes((input) =>
+    Effect.gen(function* () {
+      if (input.title.trim().length === 0) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "title must not be empty.",
+        });
+      }
+      if (
+        input.cooldownMinutes !== undefined &&
+        (!Number.isFinite(input.cooldownMinutes) ||
+          !Number.isInteger(input.cooldownMinutes) ||
+          input.cooldownMinutes < 0)
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "cooldownMinutes must be a non-negative integer.",
+        });
+      }
+      const remindAt = yield* parseOptionalIsoField("remindAt", input.remindAt);
+      const expiresAt = yield* parseOptionalIsoField("expiresAt", input.expiresAt);
+      const nextRunAt = yield* parseOptionalIsoField("nextRunAt", input.nextRunAt);
+
+      const memory = yield* requirePersonalMemory;
+      const invocation = yield* McpInvocationContext.McpInvocationContext;
+      const sourceThreadId = invocation.thread?.threadId;
+      if (sourceThreadId !== undefined) {
+        const isOptOut = yield* memory
+          .isThreadOptOut(sourceThreadId)
+          .pipe(Effect.mapError(toServiceFailure));
+        if (isOptOut) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "Current thread is marked private (opt-out); personal task updates are disabled for this thread.",
+          });
+        }
+      }
+
+      const task = yield* memory
+        .upsertTask({
+          ...(input.id === undefined ? {} : { id: input.id }),
+          ...(input.source === undefined ? {} : { source: input.source }),
+          ...(input.sourceRef === undefined ? {} : { sourceRef: input.sourceRef }),
+          title: input.title,
+          ...(input.detail === undefined ? {} : { detail: input.detail }),
+          ...(input.scope === undefined ? {} : { scope: input.scope }),
+          ...(input.keywords === undefined ? {} : { keywords: input.keywords }),
+          ...(input.triggerMode === undefined ? {} : { triggerMode: input.triggerMode }),
+          ...(input.actionKind === undefined ? {} : { actionKind: input.actionKind }),
+          ...(input.priority === undefined ? {} : { priority: input.priority }),
+          ...(input.status === undefined ? {} : { status: input.status }),
+          ...(remindAt === undefined ? {} : { remindAt }),
+          ...(expiresAt === undefined ? {} : { expiresAt }),
+          ...(nextRunAt === undefined ? {} : { nextRunAt }),
+          ...(input.cooldownMinutes === undefined
+            ? {}
+            : { cooldownMinutes: input.cooldownMinutes }),
+          ...(input.preparedBrief === undefined ? {} : { preparedBrief: input.preparedBrief }),
+          ...(input.detailPath === undefined ? {} : { detailPath: input.detailPath }),
+          ...(sourceThreadId === undefined ? {} : { sourceThreadIds: [sourceThreadId] }),
+        })
+        .pipe(Effect.mapError(toServiceFailure));
+      return { task };
+    }),
+  ),
+  personal_heartbeat_stats: McpToolAccess.reads(({ recentLimit }) =>
+    Effect.gen(function* () {
+      if (
+        recentLimit !== undefined &&
+        (!Number.isFinite(recentLimit) ||
+          !Number.isInteger(recentLimit) ||
+          recentLimit < 1 ||
+          recentLimit > 100)
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "recentLimit must be an integer between 1 and 100.",
+        });
+      }
+      const memory = yield* requirePersonalMemory;
+      return yield* memory
+        .getHeartbeatStats(undefined, recentLimit)
+        .pipe(Effect.mapError(toServiceFailure));
+    }),
+  ),
+  personal_task_trigger: McpToolAccess.writes(({ taskId, reason }) =>
+    Effect.gen(function* () {
+      const trimmedId = taskId.trim();
+      if (trimmedId.length === 0) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "taskId must not be empty.",
+        });
+      }
+      const memory = yield* requirePersonalMemory;
+      const task = yield* memory.getTask(trimmedId).pipe(Effect.mapError(toServiceFailure));
+      if (task === null) {
+        return yield* new OrchestratorMcpFailure({
+          code: "task_not_found",
+          message: `Personal task not found: ${trimmedId}`,
+        });
+      }
+      const hookOption = yield* Effect.serviceOption(PersonalTaskTriggerHook);
+      if (Option.isNone(hookOption)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message:
+            "Personal task background execution (PersonalHeartbeatService) is not available in this environment.",
+        });
+      }
+      const invocation = yield* McpInvocationContext.McpInvocationContext;
+      return yield* hookOption.value
+        .triggerTask({
+          taskId: trimmedId,
+          ...(reason === undefined ? {} : { reason }),
+          ...(invocation.thread?.threadId === undefined
+            ? {}
+            : { callerThreadId: invocation.thread.threadId }),
+        })
+        .pipe(Effect.mapError(toServiceFailure));
     }),
   ),
 });

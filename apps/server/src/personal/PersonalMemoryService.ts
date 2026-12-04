@@ -17,11 +17,18 @@ import { createPersonalStore } from "./personalStore.ts";
 import type {
   AddNoteInput,
   AddNoteResult,
+  HeartbeatRunInput,
+  HeartbeatRunRecord,
+  HeartbeatStatsSummary,
   MemorySearchInput,
   MemorySearchMatch,
   PersonalContextBuildInput,
   PersonalState,
   PersonalStoreError,
+  PersonalTask,
+  PersonalTaskListFilter,
+  PersonalTaskPatchInput,
+  PersonalTaskUpsertInput,
   ReflectionSnapshot,
   ReflectionUpdatesInput,
   ReflectionUpdatesResult,
@@ -54,6 +61,40 @@ export interface PersonalMemoryServiceShape {
   readonly listDueReminders: (
     nowIso?: string,
   ) => Effect.Effect<ReadonlyArray<WorkingItem>, PersonalStoreError>;
+  readonly listTasks: (
+    filter?: PersonalTaskListFilter,
+  ) => Effect.Effect<ReadonlyArray<PersonalTask>, PersonalStoreError>;
+  readonly getTask: (id: string) => Effect.Effect<PersonalTask | null, PersonalStoreError>;
+  readonly upsertTask: (
+    input: PersonalTaskUpsertInput,
+  ) => Effect.Effect<PersonalTask, PersonalStoreError>;
+  readonly updateTask: (
+    id: string,
+    patch: PersonalTaskPatchInput,
+  ) => Effect.Effect<PersonalTask | null, PersonalStoreError>;
+  readonly getTaskBySourceRef: (
+    sourceRef: string,
+  ) => Effect.Effect<PersonalTask | null, PersonalStoreError>;
+  readonly getTaskByDeliveredInboxExternalId: (
+    externalId: string,
+  ) => Effect.Effect<PersonalTask | null, PersonalStoreError>;
+  readonly listDueAutoTasks: (
+    nowIso: string,
+    limit?: number,
+  ) => Effect.Effect<ReadonlyArray<PersonalTask>, PersonalStoreError>;
+  readonly recordHeartbeatRun: (
+    run: HeartbeatRunInput,
+  ) => Effect.Effect<HeartbeatRunRecord, PersonalStoreError>;
+  readonly getHeartbeatStats: (
+    nowIso?: string,
+    recentLimit?: number,
+  ) => Effect.Effect<HeartbeatStatsSummary, PersonalStoreError>;
+  readonly getKv: (key: string) => Effect.Effect<string | null, PersonalStoreError>;
+  readonly setKv: (key: string, value: string) => Effect.Effect<void, PersonalStoreError>;
+  readonly writeTaskBriefFile: (
+    taskId: string,
+    markdownContent: string,
+  ) => Effect.Effect<string, PersonalStoreError>;
   readonly setThreadOptOut: (
     threadId: string,
     optOut: boolean,
@@ -86,6 +127,7 @@ const make = Effect.gen(function* () {
 
   const paths = derivePersonalPaths(baseDir, path);
   const store = createPersonalStore({ paths, fs, path, spawner });
+  yield* Effect.addFinalizer(() => Effect.sync(() => store.close()));
   let initialized = false;
 
   const isEnabled = Effect.fn("PersonalMemoryService.isEnabled")(function* () {
@@ -134,11 +176,11 @@ const make = Effect.gen(function* () {
       const shouldReadProjectLesson =
         normalizedProjectSlug !== null && normalizedProjectSlug !== GLOBAL_MEMORY_SCOPE;
 
-      const [guardrails, profile, workingItems, globalLesson, projectLesson] = yield* Effect.all(
+      const [guardrails, profile, personalTasks, globalLesson, projectLesson] = yield* Effect.all(
         [
           store.readGuardrails(),
           store.readProfile(),
-          store.readWorkingItems(),
+          store.listTasks(),
           store.readLesson(GLOBAL_MEMORY_SCOPE),
           shouldReadProjectLesson ? store.readLesson(normalizedProjectSlug) : Effect.succeed(""),
         ],
@@ -158,7 +200,7 @@ const make = Effect.gen(function* () {
         isOptOut: false,
         guardrails,
         profile,
-        workingItems,
+        personalTasks,
         ...(Object.keys(lessons).length > 0 ? { lessons } : {}),
       });
     }).pipe(
@@ -256,6 +298,112 @@ const make = Effect.gen(function* () {
     return yield* store.listDueReminders(nowIso);
   });
 
+  const listTasks = Effect.fn("PersonalMemoryService.listTasks")(function* (
+    filter?: PersonalTaskListFilter,
+  ) {
+    yield* ensureReady();
+    return yield* store.listTasks(filter);
+  });
+
+  const getTask = Effect.fn("PersonalMemoryService.getTask")(function* (id: string) {
+    yield* ensureReady();
+    return yield* store.getTask(id);
+  });
+
+  const upsertTask = Effect.fn("PersonalMemoryService.upsertTask")(function* (
+    input: PersonalTaskUpsertInput,
+  ) {
+    return yield* writeLock.withPermit(
+      Effect.gen(function* () {
+        const result = yield* store.upsertTask(input);
+        initialized = true;
+        return result;
+      }),
+    );
+  });
+
+  const updateTask = Effect.fn("PersonalMemoryService.updateTask")(function* (
+    id: string,
+    patch: PersonalTaskPatchInput,
+  ) {
+    return yield* writeLock.withPermit(
+      Effect.gen(function* () {
+        const result = yield* store.updateTask(id, patch);
+        initialized = true;
+        return result;
+      }),
+    );
+  });
+
+  const getTaskBySourceRef = Effect.fn("PersonalMemoryService.getTaskBySourceRef")(function* (
+    sourceRef: string,
+  ) {
+    yield* ensureReady();
+    return yield* store.getTaskBySourceRef(sourceRef);
+  });
+
+  const getTaskByDeliveredInboxExternalId = Effect.fn(
+    "PersonalMemoryService.getTaskByDeliveredInboxExternalId",
+  )(function* (externalId: string) {
+    yield* ensureReady();
+    return yield* store.getTaskByDeliveredInboxExternalId(externalId);
+  });
+
+  const listDueAutoTasks = Effect.fn("PersonalMemoryService.listDueAutoTasks")(function* (
+    nowIso: string,
+    limit?: number,
+  ) {
+    yield* ensureReady();
+    return yield* store.listDueAutoTasks(nowIso, limit);
+  });
+
+  const recordHeartbeatRun = Effect.fn("PersonalMemoryService.recordHeartbeatRun")(function* (
+    run: HeartbeatRunInput,
+  ) {
+    return yield* writeLock.withPermit(
+      Effect.gen(function* () {
+        const result = yield* store.recordHeartbeatRun(run);
+        initialized = true;
+        return result;
+      }),
+    );
+  });
+
+  const getHeartbeatStats = Effect.fn("PersonalMemoryService.getHeartbeatStats")(function* (
+    nowIso?: string,
+    recentLimit?: number,
+  ) {
+    yield* ensureReady();
+    return yield* store.getHeartbeatStats(nowIso, recentLimit);
+  });
+
+  const getKv = Effect.fn("PersonalMemoryService.getKv")(function* (key: string) {
+    yield* ensureReady();
+    return yield* store.getKv(key);
+  });
+
+  const setKv = Effect.fn("PersonalMemoryService.setKv")(function* (key: string, value: string) {
+    return yield* writeLock.withPermit(
+      Effect.gen(function* () {
+        yield* store.setKv(key, value);
+        initialized = true;
+      }),
+    );
+  });
+
+  const writeTaskBriefFile = Effect.fn("PersonalMemoryService.writeTaskBriefFile")(function* (
+    taskId: string,
+    markdownContent: string,
+  ) {
+    return yield* writeLock.withPermit(
+      Effect.gen(function* () {
+        const filePath = yield* store.writeTaskBriefFile(taskId, markdownContent);
+        initialized = true;
+        return filePath;
+      }),
+    );
+  });
+
   const setThreadOptOut = Effect.fn("PersonalMemoryService.setThreadOptOut")(function* (
     threadId: string,
     optOut: boolean,
@@ -328,6 +476,18 @@ const make = Effect.gen(function* () {
     updateWorkingItem,
     snoozeWorkingItem,
     listDueReminders,
+    listTasks,
+    getTask,
+    upsertTask,
+    updateTask,
+    getTaskBySourceRef,
+    getTaskByDeliveredInboxExternalId,
+    listDueAutoTasks,
+    recordHeartbeatRun,
+    getHeartbeatStats,
+    getKv,
+    setKv,
+    writeTaskBriefFile,
     setThreadOptOut,
     isThreadOptOut,
     readState,
