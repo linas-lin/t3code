@@ -2994,6 +2994,275 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
   );
 
+  it.effect(
+    "passes explicit worktree baseRef, branch, and startFromOrigin across projects and returns worktreePath and branch",
+    () =>
+      Effect.gen(function* () {
+        const targetProjectId = ProjectId.make("project:business-repo");
+        const targetWorkspaceRoot = "/work/business-repo";
+        const expectedWorktreePath = "/Users/me/.t3-ct/worktrees/business-repo/BLUE-123";
+        const expectedBranch = "BLUE-123";
+        const commands: Array<unknown> = [];
+        const checkedWorktrees: Array<{
+          readonly projectId: ProjectId;
+          readonly workspaceStrategy: unknown;
+        }> = [];
+        let resolveCommitCalls = 0;
+        const task = {
+          id: taskId,
+          threadId: parentThreadId,
+          origin: "app_owned",
+          childThreadId,
+          providerInstanceId: codexInstanceId,
+          model: "gpt-5.4",
+          status: "running",
+          result: null,
+        };
+        const childWithWorktree: OrchestrationV2ThreadProjection = {
+          ...childProjection,
+          thread: {
+            ...childProjection.thread,
+            projectId: targetProjectId,
+            worktreePath: expectedWorktreePath,
+            branch: expectedBranch,
+          },
+        };
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          ServerSettings.layerTest(),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+            getThreadRecords: (threadId) =>
+              Effect.succeed(
+                threadId === parentThreadId
+                  ? parentProjection(commands.length > 0 ? [task] : [])
+                  : childWithWorktree,
+              ),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                commands.push(command);
+                return {
+                  sequence: 1,
+                  storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+                } as never;
+              }),
+          }),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+            isNonGitProject: () => Effect.succeed(false),
+            checkWorktreeBase: (req) => {
+              checkedWorktrees.push({
+                projectId: req.projectId,
+                workspaceStrategy: req.workspaceStrategy,
+              });
+              return Effect.void;
+            },
+          }),
+          Layer.mock(GitVcsDriver.GitVcsDriver)({
+            resolveCommit: () => {
+              resolveCommitCalls += 1;
+              return Effect.succeed({ commitSha: "deadbeef", branch: "main" } as never);
+            },
+          }),
+          providerRegistryLayer([
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+          ]),
+          adapterRegistryLayer([codexInstanceId]),
+          Layer.mock(ProjectService.ProjectService)({
+            getById: (id) =>
+              Effect.succeed(
+                id === targetProjectId
+                  ? Option.some({
+                      id: targetProjectId,
+                      title: "business-repo",
+                      workspaceRoot: targetWorkspaceRoot,
+                    } as never)
+                  : Option.none(),
+              ),
+          }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const result = yield* service.delegateTask(scope, {
+            task: "Implement BLUE-123 in business-repo.",
+            isolation: "worktree",
+            worktree: {
+              baseRef: "origin/develop",
+              branch: expectedBranch,
+              startFromOrigin: true,
+            },
+            target: {
+              providerInstanceId: codexInstanceId,
+              model: "gpt-5.4",
+              projectId: targetProjectId,
+            },
+            mode: "async",
+            clientRequestId: "cross-project-managed-worktree",
+          });
+          assert.equal(resolveCommitCalls, 0);
+          assert.equal(commands.length, 1);
+          assert.deepEqual(checkedWorktrees, [
+            {
+              projectId: targetProjectId,
+              workspaceStrategy: {
+                type: "worktree",
+                baseRef: "origin/develop",
+                branch: expectedBranch,
+                startFromOrigin: true,
+              },
+            },
+          ]);
+          assert.deepEqual((commands[0] as { workspaceStrategy?: unknown }).workspaceStrategy, {
+            type: "worktree",
+            baseRef: "origin/develop",
+            branch: expectedBranch,
+            startFromOrigin: true,
+          });
+          assert.equal(result.worktreePath, expectedWorktreePath);
+          assert.equal(result.branch, expectedBranch);
+
+          const statusResult = yield* service.taskStatus(scope, taskId);
+          assert.equal(statusResult.worktreePath, expectedWorktreePath);
+          assert.equal(statusResult.branch, expectedBranch);
+        }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))));
+      }),
+  );
+
+  it.effect("rejects delegate_task worktree options without isolation 'worktree'", () =>
+    Effect.gen(function* () {
+      const commands: Array<unknown> = [];
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        ServerSettings.layerTest(),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          hasReceipt: () => Effect.succeed(false),
+          getThreadRecords: () => Effect.succeed(parentProjection([])),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              commands.push(command);
+              return { sequence: 1, storedEvents: [] } as never;
+            }),
+        }),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+        Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+        providerRegistryLayer([
+          providerSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          }),
+        ]),
+        adapterRegistryLayer([codexInstanceId]),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const exit = yield* Effect.exit(
+          service.delegateTask(scope, {
+            task: "Should fail without isolation worktree.",
+            worktree: { baseRef: "origin/develop", branch: "BLUE-123" },
+            clientRequestId: "reject-worktree-without-isolation",
+          }),
+        );
+        assert.isTrue(Exit.isFailure(exit));
+        assert.equal(commands.length, 0);
+      }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))));
+    }),
+  );
+
+  it.effect(
+    "fails early without dispatching when checkWorktreeBase rejects explicit worktree options",
+    () =>
+      Effect.gen(function* () {
+        const targetProjectId = ProjectId.make("project:business-repo");
+        const commands: Array<unknown> = [];
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          ServerSettings.layerTest(),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+            getThreadRecords: () => Effect.succeed(parentProjection([])),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                commands.push(command);
+                return { sequence: 1, storedEvents: [] } as never;
+              }),
+          }),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+            isNonGitProject: () => Effect.succeed(false),
+            checkWorktreeBase: () =>
+              Effect.fail(
+                new ThreadLaunchService.ThreadLaunchBranchExistsError({
+                  projectId: targetProjectId,
+                  projectTitle: "business-repo",
+                  branch: "BLUE-123",
+                }),
+              ),
+          }),
+          Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+          providerRegistryLayer([
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+          ]),
+          adapterRegistryLayer([codexInstanceId]),
+          Layer.mock(ProjectService.ProjectService)({
+            getById: (id) =>
+              Effect.succeed(
+                id === targetProjectId
+                  ? Option.some({
+                      id: targetProjectId,
+                      title: "business-repo",
+                      workspaceRoot: "/work/business-repo",
+                    } as never)
+                  : Option.none(),
+              ),
+          }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const exit = yield* Effect.exit(
+            service.delegateTask(scope, {
+              task: "Try creating an already-existing branch.",
+              isolation: "worktree",
+              worktree: {
+                baseRef: "origin/develop",
+                branch: "BLUE-123",
+                startFromOrigin: true,
+              },
+              target: {
+                providerInstanceId: codexInstanceId,
+                model: "gpt-5.4",
+                projectId: targetProjectId,
+              },
+              clientRequestId: "reject-existing-branch",
+            }),
+          );
+          assert.isTrue(Exit.isFailure(exit));
+          assert.equal(commands.length, 0);
+        }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))));
+      }),
+  );
+
   it.effect("gives a worktree child in a project whose folder holds several repositories", () =>
     Effect.gen(function* () {
       // A plain project folder: Git finds no repository at its root, only in a/ and b/.

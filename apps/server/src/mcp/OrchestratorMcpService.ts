@@ -61,6 +61,7 @@ import {
   type RuntimeMode,
   type ScheduledTask,
   type ScheduledTaskUpsertInput,
+  type TaskFolderError,
   scheduledTaskThreadMode,
   type ServerProvider,
   type ServerProviderModel,
@@ -186,6 +187,37 @@ function promptTitle(prompt: string): string {
     title += segment;
   }
   return title;
+}
+
+function delegateWorktreeCheckHint(
+  error:
+    | ThreadLaunchService.ThreadLaunchBaseRefError
+    | ThreadLaunchService.ThreadLaunchBranchExistsError
+    | ThreadLaunchService.ThreadLaunchBranchConflictError
+    | ThreadLaunchService.ThreadLaunchNotRepositoryError
+    | TaskFolderError,
+  strategy: { readonly startFromOrigin?: boolean | undefined },
+): string {
+  if (error._tag === "TaskFolderError") {
+    return "Use isolation 'shared' or target a tracked Git project.";
+  }
+  if (error._tag === "ThreadLaunchNotRepositoryError") {
+    return "Use isolation 'shared', or pass the projectId of a Git repository.";
+  }
+  if (error._tag === "ThreadLaunchBranchExistsError") {
+    return "Pass a branch name that does not exist yet, omit branch for a generated name, or reuse an existing worktree via target.worktreePath.";
+  }
+  if (error._tag === "ThreadLaunchBranchConflictError") {
+    const sibling = error.branch.replaceAll("/", "-");
+    return `Use a name that does not nest under or contain an existing branch${
+      sibling === error.branch ? "" : `, such as "${sibling}"`
+    }.`;
+  }
+  return `Pass a branch, tag, or commit that exists there${
+    strategy.startFromOrigin === true
+      ? "; no remote of the project has it either."
+      : ", or set startFromOrigin: true if it exists only on a remote."
+  }`;
 }
 
 interface ResolvedTarget {
@@ -2154,6 +2186,8 @@ const make = Effect.gen(function* () {
       ),
       childRunId: childRun?.id ?? null,
       childNodeId: task.id,
+      worktreePath: childControls.thread.worktreePath,
+      branch: childControls.thread.branch,
       status,
       workState,
       hasPendingChildRuns: hasPendingChildRuns(childProjection, childRun),
@@ -3038,6 +3072,12 @@ const make = Effect.gen(function* () {
       };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
+      if (input.worktree !== undefined && input.isolation !== "worktree") {
+        return yield* failure(
+          "invalid_request",
+          "Cannot pass worktree options without isolation 'worktree'.",
+        );
+      }
       const title = firstLineTitle(input.title);
       const environmentId =
         input.target === undefined
@@ -3060,6 +3100,7 @@ const make = Effect.gen(function* () {
       const targetProjectId = input.target?.projectId ?? parent.thread.projectId;
       const crossProject = targetProjectId !== parent.thread.projectId;
       const requestedWorktreePath = input.target?.worktreePath;
+      const requestedWorktree = input.worktree;
       if (requestedWorktreePath !== undefined && input.isolation === "worktree") {
         return yield* failure(
           "invalid_request",
@@ -3133,27 +3174,39 @@ const make = Effect.gen(function* () {
               );
             workspaceStrategy = {
               type: "worktree",
-              baseRef: "HEAD",
+              baseRef: requestedWorktree?.baseRef ?? "HEAD",
+              ...(requestedWorktree?.branch === undefined
+                ? {}
+                : { branch: requestedWorktree.branch }),
+              ...(requestedWorktree?.startFromOrigin === undefined
+                ? {}
+                : { startFromOrigin: requestedWorktree.startFromOrigin }),
               ...(repositories === undefined ? {} : { repositories }),
             };
           } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
-            const base = yield* gitDriver
-              .resolveCommit({
-                cwd: targetProject.workspaceRoot,
-                revision: "HEAD",
-              })
-              .pipe(
-                Effect.mapError(() =>
-                  failure(
-                    "invalid_request",
-                    `Unable to resolve HEAD commit in project "${targetProject.title}".`,
+            const baseRef =
+              requestedWorktree?.baseRef ??
+              (yield* gitDriver
+                .resolveCommit({
+                  cwd: targetProject.workspaceRoot,
+                  revision: "HEAD",
+                })
+                .pipe(
+                  Effect.map((base) => base.commitSha),
+                  Effect.mapError(() =>
+                    failure(
+                      "invalid_request",
+                      `Unable to resolve HEAD commit in project "${targetProject.title}".`,
+                    ),
                   ),
-                ),
-              );
+                ));
             workspaceStrategy = {
               type: "worktree",
-              baseRef: base.commitSha,
-              startFromOrigin: false,
+              baseRef,
+              ...(requestedWorktree?.branch === undefined
+                ? {}
+                : { branch: requestedWorktree.branch }),
+              startFromOrigin: requestedWorktree?.startFromOrigin ?? false,
             };
           } else if (input.isolation !== "worktree") {
             workspaceStrategy = { type: "root" };
@@ -3184,53 +3237,87 @@ const make = Effect.gen(function* () {
           // parent's branch where it has it, and `HEAD` leaves it on its default branch.
           workspaceStrategy = {
             type: "worktree",
-            baseRef: parent.thread.branch ?? "HEAD",
+            baseRef: requestedWorktree?.baseRef ?? parent.thread.branch ?? "HEAD",
+            ...(requestedWorktree?.branch === undefined
+              ? {}
+              : { branch: requestedWorktree.branch }),
+            ...(requestedWorktree?.startFromOrigin === undefined
+              ? {}
+              : { startFromOrigin: requestedWorktree.startFromOrigin }),
             ...(repositories === undefined ? {} : { repositories }),
           };
         } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
-          const project = yield* requireProject(parent.thread.projectId);
-          const base = yield* gitDriver
-            .resolveCommit({
-              cwd: parent.thread.worktreePath ?? project.workspaceRoot,
-              revision: "HEAD",
-            })
-            .pipe(
-              Effect.mapError(() =>
-                failure("invalid_request", "Unable to resolve the parent checkout commit."),
-              ),
-            );
-          // Launch preparation creates the worktree from the project root, so a
-          // parent checkout in another repository (such as a Git folder inside
-          // Scratch) would hand it a commit it cannot find.
-          if (parent.thread.worktreePath !== null) {
-            yield* gitDriver
-              .resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
+          let baseRef = requestedWorktree?.baseRef;
+          if (baseRef === undefined) {
+            const project = yield* requireProject(parent.thread.projectId);
+            const base = yield* gitDriver
+              .resolveCommit({
+                cwd: parent.thread.worktreePath ?? project.workspaceRoot,
+                revision: "HEAD",
+              })
               .pipe(
                 Effect.mapError(() =>
-                  failure(
-                    "invalid_request",
-                    `Isolation "worktree" creates the child checkout in project "${project.title}" (${project.workspaceRoot}), which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`,
-                  ),
+                  failure("invalid_request", "Unable to resolve the parent checkout commit."),
                 ),
               );
+            // Launch preparation creates the worktree from the project root, so a
+            // parent checkout in another repository (such as a Git folder inside
+            // Scratch) would hand it a commit it cannot find.
+            if (parent.thread.worktreePath !== null) {
+              yield* gitDriver
+                .resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
+                .pipe(
+                  Effect.mapError(() =>
+                    failure(
+                      "invalid_request",
+                      `Isolation "worktree" creates the child checkout in project "${project.title}" (${project.workspaceRoot}), which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`,
+                    ),
+                  ),
+                );
+            }
+            // Other repositories in the project can only match a branch name, so name the
+            // parent's branch when it still points at the parent's commit.
+            const branch = parent.thread.branch;
+            const branchAtBase =
+              branch !== null &&
+              (yield* gitDriver
+                .resolveCommit({ cwd: project.workspaceRoot, revision: `refs/heads/${branch}` })
+                .pipe(
+                  Effect.map((resolved) => resolved.commitSha === base.commitSha),
+                  Effect.orElseSucceed(() => false),
+                ));
+            baseRef = branchAtBase ? branch : base.commitSha;
           }
-          // Other repositories in the project can only match a branch name, so name the
-          // parent's branch when it still points at the parent's commit.
-          const branch = parent.thread.branch;
-          const branchAtBase =
-            branch !== null &&
-            (yield* gitDriver
-              .resolveCommit({ cwd: project.workspaceRoot, revision: `refs/heads/${branch}` })
-              .pipe(
-                Effect.map((resolved) => resolved.commitSha === base.commitSha),
-                Effect.orElseSucceed(() => false),
-              ));
           workspaceStrategy = {
             type: "worktree",
-            baseRef: branchAtBase ? branch : base.commitSha,
-            startFromOrigin: false,
+            baseRef,
+            ...(requestedWorktree?.branch === undefined
+              ? {}
+              : { branch: requestedWorktree.branch }),
+            startFromOrigin: requestedWorktree?.startFromOrigin ?? false,
           };
         }
+      }
+      if (
+        requestedWorktree !== undefined &&
+        !isRetryOfAcceptedDelegation &&
+        workspaceStrategy?.type === "worktree"
+      ) {
+        const strategy = workspaceStrategy;
+        yield* threadLaunch
+          .checkWorktreeBase({
+            projectId: targetProjectId,
+            workspaceStrategy: strategy,
+            commandId,
+          })
+          .pipe(
+            Effect.mapError((error) =>
+              failure(
+                "invalid_request",
+                `${error.message} No task was created. ${delegateWorktreeCheckHint(error, strategy)}`,
+              ),
+            ),
+          );
       }
       const target = yield* resolveTargetRechecking({
         parent,

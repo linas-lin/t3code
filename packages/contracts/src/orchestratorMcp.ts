@@ -176,6 +176,26 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
+export const OrchestratorMcpDelegateWorktree = Schema.Struct({
+  baseRef: Schema.optional(
+    GitRefName.annotate({
+      description:
+        "Base ref for the new worktree (e.g. 'origin/main'). Default: target repo HEAD or parent commit.",
+    }),
+  ),
+  branch: Schema.optional(
+    GitRefName.annotate({
+      description: "Branch name to create for the new worktree. Omit for a generated name.",
+    }),
+  ),
+  startFromOrigin: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "True: fetch and start from the remote ref. Default: false.",
+    }),
+  ),
+});
+export type OrchestratorMcpDelegateWorktree = typeof OrchestratorMcpDelegateWorktree.Type;
+
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
@@ -188,6 +208,15 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
     Schema.Literals(["shared", "worktree"]).annotate({
       description:
         "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out.",
+    }),
+  ),
+  worktree: Schema.optional(
+    Schema.Union([
+      OrchestratorMcpDelegateWorktree,
+      Schema.fromJsonString(OrchestratorMcpDelegateWorktree),
+    ]).annotate({
+      description:
+        "Worktree options when isolation is 'worktree': baseRef, branch, and startFromOrigin.",
     }),
   ),
   mode: Schema.optional(
@@ -233,6 +262,8 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   link: Schema.optional(Schema.String),
   childRunId: Schema.NullOr(RunId),
   childNodeId: NodeId,
+  worktreePath: Schema.optional(Schema.NullOr(Schema.String)),
+  branch: Schema.optional(Schema.NullOr(Schema.String)),
   status: OrchestratorMcpDelegatedTaskStatus.annotate({
     description:
       "starting means the child's provider has not started its turn yet, so no work has begun.",
