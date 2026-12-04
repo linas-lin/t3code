@@ -48,6 +48,7 @@ import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
 import { shortcutLabelForPluginToggle } from "./pluginKeybindings";
+import { reloadAllPluginsWithToast } from "./pluginReloadAll";
 import { PluginIcon } from "./pluginRuntime";
 import {
   resolveEffectivePluginContainer,
@@ -1009,6 +1010,7 @@ export function PluginManagementSections({
   const initialized = usePluginStore((state) => state.initialized);
   const loadingList = usePluginStore((state) => state.loadingList);
   const listError = usePluginStore((state) => state.listError);
+  const reloadingPluginIds = usePluginStore((state) => state.reloadingPluginIds);
   const runtimeById = usePluginStore((state) => state.runtimeById);
   const layoutPreferencesById = usePluginStore((state) => state.layoutPreferencesById);
   const refreshPlugins = usePluginStore((state) => state.refreshPlugins);
@@ -1395,6 +1397,11 @@ export function PluginManagementSections({
     }
   };
 
+  const enabledPlugins = plugins.filter((plugin) => plugin.enabled);
+  const reloadingSet = new Set(reloadingPluginIds);
+  const isReloadingAll =
+    enabledPlugins.length > 0 && enabledPlugins.every((plugin) => reloadingSet.has(plugin.id));
+
   const configureTarget = (() => {
     if (!configurePluginId) return null;
     const plugin = plugins.find((item) => item.id === configurePluginId);
@@ -1666,7 +1673,27 @@ export function PluginManagementSections({
         </SettingsRow>
       </SettingsSection>
 
-      <SettingsSection id="plugins-installed" title={gt`Installed plugins`}>
+      <SettingsSection
+        id="plugins-installed"
+        title={gt`Installed plugins`}
+        headerAction={
+          plugins.length > 0 ? (
+            <Button
+              size="xs"
+              variant="outline"
+              data-plugin-reload-all="true"
+              disabled={enabledPlugins.length === 0 || isReloadingAll}
+              onClick={() => void reloadAllPluginsWithToast()}
+            >
+              <RefreshCwIcon
+                className={cn("size-3", isReloadingAll && "animate-spin")}
+                aria-hidden
+              />
+              <span>{isReloadingAll ? gt`Reloading...` : gt`Reload all`}</span>
+            </Button>
+          ) : undefined
+        }
+      >
         {!initialized && loadingList ? (
           <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
             <Spinner className="size-4" />
@@ -1698,7 +1725,7 @@ export function PluginManagementSections({
                 plugin={plugin}
                 runtime={runtimeById[plugin.id]}
                 layoutPreferences={layoutPreferencesById[plugin.id]}
-                busyAction={busyById[plugin.id] ?? null}
+                busyAction={busyById[plugin.id] ?? (reloadingSet.has(plugin.id) ? "reload" : null)}
                 onToggleEnabled={(enabled) => void handleToggleEnabled(plugin, enabled)}
                 onReload={() => void handleReload(plugin)}
                 onUpdate={(runBuild) => void handleUpdate(plugin, runBuild)}

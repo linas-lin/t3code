@@ -685,11 +685,18 @@ function shouldActivateRecord(record: PluginRecordView): boolean {
   return true;
 }
 
+export interface ReloadPluginsResult {
+  readonly attempted: ReadonlyArray<string>;
+  readonly succeeded: ReadonlyArray<PluginRecordView>;
+  readonly failed: ReadonlyArray<{ readonly pluginId: string; readonly error: string }>;
+}
+
 export interface PluginStoreState {
   readonly plugins: ReadonlyArray<PluginRecordView>;
   readonly initialized: boolean;
   readonly loadingList: boolean;
   readonly listError: string | null;
+  readonly reloadingPluginIds: ReadonlyArray<string>;
   readonly runtimeById: Readonly<Record<string, PluginRuntimeEntry>>;
   readonly navigationById: Readonly<Record<string, PluginNavigationRecord>>;
   readonly modalPluginId: string | null;
@@ -709,6 +716,7 @@ export interface PluginStoreState {
     options?: { readonly forceReloadIds?: ReadonlySet<string> },
   ) => Promise<void>;
   readonly reloadPlugin: (pluginId: string) => Promise<void>;
+  readonly reloadPlugins: (pluginIds?: ReadonlyArray<string>) => Promise<ReloadPluginsResult>;
   /** A binding is shared across a collection, so every record is refreshed and affected UIs reload. */
   readonly refreshAfterWorkspaceChange: (pluginIds: ReadonlyArray<string>) => Promise<void>;
   readonly detectWorkspace: (pluginId: string) => Promise<PluginWorkspaceDetectResponse>;
@@ -1175,6 +1183,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     initialized: false,
     loadingList: false,
     listError: null,
+    reloadingPluginIds: [],
     runtimeById: {},
     navigationById: {},
     modalPluginId: null,
@@ -1294,16 +1303,120 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     },
 
     reloadPlugin: async (pluginId) => {
-      const response = await storeDeps.reloadPluginRemote(pluginId);
-      const nextPlugins = upsertPluginRecord(get().plugins, response.plugin);
-      set({ plugins: nextPlugins });
-      if (response.plugin.enabled) {
-        await get().syncLoadedPlugins(nextPlugins, {
-          forceReloadIds: new Set([pluginId]),
-        });
-      } else {
-        await deactivateLocalPlugin(pluginId);
-        await get().syncLoadedPlugins(nextPlugins);
+      const alreadyReloading = get().reloadingPluginIds.includes(pluginId);
+      if (!alreadyReloading) {
+        set((state) =>
+          state.reloadingPluginIds.includes(pluginId)
+            ? state
+            : { reloadingPluginIds: [...state.reloadingPluginIds, pluginId] },
+        );
+      }
+      try {
+        const response = await storeDeps.reloadPluginRemote(pluginId);
+        const nextPlugins = upsertPluginRecord(get().plugins, response.plugin);
+        set({ plugins: nextPlugins });
+        if (response.plugin.enabled) {
+          await get().syncLoadedPlugins(nextPlugins, {
+            forceReloadIds: new Set([pluginId]),
+          });
+        } else {
+          await deactivateLocalPlugin(pluginId);
+          await get().syncLoadedPlugins(nextPlugins);
+        }
+      } finally {
+        if (!alreadyReloading) {
+          set((state) => ({
+            reloadingPluginIds: state.reloadingPluginIds.filter((id) => id !== pluginId),
+          }));
+        }
+      }
+    },
+
+    reloadPlugins: async (pluginIds) => {
+      const rawIds =
+        pluginIds !== undefined
+          ? pluginIds
+          : get()
+              .plugins.filter((plugin) => plugin.enabled)
+              .map((plugin) => plugin.id);
+
+      const inFlightSet = new Set(get().reloadingPluginIds);
+      const seen = new Set<string>();
+      const targetIds: string[] = [];
+      for (const rawId of rawIds) {
+        const id = rawId.trim();
+        if (!id || seen.has(id) || inFlightSet.has(id)) continue;
+        seen.add(id);
+        targetIds.push(id);
+      }
+
+      if (targetIds.length === 0) {
+        return { attempted: [], succeeded: [], failed: [] };
+      }
+
+      const targetSet = new Set(targetIds);
+      set((state) => ({
+        reloadingPluginIds: [...state.reloadingPluginIds, ...targetIds],
+      }));
+
+      try {
+        const settled = await Promise.allSettled(
+          targetIds.map(async (id) => {
+            const response = await storeDeps.reloadPluginRemote(id);
+            return response.plugin;
+          }),
+        );
+
+        const succeeded: PluginRecordView[] = [];
+        const failed: Array<{ readonly pluginId: string; readonly error: string }> = [];
+
+        for (let idx = 0; idx < settled.length; idx += 1) {
+          const outcome = settled[idx];
+          const pluginId = targetIds[idx];
+          if (!outcome || !pluginId) continue;
+          if (outcome.status === "fulfilled") {
+            succeeded.push(outcome.value);
+          } else {
+            failed.push({
+              pluginId,
+              error: errorToMessage(outcome.reason),
+            });
+          }
+        }
+
+        if (succeeded.length > 0) {
+          let nextPlugins = get().plugins;
+          const disabledSucceededIds: string[] = [];
+          const forceReloadIds = new Set<string>();
+          for (const plugin of succeeded) {
+            nextPlugins = upsertPluginRecord(nextPlugins, plugin);
+            if (plugin.enabled) {
+              forceReloadIds.add(plugin.id);
+            } else {
+              disabledSucceededIds.push(plugin.id);
+            }
+          }
+          set({ plugins: nextPlugins });
+
+          if (disabledSucceededIds.length > 0) {
+            await Promise.allSettled(disabledSucceededIds.map((id) => deactivateLocalPlugin(id)));
+          }
+
+          await get().syncLoadedPlugins(
+            nextPlugins,
+            forceReloadIds.size > 0 ? { forceReloadIds } : undefined,
+          );
+        }
+
+        return {
+          attempted: targetIds,
+          succeeded,
+          failed,
+        };
+      } finally {
+        set((state) => ({
+          reloadingPluginIds: state.reloadingPluginIds.filter((id) => !targetSet.has(id)),
+        }));
       }
     },
 
@@ -1890,6 +2003,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
         initialized: false,
         loadingList: false,
         listError: null,
+        reloadingPluginIds: [],
         runtimeById: {},
         navigationById: {},
         modalPluginId: null,

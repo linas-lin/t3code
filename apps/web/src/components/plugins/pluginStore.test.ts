@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { toastManager } from "../ui/toast";
+import { reloadAllPluginsWithToast } from "./pluginReloadAll";
 import type { ActivatePluginOptions, LoadedPluginInstance } from "./pluginRuntime";
 import {
   __setPluginStoreDepsForTests,
@@ -1102,5 +1104,244 @@ describe("pluginStore", () => {
     await usePluginStore.getState().enablePlugin("caller-plugin", false);
     providerHost.bus.emit("provider-plugin:updated", { seq: 2 });
     expect(busReceived).toHaveLength(1);
+  });
+
+  it("reloads all enabled plugins in one sync pass while skipping disabled plugins", async () => {
+    const alpha = makePlugin("alpha", { reloadNonce: 1 });
+    const beta = makePlugin("beta", { reloadNonce: 1 });
+    const disabled = makePlugin("gamma", { enabled: false, reloadNonce: 1 });
+
+    const reloadRemoteMock = vi.fn(async (id: string) => ({
+      plugin: makePlugin(id, { reloadNonce: 2 }),
+    }));
+    const activateMock = vi.fn(
+      async (options: ActivatePluginOptions): Promise<LoadedPluginInstance> => ({
+        pluginId: options.record.id,
+        manifest: options.record.manifest!,
+        reloadNonce: options.record.reloadNonce,
+        registration: {},
+        host: options.host,
+        deactivate: async () => {
+          options.onCleanup?.();
+        },
+      }),
+    );
+
+    __setPluginStoreDepsForTests({
+      listPlugins: async () => ({ apiVersion: 1, plugins: [alpha, beta, disabled] }),
+      reloadPluginRemote: reloadRemoteMock,
+      activatePluginRecord: activateMock,
+    });
+
+    await usePluginStore.getState().refreshPlugins();
+    activateMock.mockClear();
+
+    const originalSync = usePluginStore.getState().syncLoadedPlugins;
+    const syncSpy = vi.fn(originalSync);
+    usePluginStore.setState({ syncLoadedPlugins: syncSpy });
+    try {
+      const result = await usePluginStore.getState().reloadPlugins();
+
+      expect(reloadRemoteMock).toHaveBeenCalledTimes(2);
+      expect(reloadRemoteMock).toHaveBeenCalledWith("alpha");
+      expect(reloadRemoteMock).toHaveBeenCalledWith("beta");
+      expect(result.attempted).toEqual(["alpha", "beta"]);
+      expect(result.succeeded.map((p) => p.id)).toEqual(["alpha", "beta"]);
+      expect(result.failed).toEqual([]);
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+      expect(syncSpy.mock.calls[0]?.[1]?.forceReloadIds).toEqual(new Set(["alpha", "beta"]));
+      expect(usePluginStore.getState().runtimeById.alpha?.loadedNonce).toBe(2);
+      expect(usePluginStore.getState().runtimeById.beta?.loadedNonce).toBe(2);
+      expect(usePluginStore.getState().runtimeById.gamma).toBeUndefined();
+      expect(usePluginStore.getState().reloadingPluginIds).toEqual([]);
+    } finally {
+      usePluginStore.setState({ syncLoadedPlugins: originalSync });
+    }
+  });
+
+  it("handles partial and complete failures in reloadPlugins without blocking healthy plugins", async () => {
+    const alpha = makePlugin("alpha", { reloadNonce: 1 });
+    const broken = makePlugin("broken", { reloadNonce: 1 });
+
+    __setPluginStoreDepsForTests({
+      listPlugins: async () => ({ apiVersion: 1, plugins: [alpha, broken] }),
+      reloadPluginRemote: async (id) => {
+        if (id === "broken") {
+          throw new Error("backend restart failed");
+        }
+        return { plugin: makePlugin(id, { reloadNonce: 2 }) };
+      },
+      activatePluginRecord: async (options) => ({
+        pluginId: options.record.id,
+        manifest: options.record.manifest!,
+        reloadNonce: options.record.reloadNonce,
+        registration: {},
+        host: options.host,
+        deactivate: async () => {
+          options.onCleanup?.();
+        },
+      }),
+    });
+
+    await usePluginStore.getState().refreshPlugins();
+
+    const originalSync = usePluginStore.getState().syncLoadedPlugins;
+    const syncSpy = vi.fn(originalSync);
+    usePluginStore.setState({ syncLoadedPlugins: syncSpy });
+    try {
+      const partial = await usePluginStore.getState().reloadPlugins();
+      expect(partial.attempted).toEqual(["alpha", "broken"]);
+      expect(partial.succeeded.map((p) => p.id)).toEqual(["alpha"]);
+      expect(partial.failed).toEqual([{ pluginId: "broken", error: "backend restart failed" }]);
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+      expect(syncSpy.mock.calls[0]?.[1]?.forceReloadIds).toEqual(new Set(["alpha"]));
+      expect(usePluginStore.getState().runtimeById.alpha?.loadedNonce).toBe(2);
+      expect(usePluginStore.getState().reloadingPluginIds).toEqual([]);
+
+      // When every remote call fails, skip syncLoadedPlugins completely.
+      syncSpy.mockClear();
+      __setPluginStoreDepsForTests({
+        reloadPluginRemote: async () => {
+          throw new Error("server unreachable");
+        },
+      });
+      const allFailed = await usePluginStore.getState().reloadPlugins();
+      expect(allFailed.attempted).toEqual(["alpha", "broken"]);
+      expect(allFailed.succeeded).toEqual([]);
+      expect(allFailed.failed).toHaveLength(2);
+      expect(syncSpy).not.toHaveBeenCalled();
+      expect(usePluginStore.getState().reloadingPluginIds).toEqual([]);
+    } finally {
+      usePluginStore.setState({ syncLoadedPlugins: originalSync });
+    }
+  });
+
+  it("no-ops when no plugins are enabled and guards against duplicate in-flight reloads", async () => {
+    const disabledOnly = makePlugin("off", { enabled: false });
+    const reloadRemoteMock = vi.fn(async (id: string) => ({
+      plugin: makePlugin(id, { reloadNonce: 2 }),
+    }));
+
+    __setPluginStoreDepsForTests({
+      listPlugins: async () => ({ apiVersion: 1, plugins: [disabledOnly] }),
+      reloadPluginRemote: reloadRemoteMock,
+    });
+
+    await usePluginStore.getState().refreshPlugins();
+    const emptyResult = await usePluginStore.getState().reloadPlugins();
+    expect(emptyResult).toEqual({ attempted: [], succeeded: [], failed: [] });
+    expect(reloadRemoteMock).not.toHaveBeenCalled();
+
+    // Seed one enabled plugin and block its remote reload to test duplicate guard.
+    let releaseReload!: () => void;
+    const reloadGate = new Promise<void>((resolve) => {
+      releaseReload = resolve;
+    });
+    const alpha = makePlugin("alpha", { reloadNonce: 1 });
+    const gatedReloadMock = vi.fn(async (id: string) => {
+      await reloadGate;
+      return { plugin: makePlugin(id, { reloadNonce: 2 }) };
+    });
+
+    __setPluginStoreDepsForTests({
+      listPlugins: async () => ({ apiVersion: 1, plugins: [alpha] }),
+      reloadPluginRemote: gatedReloadMock,
+      activatePluginRecord: async (options) => ({
+        pluginId: options.record.id,
+        manifest: options.record.manifest!,
+        reloadNonce: options.record.reloadNonce,
+        registration: {},
+        host: options.host,
+        deactivate: async () => {
+          options.onCleanup?.();
+        },
+      }),
+    });
+
+    await usePluginStore.getState().refreshPlugins();
+    const firstPromise = usePluginStore.getState().reloadPlugins(["alpha", "alpha"]);
+    expect(usePluginStore.getState().reloadingPluginIds).toEqual(["alpha"]);
+
+    // Overlapping second call filters out already-reloading IDs.
+    const duplicateResult = await usePluginStore.getState().reloadPlugins();
+    expect(duplicateResult).toEqual({ attempted: [], succeeded: [], failed: [] });
+    expect(gatedReloadMock).toHaveBeenCalledTimes(1);
+
+    releaseReload();
+    const firstResult = await firstPromise;
+    expect(firstResult.attempted).toEqual(["alpha"]);
+    expect(firstResult.succeeded).toHaveLength(1);
+    expect(usePluginStore.getState().reloadingPluginIds).toEqual([]);
+  });
+
+  it("emits summary toasts via reloadAllPluginsWithToast for success, partial failure, all failure, and no-op", async () => {
+    const toastSpy = vi.spyOn(toastManager, "add");
+    try {
+      // No enabled plugins -> no toast.
+      const noop = await reloadAllPluginsWithToast();
+      expect(noop.attempted).toEqual([]);
+      expect(toastSpy).not.toHaveBeenCalled();
+
+      const alpha = makePlugin("alpha", { reloadNonce: 1 });
+      const beta = makePlugin("beta", { reloadNonce: 1 });
+      __setPluginStoreDepsForTests({
+        listPlugins: async () => ({ apiVersion: 1, plugins: [alpha, beta] }),
+        reloadPluginRemote: async (id) => ({ plugin: makePlugin(id, { reloadNonce: 2 }) }),
+        activatePluginRecord: async (options) => ({
+          pluginId: options.record.id,
+          manifest: options.record.manifest!,
+          reloadNonce: options.record.reloadNonce,
+          registration: {},
+          host: options.host,
+          deactivate: async () => {
+            options.onCleanup?.();
+          },
+        }),
+      });
+
+      await usePluginStore.getState().refreshPlugins();
+
+      // All succeeded (plural)
+      await reloadAllPluginsWithToast();
+      expect(toastSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: "success",
+          title: "Reloaded 2 plugins",
+        }),
+      );
+
+      // Partial failure
+      __setPluginStoreDepsForTests({
+        reloadPluginRemote: async (id) => {
+          if (id === "beta") throw new Error("boom");
+          return { plugin: makePlugin(id, { reloadNonce: 3 }) };
+        },
+      });
+      await reloadAllPluginsWithToast();
+      expect(toastSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: "warning",
+          title: "Reloaded 1 of 2 plugins",
+          description: "Plugin beta: boom",
+        }),
+      );
+
+      // All failed
+      __setPluginStoreDepsForTests({
+        reloadPluginRemote: async () => {
+          throw new Error("offline");
+        },
+      });
+      await reloadAllPluginsWithToast();
+      expect(toastSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: "error",
+          title: "Failed to reload 2 plugins",
+          description: "Plugin alpha: offline; Plugin beta: offline",
+        }),
+      );
+    } finally {
+      toastSpy.mockRestore();
+    }
   });
 });

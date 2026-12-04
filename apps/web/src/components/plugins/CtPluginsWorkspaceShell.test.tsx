@@ -119,7 +119,9 @@ vi.mock("../ui/menu", async (importOriginal) => ({
 import { Select } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { CtPluginsSettingsPanel } from "./CtPluginsSettingsPanel";
+import { CtPluginsTopBar } from "./CtPluginsTopBar";
 import { CtPluginsWorkspaceShell } from "./CtPluginsWorkspaceShell";
+import { usePluginCommandItems } from "./pluginCommandItems";
 import { PluginWorkspaceBindingSection } from "./PluginWorkspaceBindingCard";
 import type { ActivatePluginOptions, LoadedPluginInstance } from "./pluginRuntime";
 import { __setPluginStoreDepsForTests, usePluginStore } from "./pluginStore";
@@ -216,6 +218,9 @@ function findElements(
     }
     if (!isValidElement<Record<string, unknown>>(value)) return;
     if (predicate(value)) matches.push(value);
+    if ("render" in value.props) {
+      visit(value.props.render as ReactNode);
+    }
     visit(value.props.children as ReactNode);
   };
   visit(node);
@@ -615,5 +620,153 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
       (el) => el.props["data-slot"] === "ct-plugins-settings-plugin",
     )[0];
     expect(opened?.props["data-plugin-id"]).toBe("tasks");
+  });
+
+  it("hides TopBar reload-all shortcut when no plugins are enabled and invokes reloadPlugins when clicked", async () => {
+    // Only disabled plugin -> shortcut hidden in TopBar.
+    await seedPlugins([
+      {
+        record: makePlugin("off", "Off", { enabled: false }),
+        registration: {},
+      },
+    ]);
+    const disabledHtml = renderToStaticMarkup(
+      createElement(CtPluginsWorkspaceShell, {
+        isWorkspaceRoute: true,
+        activePluginId: null,
+        routeSearch: {},
+      }),
+    );
+    expect(disabledHtml).not.toContain('data-slot="ct-plugins-reload-all"');
+
+    // Enabled plugins -> shortcut rendered before settings toggle and triggers reloadPlugins on click.
+    await seedPlugins([
+      {
+        record: makePlugin("alpha", "Alpha"),
+        registration: { mainView: { Component: () => createElement("div", null, "AlphaView") } },
+      },
+    ]);
+    const enabledHtml = renderToStaticMarkup(
+      createElement(CtPluginsWorkspaceShell, {
+        isWorkspaceRoute: true,
+        activePluginId: "alpha",
+        routeSearch: {},
+      }),
+    );
+    const reloadIdx = enabledHtml.indexOf('data-slot="ct-plugins-reload-all"');
+    const settingsIdx = enabledHtml.indexOf('data-slot="ct-plugins-settings-toggle"');
+    expect(reloadIdx).toBeGreaterThan(-1);
+    expect(settingsIdx).toBeGreaterThan(reloadIdx);
+
+    const onReloadAll = vi.fn();
+    const topBarTree = hookRuntime.withInstance("topbar", () =>
+      CtPluginsTopBar({
+        isWorkspaceActive: true,
+        plugins: usePluginStore.getState().plugins,
+        orderedTabPlugins: usePluginStore.getState().plugins,
+        runtimeById: usePluginStore.getState().runtimeById,
+        hiddenTabIds: [],
+        activePluginId: "alpha",
+        settingsOpen: false,
+        reloadingAll: false,
+        onReloadAll,
+        onSelectPlugin: vi.fn(),
+        onOpenSettings: vi.fn(),
+        onToggleSettings: vi.fn(),
+      }),
+    );
+    const reloadBtn = findElements(
+      topBarTree,
+      (el) => el.props["data-slot"] === "ct-plugins-reload-all",
+    )[0];
+    expect(reloadBtn).toBeDefined();
+    expect(reloadBtn?.props.disabled).toBe(false);
+    (reloadBtn!.props.onClick as () => void)();
+    expect(onReloadAll).toHaveBeenCalledTimes(1);
+
+    // Clicking TopBar reload-all through WorkspaceShell wires directly to store.reloadPlugins.
+    const originalReloadPlugins = usePluginStore.getState().reloadPlugins;
+    const reloadSpy = vi.fn(async () => ({
+      attempted: ["alpha"],
+      succeeded: [usePluginStore.getState().plugins[0]!],
+      failed: [],
+    }));
+    usePluginStore.setState({ reloadPlugins: reloadSpy });
+    try {
+      const shellTree = hookRuntime.withInstance("shell-reload", () =>
+        CtPluginsWorkspaceShell({
+          isWorkspaceRoute: true,
+          activePluginId: "alpha",
+          routeSearch: {},
+        }),
+      );
+      const topBarEl = findElements(shellTree, (el) => el.type === CtPluginsTopBar)[0];
+      expect(topBarEl?.props.reloadingAll).toBe(false);
+      (topBarEl!.props.onReloadAll as () => void)();
+      await Promise.resolve();
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+      // While reloading -> TopBar button is disabled with busy label.
+      usePluginStore.setState({ reloadingPluginIds: ["alpha"] });
+      const busyHtml = renderToStaticMarkup(
+        createElement(CtPluginsWorkspaceShell, {
+          isWorkspaceRoute: true,
+          activePluginId: "alpha",
+          routeSearch: {},
+        }),
+      );
+      expect(busyHtml).toContain('data-slot="ct-plugins-reload-all"');
+      expect(busyHtml).toContain('aria-label="Reloading plugins..."');
+      expect(busyHtml).toContain("disabled");
+    } finally {
+      usePluginStore.setState({ reloadPlugins: originalReloadPlugins });
+    }
+  });
+
+  it("exposes Reload all CT plugins command item only when at least one plugin is enabled", async () => {
+    // No plugins -> empty array.
+    const emptyItems = hookRuntime.withInstance("cmd-empty", () => usePluginCommandItems("size-4"));
+    expect(emptyItems).toEqual([]);
+
+    // Only disabled plugin -> empty array.
+    await seedPlugins([
+      {
+        record: makePlugin("off", "Off", { enabled: false }),
+        registration: {},
+      },
+    ]);
+    const disabledItems = hookRuntime.withInstance("cmd-disabled", () =>
+      usePluginCommandItems("size-4"),
+    );
+    expect(disabledItems).toEqual([]);
+
+    // Enabled plugin -> includes reload-all host command.
+    await seedPlugins([
+      {
+        record: makePlugin("alpha", "Alpha"),
+        registration: {},
+      },
+    ]);
+    const originalReloadPlugins = usePluginStore.getState().reloadPlugins;
+    const reloadSpy = vi.fn(async () => ({
+      attempted: ["alpha"],
+      succeeded: [usePluginStore.getState().plugins[0]!],
+      failed: [],
+    }));
+    usePluginStore.setState({ reloadPlugins: reloadSpy });
+    try {
+      const items = hookRuntime.withInstance("cmd-enabled", () => usePluginCommandItems("size-4"));
+      const reloadItem = items.find((item) => item.value === "plugin:host:reload-all");
+      expect(reloadItem).toBeDefined();
+      expect(reloadItem?.title).toBe("Reload all CT plugins");
+      expect(reloadItem?.description).toBe("Reload all enabled CT Code plugins");
+      expect(reloadItem?.searchTerms).toContain("reload");
+      expect(reloadItem?.searchTerms).toContain("重载");
+
+      await reloadItem?.run();
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      usePluginStore.setState({ reloadPlugins: originalReloadPlugins });
+    }
   });
 });

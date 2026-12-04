@@ -250,6 +250,9 @@ function findElements(
     if (predicate(value)) {
       matches.push(value);
     }
+    if ("headerAction" in value.props) {
+      visit(value.props.headerAction as ReactNode);
+    }
     visit(value.props.children as ReactNode);
   };
   visit(node);
@@ -749,5 +752,72 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
     ).toBe(false);
     expect(hasCustomPluginLayoutPreferences({ preferredContainer: "modal" })).toBe(true);
     expect(hasCustomPluginLayoutPreferences({ visibility: { composerAction: false } })).toBe(true);
+  });
+
+  it("renders Reload all button in Installed plugins header, disables when no enabled plugins exist, and triggers reloadPlugins", async () => {
+    // 0 installed plugins -> Reload all button omitted.
+    usePluginStore.setState({ plugins: [], initialized: true, loadingList: false });
+    let tree = renderPage();
+    expect(
+      findFirstElement(tree, (el) => el.props["data-plugin-reload-all"] === "true"),
+    ).toBeUndefined();
+
+    // Only disabled plugins -> Reload all button rendered disabled.
+    const disabledPlugin = makePlugin("disabled-only", {}, { enabled: false });
+    usePluginStore.setState({
+      plugins: [disabledPlugin],
+      initialized: true,
+      loadingList: false,
+      reloadingPluginIds: [],
+    });
+    tree = renderPage();
+    const disabledBtn = findFirstElement(
+      tree,
+      (el) => el.props["data-plugin-reload-all"] === "true",
+    );
+    expect(disabledBtn).toBeDefined();
+    expect(disabledBtn?.props.disabled).toBe(true);
+
+    // Enabled plugin -> Reload all button enabled and calls reloadPlugins on click.
+    const alpha = makePlugin("alpha", {}, { enabled: true });
+    const originalReloadPlugins = usePluginStore.getState().reloadPlugins;
+    const reloadSpy = vi.fn(async () => ({
+      attempted: ["alpha"],
+      succeeded: [alpha],
+      failed: [],
+    }));
+    usePluginStore.setState({
+      plugins: [alpha, disabledPlugin],
+      initialized: true,
+      loadingList: false,
+      reloadingPluginIds: [],
+      reloadPlugins: reloadSpy,
+    });
+    try {
+      tree = renderPage();
+      const reloadAllBtn = findFirstElement(
+        tree,
+        (el) => el.props["data-plugin-reload-all"] === "true",
+      );
+      expect(reloadAllBtn).toBeDefined();
+      expect(reloadAllBtn?.props.disabled).toBe(false);
+      expect(extractText(reloadAllBtn)).toContain("Reload all");
+
+      const onClick = reloadAllBtn?.props.onClick as (() => void) | undefined;
+      onClick?.();
+      await Promise.resolve();
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+      // While reloadingPluginIds includes all enabled plugins -> button disabled with Reloading... and card shows reloading state.
+      usePluginStore.setState({ reloadingPluginIds: ["alpha"] });
+      tree = renderPage();
+      const busyBtn = findFirstElement(tree, (el) => el.props["data-plugin-reload-all"] === "true");
+      expect(busyBtn?.props.disabled).toBe(true);
+      expect(extractText(busyBtn)).toContain("Reloading...");
+      const alphaCard = findFirstElement(tree, (el) => el.props["data-plugin-card"] === "alpha");
+      expect(extractText(alphaCard)).toContain("Reloading...");
+    } finally {
+      usePluginStore.setState({ reloadPlugins: originalReloadPlugins });
+    }
   });
 });

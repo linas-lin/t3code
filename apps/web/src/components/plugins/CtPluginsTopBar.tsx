@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { SettingsIcon } from "lucide-react";
+import { RefreshCwIcon, SettingsIcon } from "lucide-react";
 
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
@@ -18,6 +18,8 @@ export interface CtPluginsTopBarProps {
   readonly hiddenTabIds: ReadonlyArray<string>;
   readonly activePluginId: string | null;
   readonly settingsOpen: boolean;
+  readonly reloadingAll?: boolean;
+  readonly onReloadAll?: () => void;
   readonly onSelectPlugin: (pluginId: string) => void;
   readonly onOpenSettings: () => void;
   readonly onToggleSettings: () => void;
@@ -31,11 +33,16 @@ export function CtPluginsTopBar({
   hiddenTabIds,
   activePluginId,
   settingsOpen,
+  reloadingAll = false,
+  onReloadAll,
   onSelectPlugin,
   onOpenSettings,
   onToggleSettings,
 }: CtPluginsTopBarProps) {
   const gt = useGT();
+  const enabledPluginCount = plugins.filter((plugin) => plugin.enabled).length;
+  const canReloadAll = enabledPluginCount > 0 && Boolean(onReloadAll);
+  const reloadAllTooltip = reloadingAll ? gt`Reloading plugins...` : gt`Reload all plugins`;
   const settingsTooltip = settingsOpen ? gt`Close CT Plugins settings` : gt`CT Plugins settings`;
 
   return (
@@ -66,7 +73,35 @@ export function CtPluginsTopBar({
         onOpenSettings={onOpenSettings}
       />
 
-      <div className="flex shrink-0 items-center [-webkit-app-region:no-drag]">
+      <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+        {canReloadAll ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  data-slot="ct-plugins-reload-all"
+                  aria-label={reloadAllTooltip}
+                  disabled={reloadingAll}
+                  onClick={onReloadAll}
+                  className={cn(
+                    "inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors",
+                    reloadingAll
+                      ? "cursor-default opacity-60"
+                      : "cursor-pointer hover:bg-accent/60 hover:text-foreground",
+                  )}
+                >
+                  <RefreshCwIcon
+                    className={cn("size-3.5", reloadingAll && "animate-spin")}
+                    aria-hidden
+                  />
+                </button>
+              }
+            />
+            <TooltipPopup side="bottom">{reloadAllTooltip}</TooltipPopup>
+          </Tooltip>
+        ) : null}
+
         <Tooltip>
           <TooltipTrigger
             render={

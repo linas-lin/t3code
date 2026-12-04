@@ -1,5 +1,8 @@
+import { useGT } from "gt-react";
+import { RefreshCwIcon } from "lucide-react";
 import type { ReactElement } from "react";
 
+import { reloadAllPluginsWithToast } from "./pluginReloadAll";
 import { PluginIcon } from "./pluginRuntime";
 import { usePluginStore } from "./pluginStore";
 
@@ -14,12 +17,15 @@ export interface PluginCommandPaletteItem {
 }
 
 export function usePluginCommandItems(iconClassName: string): PluginCommandPaletteItem[] {
+  const gt = useGT();
   const installedPlugins = usePluginStore((state) => state.plugins);
   const pluginRuntimeById = usePluginStore((state) => state.runtimeById);
 
   const items: PluginCommandPaletteItem[] = [];
+  let hasEnabledPlugin = false;
   for (const plugin of installedPlugins) {
     if (!plugin.enabled) continue;
+    hasEnabledPlugin = true;
     const runtime = pluginRuntimeById[plugin.id];
     const commands = runtime?.status === "loaded" ? runtime.registration?.commands : undefined;
     if (!commands?.length) continue;
@@ -40,5 +46,20 @@ export function usePluginCommandItems(iconClassName: string): PluginCommandPalet
       });
     }
   }
+
+  if (hasEnabledPlugin) {
+    items.push({
+      kind: "action",
+      value: "plugin:host:reload-all",
+      searchTerms: ["reload", "refresh", "plugins", "ct plugins", "重载", "刷新"],
+      title: gt`Reload all CT plugins`,
+      description: gt`Reload all enabled CT Code plugins`,
+      icon: <RefreshCwIcon className={iconClassName} aria-hidden />,
+      run: async () => {
+        await reloadAllPluginsWithToast();
+      },
+    });
+  }
+
   return items;
 }

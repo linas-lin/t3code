@@ -25,6 +25,7 @@ import { Spinner } from "../ui/spinner";
 import { CtPluginsSettingsPanel } from "./CtPluginsSettingsPanel";
 import { CtPluginsTopBar } from "./CtPluginsTopBar";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
+import { reloadAllPluginsWithToast } from "./pluginReloadAll";
 import {
   isTabEligiblePlugin,
   resolveDefaultWorkspacePluginId,
@@ -82,6 +83,7 @@ export function CtPluginsWorkspaceShell({
 
   const plugins = usePluginStore((state) => state.plugins);
   const initialized = usePluginStore((state) => state.initialized);
+  const reloadingPluginIds = usePluginStore((state) => state.reloadingPluginIds);
   const runtimeById = usePluginStore((state) => state.runtimeById);
   const navigationById = usePluginStore((state) => state.navigationById);
   const modalPluginId = usePluginStore((state) => state.modalPluginId);
@@ -98,6 +100,10 @@ export function CtPluginsWorkspaceShell({
   const enablePlugin = usePluginStore((state) => state.enablePlugin);
 
   const orderedTabPlugins = resolveOrderedTabPlugins(plugins, runtimeById, workspacePreferences);
+  const enabledPlugins = plugins.filter((plugin) => plugin.enabled);
+  const reloadingSet = new Set(reloadingPluginIds);
+  const isReloadingAll =
+    enabledPlugins.length > 0 && enabledPlugins.every((plugin) => reloadingSet.has(plugin.id));
   const defaultLandingPluginId = resolveDefaultWorkspacePluginId(
     plugins,
     runtimeById,
@@ -446,6 +452,8 @@ export function CtPluginsWorkspaceShell({
           hiddenTabIds={workspacePreferences.hiddenTabIds}
           activePluginId={activePluginId}
           settingsOpen={showSettingsOverlay}
+          reloadingAll={isReloadingAll}
+          onReloadAll={() => void reloadAllPluginsWithToast()}
           onSelectPlugin={handleSelectPlugin}
           onOpenSettings={openWorkspaceSettings}
           onToggleSettings={() => {
