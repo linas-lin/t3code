@@ -906,6 +906,32 @@ describe("pluginStore", () => {
       ),
     ).toBe("zeta");
 
+    // Hidden tabs are skipped for default landing when visible tabs exist, and fall back gracefully if all tabs are hidden.
+    expect(
+      resolveDefaultWorkspacePluginId(
+        usePluginStore.getState().plugins,
+        usePluginStore.getState().runtimeById,
+        {
+          ...usePluginStore.getState().workspacePreferences,
+          landingMode: "fixed",
+          defaultPluginId: "zeta",
+          hiddenTabIds: ["zeta"],
+        },
+      ),
+    ).toBe("alpha");
+    expect(
+      resolveDefaultWorkspacePluginId(
+        usePluginStore.getState().plugins,
+        usePluginStore.getState().runtimeById,
+        {
+          ...usePluginStore.getState().workspacePreferences,
+          landingMode: "fixed",
+          defaultPluginId: "beta",
+          hiddenTabIds: ["zeta", "alpha", "beta"],
+        },
+      ),
+    ).toBe("beta");
+
     // No eligible plugins returns null (falls back to workspace settings view).
     expect(
       resolveDefaultWorkspacePluginId(

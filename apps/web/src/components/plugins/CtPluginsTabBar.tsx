@@ -59,16 +59,7 @@ export function partitionTabBarPlugins(options: {
   } = options;
 
   const hiddenSet = new Set(hiddenTabIds);
-  const pinnedCandidates: PluginRecordView[] = [];
-  const explicitlyHidden: PluginRecordView[] = [];
-
-  for (const plugin of orderedPlugins) {
-    if (hiddenSet.has(plugin.id)) {
-      explicitlyHidden.push(plugin);
-    } else {
-      pinnedCandidates.push(plugin);
-    }
-  }
+  const visibleCandidates = orderedPlugins.filter((plugin) => !hiddenSet.has(plugin.id));
 
   const widthOf = (pluginId: string): number => {
     const measured = measuredWidthsById?.[pluginId];
@@ -78,25 +69,25 @@ export function partitionTabBarPlugins(options: {
   };
 
   if (availableWidth === null || !Number.isFinite(availableWidth) || availableWidth <= 0) {
-    const visible = pinnedCandidates.slice(0, maxVisibleTabs);
-    const widthOverflow = pinnedCandidates.slice(maxVisibleTabs);
+    const visible = visibleCandidates.slice(0, maxVisibleTabs);
+    const widthOverflow = visibleCandidates.slice(maxVisibleTabs);
     return {
       visiblePlugins: visible,
-      overflowPlugins: [...widthOverflow, ...explicitlyHidden],
+      overflowPlugins: widthOverflow,
     };
   }
 
-  const needsMoreAlways = explicitlyHidden.length > 0 || pinnedCandidates.length > maxVisibleTabs;
+  const needsMoreAlways = visibleCandidates.length > maxVisibleTabs;
 
-  // Check if all pinned candidates fit without a More button when none are hidden/capped.
+  // Check if all visible candidates fit without a More button when not capped.
   if (!needsMoreAlways) {
     let totalWidth = 0;
-    for (let i = 0; i < pinnedCandidates.length; i += 1) {
-      totalWidth += widthOf(pinnedCandidates[i]!.id) + (i > 0 ? TAB_GAP_PX : 0);
+    for (let i = 0; i < visibleCandidates.length; i += 1) {
+      totalWidth += widthOf(visibleCandidates[i]!.id) + (i > 0 ? TAB_GAP_PX : 0);
     }
     if (totalWidth <= availableWidth) {
       return {
-        visiblePlugins: pinnedCandidates,
+        visiblePlugins: visibleCandidates,
         overflowPlugins: [],
       };
     }
@@ -107,7 +98,7 @@ export function partitionTabBarPlugins(options: {
   const widthOverflow: PluginRecordView[] = [];
   let used = 0;
 
-  for (const plugin of pinnedCandidates) {
+  for (const plugin of visibleCandidates) {
     if (visible.length >= maxVisibleTabs) {
       widthOverflow.push(plugin);
       continue;
@@ -123,7 +114,7 @@ export function partitionTabBarPlugins(options: {
 
   return {
     visiblePlugins: visible,
-    overflowPlugins: [...widthOverflow, ...explicitlyHidden],
+    overflowPlugins: widthOverflow,
   };
 }
 

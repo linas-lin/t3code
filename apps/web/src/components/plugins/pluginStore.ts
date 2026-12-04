@@ -428,11 +428,16 @@ export function resolveDefaultWorkspacePluginId(
   workspacePrefs: Pick<
     CtPluginsWorkspacePreferences,
     "tabOrder" | "landingMode" | "defaultPluginId" | "lastActivePluginId"
-  >,
+  > &
+    Partial<Pick<CtPluginsWorkspacePreferences, "hiddenTabIds">>,
 ): string | null {
   const ordered = resolveOrderedTabPlugins(plugins, runtimeById, workspacePrefs);
   if (ordered.length === 0) return null;
-  const availableIds = new Set(ordered.map((plugin) => plugin.id));
+  const hiddenSet = new Set(workspacePrefs.hiddenTabIds ?? []);
+  const visibleOrdered =
+    hiddenSet.size > 0 ? ordered.filter((plugin) => !hiddenSet.has(plugin.id)) : ordered;
+  const candidates = visibleOrdered.length > 0 ? visibleOrdered : ordered;
+  const availableIds = new Set(candidates.map((plugin) => plugin.id));
 
   if (workspacePrefs.landingMode === "lastActive") {
     if (
@@ -447,13 +452,13 @@ export function resolveDefaultWorkspacePluginId(
     ) {
       return workspacePrefs.defaultPluginId;
     }
-    return ordered[0]?.id ?? null;
+    return candidates[0]?.id ?? null;
   }
 
   if (workspacePrefs.defaultPluginId !== null && availableIds.has(workspacePrefs.defaultPluginId)) {
     return workspacePrefs.defaultPluginId;
   }
-  return ordered[0]?.id ?? null;
+  return candidates[0]?.id ?? null;
 }
 
 export interface AggregatedPluginNotificationItem {

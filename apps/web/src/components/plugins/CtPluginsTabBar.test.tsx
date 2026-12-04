@@ -113,14 +113,23 @@ describe("CtPluginsTabBar", () => {
     expect(narrow.visiblePlugins.map((p) => p.id)).toEqual(["a", "b"]);
     expect(narrow.overflowPlugins.map((p) => p.id)).toEqual(["c", "d", "e"]);
 
-    // Explicitly hidden tabs always move into overflow even when width is ample.
+    // Explicitly hidden tabs are excluded from both visible and overflow menus.
     const withHidden = partitionTabBarPlugins({
       orderedPlugins: plugins,
       hiddenTabIds: ["b", "d"],
       availableWidth: 900,
     });
     expect(withHidden.visiblePlugins.map((p) => p.id)).toEqual(["a", "c", "e"]);
-    expect(withHidden.overflowPlugins.map((p) => p.id)).toEqual(["b", "d"]);
+    expect(withHidden.overflowPlugins).toEqual([]);
+
+    // Narrow bar with hidden tabs folds only remaining non-hidden overflow into More.
+    const narrowWithHidden = partitionTabBarPlugins({
+      orderedPlugins: plugins,
+      hiddenTabIds: ["b"],
+      availableWidth: 420,
+    });
+    expect(narrowWithHidden.visiblePlugins.map((p) => p.id)).toEqual(["a", "c"]);
+    expect(narrowWithHidden.overflowPlugins.map((p) => p.id)).toEqual(["d", "e"]);
 
     // Max visible cap folds excess even when availableWidth is null.
     const capped = partitionTabBarPlugins({
@@ -146,6 +155,32 @@ describe("CtPluginsTabBar", () => {
     });
   });
 
+  it("omits hidden tabs from both the tab bar and More menu when remaining tabs fit", () => {
+    const p1 = makePlugin("p1", "Inbox");
+    const p2 = makePlugin("p2", "Tasks");
+    const pHidden = makePlugin("p-hidden", "SysPulse");
+
+    const html = renderToStaticMarkup(
+      createElement(CtPluginsTabBar, {
+        orderedPlugins: [p1, p2, pHidden],
+        runtimeById: {
+          p1: makeRuntime({}),
+          p2: makeRuntime({}),
+          "p-hidden": makeRuntime({}),
+        },
+        hiddenTabIds: ["p-hidden"],
+        activePluginId: "p1",
+        settingsOpen: false,
+        onSelectPlugin: vi.fn(),
+      }),
+    );
+
+    expect(html).toContain("Inbox");
+    expect(html).toContain("Tasks");
+    expect(html).not.toContain("SysPulse");
+    expect(html).not.toContain('data-slot="ct-plugins-tab-overflow-trigger"');
+  });
+
   it("renders custom tab.render with inOverflowMenu=false in topbar and inOverflowMenu=true in overflow menu, plus highlights active overflow tab", () => {
     const receivedTopbarProps: PluginTabRenderProps[] = [];
     const receivedOverflowProps: PluginTabRenderProps[] = [];
@@ -160,21 +195,27 @@ describe("CtPluginsTabBar", () => {
     };
 
     const p1 = makePlugin("p1", "Pinned Custom");
-    const p2 = makePlugin("p2", "Hidden Active");
-    const p3 = makePlugin("p3", "Hidden Other");
+    const middle = ["p2", "p3", "p4", "p5", "p6", "p7"].map((id) =>
+      makePlugin(id, `Tab ${id.toUpperCase()}`),
+    );
+    const p8 = makePlugin("p8", "Overflow Active");
+    const p9 = makePlugin("p9", "Overflow Other");
+    const pHidden = makePlugin("p-hidden", "Explicitly Hidden");
 
     const runtimeById: Record<string, PluginRuntimeEntry> = {
       p1: makeRuntime({ tab: { render: TopbarCustomTab } }, { count: 2, tone: "info" }),
-      p2: makeRuntime({ tab: { render: OverflowCustomTab } }, { count: 5, tone: "warning" }),
-      p3: makeRuntime({}, { dot: true, tone: "danger" }),
+      ...Object.fromEntries(middle.map((plugin) => [plugin.id, makeRuntime({})])),
+      p8: makeRuntime({ tab: { render: OverflowCustomTab } }, { count: 5, tone: "warning" }),
+      p9: makeRuntime({}, { dot: true, tone: "danger" }),
+      "p-hidden": makeRuntime({}, { count: 9, tone: "danger" }),
     };
 
     const html = renderToStaticMarkup(
       createElement(CtPluginsTabBar, {
-        orderedPlugins: [p1, p2, p3],
+        orderedPlugins: [p1, ...middle, p8, p9, pHidden],
         runtimeById,
-        hiddenTabIds: ["p2", "p3"],
-        activePluginId: "p2",
+        hiddenTabIds: ["p-hidden"],
+        activePluginId: "p8",
         settingsOpen: false,
         onSelectPlugin: vi.fn(),
       }),
@@ -182,16 +223,17 @@ describe("CtPluginsTabBar", () => {
 
     expect(html).toContain("CustomTop:bar");
     expect(html).toContain("CustomOverflow:menu");
+    expect(html).not.toContain("Explicitly Hidden");
     expect(receivedTopbarProps[0]?.inOverflowMenu).toBe(false);
     expect(receivedTopbarProps[0]?.active).toBe(false);
     expect(receivedOverflowProps[0]?.inOverflowMenu).toBe(true);
     expect(receivedOverflowProps[0]?.active).toBe(true);
     expect(receivedOverflowProps[0]?.notification).toEqual({ count: 5, tone: "warning" });
 
-    // More trigger shows active overflow plugin label and aggregated overflow notification badge (danger tone).
+    // More trigger shows active overflow plugin label and aggregated overflow notification badge (danger tone, excluding hidden tabs).
     expect(html).toContain('data-slot="ct-plugins-tab-overflow-trigger"');
     expect(html).toContain('data-active="true"');
-    expect(html).toContain("Hidden Active");
+    expect(html).toContain("Overflow Active");
     expect(html).toContain('data-slot="ct-plugins-tab-overflow-badge"');
     expect(html).toContain('data-tone="danger"');
     expect(html).toContain('data-count="5"');

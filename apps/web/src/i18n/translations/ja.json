@@ -12510,13 +12510,13 @@
   "4407a407101904c0": "Fixed default plugin",
   "78c29cc3fce86c4f": "Default plugin",
   "cae7c0f4d80abbbe": "Tab order & visibility",
-  "bcfe4a6b23cebde0": "Reorder workspace tabs or move plugins into the More menu. Hidden tabs remain reachable from More and Search.",
+  "59e2579352c37afe": "Reorder workspace tabs or hide plugins from the tab bar. Hidden tabs are omitted from the More menu, but remain enabled and reachable from Search.",
   "d575fafcd8392cbe": "No enabled plugins provide a workspace tab.",
   "77ed3a8ee4c895f3": [["name"], " を上へ移動"],
   "efea9381e4240de0": [["name"], " を下へ移動"],
-  "5d951bbad16901a1": "ピン留め済み",
-  "8f024d8f8c782769": "In More",
-  "b3317bb8e567fcda": ["Pin ", ["name"], " to top bar"],
+  "2c837ecb16fa7f23": "Shown",
+  "7929f030d5ef0bef": "Hidden",
+  "0e728252f1197697": ["Show ", ["name"], " in tab bar"],
   "0d782c4136274c67": "Notification aggregation",
   "fbb6522b5d8b3882": "Choose which plugins contribute to the total badge count on CT Plugins in the sidebar.",
   "b4085a477e471df3": ["Include ", ["name"], " in sidebar badge"],
@@ -20371,6 +20371,7 @@
       }
     ]
   ],
+  "5d951bbad16901a1": "ピン留め済み",
   "c44f94c59e5d5430": [
     [
       "count",

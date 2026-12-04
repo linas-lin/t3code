@@ -362,7 +362,7 @@ export function CtPluginsSettingsPanel({
                       {gt`Tab order & visibility`}
                     </h3>
                     <p className="text-xs text-muted-foreground">
-                      {gt`Reorder workspace tabs or move plugins into the More menu. Hidden tabs remain reachable from More and Search.`}
+                      {gt`Reorder workspace tabs or hide plugins from the tab bar. Hidden tabs are omitted from the More menu, but remain enabled and reachable from Search.`}
                     </p>
                   </div>
                 </div>
@@ -376,7 +376,7 @@ export function CtPluginsSettingsPanel({
                     {orderedTabPlugins.map((plugin, index) => {
                       const runtime = runtimeById[plugin.id];
                       const meta = resolvePluginTabMeta(plugin, runtime);
-                      const isPinned = !hiddenSet.has(plugin.id);
+                      const isVisible = !hiddenSet.has(plugin.id);
                       return (
                         <div
                           key={plugin.id}
@@ -417,13 +417,13 @@ export function CtPluginsSettingsPanel({
                               </Button>
                             </div>
                             <span className="text-3xs text-muted-foreground">
-                              {isPinned ? gt`Pinned` : gt`In More`}
+                              {isVisible ? gt`Shown` : gt`Hidden`}
                             </span>
                             <Switch
                               size="sm"
-                              checked={isPinned}
+                              checked={isVisible}
                               data-tab-pin-switch={plugin.id}
-                              aria-label={gt`Pin ${{ name: meta.label }} to top bar`}
+                              aria-label={gt`Show ${{ name: meta.label }} in tab bar`}
                               onCheckedChange={(checked) => setTabHidden(plugin.id, !checked)}
                             />
                           </div>

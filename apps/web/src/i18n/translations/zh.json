@@ -12093,13 +12093,13 @@
   "4407a407101904c0": "Fixed default plugin",
   "78c29cc3fce86c4f": "Default plugin",
   "cae7c0f4d80abbbe": "Tab order & visibility",
-  "bcfe4a6b23cebde0": "Reorder workspace tabs or move plugins into the More menu. Hidden tabs remain reachable from More and Search.",
+  "59e2579352c37afe": "调整工作区标签页顺序，或从标签栏隐藏插件。隐藏后不会出现在“更多”菜单中，但插件仍保持启用，可通过搜索打开。",
   "d575fafcd8392cbe": "No enabled plugins provide a workspace tab.",
   "77ed3a8ee4c895f3": ["上移 ", ["name"]],
   "efea9381e4240de0": ["下移 ", ["name"]],
-  "5d951bbad16901a1": "已置顶",
-  "8f024d8f8c782769": "In More",
-  "b3317bb8e567fcda": ["Pin ", ["name"], " to top bar"],
+  "2c837ecb16fa7f23": "已显示",
+  "7929f030d5ef0bef": "已隐藏",
+  "0e728252f1197697": ["在标签栏显示 ", ["name"]],
   "0d782c4136274c67": "Notification aggregation",
   "fbb6522b5d8b3882": "Choose which plugins contribute to the total badge count on CT Plugins in the sidebar.",
   "b4085a477e471df3": ["Include ", ["name"], " in sidebar badge"],
@@ -19863,6 +19863,7 @@
       }
     ]
   ],
+  "5d951bbad16901a1": "已置顶",
   "c44f94c59e5d5430": [
     [
       "count",
