@@ -183,7 +183,7 @@ export const MAX_REFLECTION_SLICES_CHARS = 16_000;
 export const STALE_ZERO_HIT_LESSON_DAYS = 45;
 const DAILY_COMPACT_SCOPE_FULL_LESSON_THRESHOLD = 20;
 const DAILY_COMPACT_SCOPE_FULL_INTERVAL_DAYS = 7;
-const DAILY_COMPACT_PROFILE_CHAR_BUDGET = 750;
+const DAILY_COMPACT_PROFILE_CHAR_BUDGET = 1250;
 const DAILY_COMPACT_CUSTOM_GUARDRAILS_MAX_BYTES = 1500;
 const DAILY_COMPACT_WORKING_AGING_DAYS = 3;
 const DAILY_COMPACT_MAX_SCOPE_LESSONS_SINGLE_CALL = 50;
@@ -1104,7 +1104,7 @@ export function buildIncrementalReflectionPrompt(params: {
 
 ## 支持的 XML 标签（写在 transcription 字段内）
 - \`<profile_replace>...</profile_replace>\`
-  - 仅当对话中出现**当前主线重心/暂缓项变化、明确的取舍原则（否定/推翻/二选一）或新的长期稳定习惯**时输出；输出更新后的完整 \`profile.md\` Markdown（**总计控制在 600 字以内**以保证每轮完整注入不截断）。
+  - 仅当对话中出现**当前主线重心/暂缓项变化、明确的取舍原则（否定/推翻/二选一）或新的长期稳定习惯**时输出；输出更新后的完整 \`profile.md\` Markdown（**总计控制在 1000 字以内**以保证每轮完整注入不截断）。
   - 推荐按此结构置顶高价值信息：\`## 当前重心\`（≤ 3 条：正在攻的主线 + 明确暂缓/不做的事）→ \`## 表达风格\`（如有）→ \`## 取舍原则\`（写成 \`A vs B → 优先 A，除非 C\`，保留血泪反例）→ \`## 习惯与协作\`（跨项目/跨模型偏好，不重复单仓 \`AGENTS.md\` 已有规范）；必要时可在文末保留 \`## 近期校准\`（最多 2 条，过期即删）。无变化时请完全省略此标签。
 - \`<lesson_add scope="global|project-slug" title="简短主题标题" keywords="kw1,kw2,kw3">...</lesson_add>\`
   - 可输出多条；仅记录真正有跨会话复用价值的暗坑根因、架构约束与排障结论。\`title\` 精炼概括主题（≤ 30 字），\`keywords\` 提供 2~6 个便于检索的英文/中文关键词，正文 1~2 句精炼说明结论与边界；跨项目通用用 \`scope="global"\`，项目专属用对应 \`project-slug\`。
@@ -1204,7 +1204,7 @@ export function buildDailyCompactPrompt(params: {
     3. **保留所有未过期的 \`- Pause: <all|scope> until YYYY-MM-DD\` 指令**（不要删掉有效静音规则）；
     4. 若迁移后自定义区已无任何规则或 \`Pause:\` 指令，可输出空标签 \`<guardrails_custom_replace></guardrails_custom_replace>\` 清空自定义区；若自定义区无需变动则完全省略此标签。
 - \`<profile_replace>...</profile_replace>\`
-  - 当 \`profile.md\` 存在重复条目、冗长表述、与单仓 \`AGENTS.md\` 重叠的琐碎规则、超过 600 字，或从自定义红线迁入了非安全偏好/取舍规则时，输出压缩整理后的完整 \`profile.md\`（**<= 600 字**以保证每轮完整注入不截断）。优先保持 \`## 当前重心\`（≤ 3 条，含明确暂缓/不做项）→ \`## 表达风格\`（如有）→ \`## 取舍原则\` → \`## 习惯与协作\` 结构；同步梳理 \`## 近期校准\`（已成长期偏好或取舍的并入正文，过时的清理）。无需调整则省略。
+  - 当 \`profile.md\` 存在重复条目、冗长表述、与单仓 \`AGENTS.md\` 重叠的琐碎规则、超过 1000 字，或从自定义红线迁入了非安全偏好/取舍规则时，输出压缩整理后的完整 \`profile.md\`（**<= 1000 字**以保证每轮完整注入不截断）。优先保持 \`## 当前重心\`（≤ 3 条，含明确暂缓/不做项）→ \`## 表达风格\`（如有）→ \`## 取舍原则\` → \`## 习惯与协作\` 结构；同步梳理 \`## 近期校准\`（已成长期偏好或取舍的并入正文，过时的清理）。无需调整则省略。
 - \`<working_close id="W-xxx" status="done|dismissed" />\`
   - 对明显已过期、重复、仅是常规进展流水账或已完成的 \`open\` working 项输出关闭标签（已完成用 \`done\`，过期或冗余用 \`dismissed\`）。
 - \`<summary>...</summary>\`（可选）

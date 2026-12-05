@@ -17,8 +17,8 @@ import type {
   WorkingPriority,
 } from "./personalTypes.ts";
 
-export const DEFAULT_PERSONAL_CONTEXT_MAX_BYTES = 5600;
-export const DEFAULT_READ_ONLY_PREFERENCES_MAX_BYTES = 2400;
+export const DEFAULT_PERSONAL_CONTEXT_MAX_BYTES = 8000;
+export const DEFAULT_READ_ONLY_PREFERENCES_MAX_BYTES = 3600;
 const MAX_ACTIVE_WORKING_ITEMS = 2;
 const MAX_RELEVANT_PERSONAL_TASKS = 3;
 const MAX_PREPARED_BRIEF_INLINE_CHARS = 220;
@@ -1138,7 +1138,7 @@ export function buildPersonalContextBlockDetailed(
 
 /**
  * Pure builder for the `<personal_context>` prompt block injected into agent turns.
- * Guarantees `Buffer.byteLength(result, "utf8") <= maxBytes` (default 5600) and never emits
+ * Guarantees `Buffer.byteLength(result, "utf8") <= maxBytes` (default 8000) and never emits
  * malformed XML missing its closing `</personal_context>` tag.
  */
 export function buildPersonalContextBlock(params: BuildPersonalContextBlockParams): string {
@@ -1148,7 +1148,7 @@ export function buildPersonalContextBlock(params: BuildPersonalContextBlockParam
 /**
  * Pure builder for a read-only preferences summary (Guardrails + Profile only) exposed to local
  * workflow plugins. Excludes protocol, memory tools, working items, lessons, and wrapper XML tags.
- * Guarantees `Buffer.byteLength(result, "utf8") <= maxBytes` (default 2400).
+ * Guarantees `Buffer.byteLength(result, "utf8") <= maxBytes` (default 3600).
  */
 export function buildReadOnlyPreferencesBlock(params: {
   readonly guardrails: string;

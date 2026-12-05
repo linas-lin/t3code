@@ -222,7 +222,8 @@ describe("personalContext", () => {
     assert.notInclude(withoutProject, "w-proj-b-med");
   });
 
-  it("strictly enforces the UTF-8 byte ceiling (default 5600B and custom tight budgets)", () => {
+  it("strictly enforces the UTF-8 byte ceiling (default 8000B and custom tight budgets)", () => {
+    assert.strictEqual(DEFAULT_PERSONAL_CONTEXT_MAX_BYTES, 8000);
     const hugeGuardrails = Array.from(
       { length: 80 },
       (_, idx) => `- 红线规则 #${idx + 1}：严禁在未确认情况下执行外部可见变更或泄露敏感凭据。`,
@@ -660,7 +661,7 @@ describe("personalContext", () => {
   });
 
   it("buildReadOnlyPreferencesBlock returns only Guardrails and Profile without protocol/working/lessons/XML and respects UTF-8 maxBytes", () => {
-    assert.strictEqual(DEFAULT_READ_ONLY_PREFERENCES_MAX_BYTES, 2400);
+    assert.strictEqual(DEFAULT_READ_ONLY_PREFERENCES_MAX_BYTES, 3600);
 
     // Empty, comment-only, or expired-pause-only inputs return "".
     assert.strictEqual(
