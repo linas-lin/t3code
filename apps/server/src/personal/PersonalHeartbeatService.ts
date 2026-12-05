@@ -741,13 +741,13 @@ function buildHeartbeatTriagePrompt(input: {
   if (dedupedTriageCalibrations.length > 0) {
     const lines = dedupedTriageCalibrations.map((entry) => `- ${entry.note}`);
     sections.push(
-      `[历史分诊校准（用户曾重新打开以下被自动关闭的条目，后续同类请保守处理）]\n${lines.join("\n")}`,
+      `[历史误关校准（用户曾重新打开以下被自动关闭的条目，后续同类请保守处理）]\n${lines.join("\n")}`,
     );
   }
 
-  sections.push(`[心跳分诊与纠偏协议]
+  sections.push(`[后台心跳检查与提醒协议]
 当前 autoTriageMode=${input.autoTriageMode}，driftCheckDue=${input.driftCheckDue ? "true" : "false"}。
-你正在执行 Personal Agent 的后台 5 分钟轻量心跳分诊（Capability A）。
+你正在执行 Personal Agent 的后台 5 分钟轻量心跳检查（Capability A）。
 
 ## 严格输出协议（必须遵守）
 1. **只能输出一个合法的 JSON 对象**：\`{"transcription": "<内部JSON字符串>"}\`（外层必须且仅有 \`transcription\` 这一个字符串字段）。不要输出 Markdown 代码块（如 \`\`\`json）、不要输出任何 JSON 以外的解释文字或闲聊 P.S.。
@@ -757,25 +757,26 @@ function buildHeartbeatTriagePrompt(input: {
   "summary": "1-2 句中文概括本次决策与执行了什么（可选，建议填写）",
   "reason": "1 句中文说明为什么做出该判断（可选，建议填写）",
   "autoClose": [{ "inboxItemId": 123, "action": "done"|"mute", "reason": "简短原因" }],
-  "digests": [{ "title": "合并摘要标题", "summary": "一两句概括", "markdown": "要点列表", "closeInboxItemIds": [1, 2], "surfaces": ["inbox"], "tone": "info", "priority": "low"|"normal", "reason"?: "合并降噪原因" }],
+  "digests": [{ "title": "合并摘要标题", "summary": "一两句概括", "markdown": "要点列表", "closeInboxItemIds": [1, 2], "surfaces": ["inbox"], "tone": "info", "priority": "low"|"normal", "reason"?: "合并原因" }],
   "upsertTasks": [{ "id"?: "已有taskId", "sourceRef"?: "唯一来源键", "title": "...", "detail": "...", "scope": "global或项目slug", "keywords": ["..."], "triggerMode": "auto"|"on_chat", "actionKind": "remind"|"analyze", "priority": "high"|"medium"|"low", "remindAt"?: "ISO", "nextRunAt"?: "ISO", "cooldownMinutes"?: 60, "reason"?: "建项/更新原因" }],
   "pushInbox": [{ "taskId"?: "...", "externalId"?: "...", "kind": "reminder"|"brief"|"drift_nudge", "title": "...", "summary": "...", "markdown"?: "...", "lane": "action"|"fyi", "priority": "high"|"normal"|"low", "tone": "neutral"|"info"|"warning"|"danger", "surfaces": ["inbox","threadPanel"]|["inbox","threadBanner"]|["inbox"], "targetPrimaryThread"?: true, "reason"?: "推送提醒原因" }],
   "queueAnalyze": [{ "taskId"?: "...", "sourceRef"?: "...", "title": "...", "detail": "...", "scope": "...", "keywords": ["..."], "inboxItemId"?: 123, "priority"?: "high"|"medium"|"low", "reason"?: "派发后台分析原因" }],
   "completeTaskIds": ["..."],
-  "snoozeTasks": [{ "taskId": "...", "nextRunAt": "ISO" }]
+  "snoozeTasks": [{ "taskId"?: "...", "nextRunAt": "ISO" }]
 }
 
-安全与分诊规则：
+安全与处理规则：
 1. 按 agentPolicy 区分条目处理权限：
    - agentPolicy="observe"：仅作为只读上下文参考（可据此辅助判断、通过 upsertTasks 更新追踪项或在确有必要时 queueAnalyze），绝对不要放入 autoClose，也不要合并/吸收到 digests（服务端会硬拦截）。
-   - agentPolicy="auto"：可参与自动分诊与降噪，但仍绝对不要 autoClose 或在 digests 中关闭满足任一保护条件的条目：priority="high"、pinned=true、或 lane="action" 且 audience="me"（服务端也会硬拦截）。
-2. 仅对 agentPolicy="auto" 且属于噪音/纯 FYI/低优先级/非本人直接待办的条目考虑 autoClose 或 digests 合并降噪；当 autoTriageMode="off" 时不要输出 autoClose 和 digests。
+   - agentPolicy="auto"：可自动关闭或合并同类通知，但仍绝对不要 autoClose 或在 digests 中关闭满足任一保护条件的条目：priority="high"、pinned=true、或 lane="action" 且 audience="me"（服务端也会硬拦截）。
+2. 仅对 agentPolicy="auto" 且属于噪音/纯 FYI/低优先级/非本人直接待办的条目考虑 autoClose 或 digests 合并；当 autoTriageMode="off" 时不要输出 autoClose 和 digests。
 3. 需要读代码/查只读 MCP 才能搞清楚的重要事项，通过 queueAnalyze 派发后台只读分析（Capability B），控制克制、避免滥发；对已存在 lastError / analysisThreadId 或近期刚运行过的任务，除非出现实质性新信息，不要反复通过 queueAnalyze 重排，优先延后（snoozeTasks）或改为提醒（pushInbox）。
-4. 友好偏航/时机提醒（pushInbox 中 kind="drift_nudge"）：
+4. 友好跑偏/时机提醒（pushInbox 中 kind="drift_nudge"）：
    - 仅当当前实时活跃会话明显偏离 Profile 的「## 当前重心」、与 Profile/Guardrails 明确延后或禁做事项冲突、或明显处于不合适的时间窗口时才触发。
    - 语气必须友好克制，1-2 句给出具体依据与温柔建议，绝不说教、不频繁打扰。
    - 默认 surfaces 为 ["inbox", "threadPanel"]（温和侧栏提示）；仅在真正临近硬截止时间的场景才使用 ["inbox", "threadBanner"]。
-5. 请严格返回外层 JSON 对象 \`{"transcription": "..."}\`。`);
+5. 所有写给用户的 title、summary、markdown 和 reason 都用大白话直接说清，不用“收口”“分诊”“降噪”“闭环”“兜底”这类黑话。
+6. 请严格返回外层 JSON 对象 \`{"transcription": "..."}\`。`);
 
   return sections.join("\n\n");
 }
@@ -805,7 +806,7 @@ ${input.task.detail || "(无补充详情)"}
 ${input.activeFocus.formattedBlock}
 
 【输出格式要求】
-请输出结构清晰的 Markdown 报告，并在开头包含：
+请用大白话直接说清结论和依据（不用黑话和套话，技术词与业务词留英文），输出结构清晰的 Markdown 报告，并在开头包含：
 ## 结论摘要
 用 2-4 条简短要点概括核心结论与建议（总长尽量控制在 400 字以内，便于 Inbox 卡片和对话注入直接展示）。
 
@@ -958,10 +959,10 @@ function buildTriggerReasonText(input: {
   readonly force: boolean;
 }): string {
   const parts: Array<string> = [];
-  if (input.inboxDeltaCount > 0) parts.push(`${input.inboxDeltaCount} 条外部 Inbox 增量`);
+  if (input.inboxDeltaCount > 0) parts.push(`${input.inboxDeltaCount} 条外部 Inbox 新通知`);
   if (input.dueTasksCount > 0) parts.push(`${input.dueTasksCount} 条到期内部任务`);
   if (input.reopenFeedbackCount > 0) parts.push(`${input.reopenFeedbackCount} 条用户恢复负反馈`);
-  if (input.driftCheckDue) parts.push("活跃重心变化触发偏航检查");
+  if (input.driftCheckDue) parts.push("活跃重心变化触发跑偏检查");
   if (parts.length === 0) {
     return input.force ? "由手动触发心跳检查" : "定时心跳检查";
   }
@@ -1009,10 +1010,10 @@ function buildSynthesizedHeartbeatText(input: {
     suppressedParts.push(`${input.blockedAutoCloseCount} 条自动关闭被保护规则拦截`);
   }
   if (input.driftNudgesSuppressed > 0) {
-    suppressedParts.push(`${input.driftNudgesSuppressed} 条偏航提醒因冷却或暂停规则被抑制`);
+    suppressedParts.push(`${input.driftNudgesSuppressed} 条跑偏提醒因冷却或暂停规则未发送`);
   }
   if (input.offModeSkippedCount > 0) {
-    suppressedParts.push(`${input.offModeSkippedCount} 条分诊动作因当前处于 off 模式未执行`);
+    suppressedParts.push(`${input.offModeSkippedCount} 条自动处理动作因当前处于 off 模式未执行`);
   }
   if (input.analyzeSuppressedCount > 0) {
     suppressedParts.push(`${input.analyzeSuppressedCount} 项后台分析因预算或冷却未执行`);
@@ -1029,7 +1030,7 @@ function buildSynthesizedHeartbeatText(input: {
       .filter((reason): reason is string => typeof reason === "string" && reason.length > 0)
       .slice(0, 2);
     return {
-      title: `心跳分诊：${headline || "已执行分诊动作"}`,
+      title: `心跳检查：${headline || "已执行自动处理"}`,
       summary: summaryParts.join(""),
       reason:
         highlightReasons.length > 0
@@ -1040,14 +1041,14 @@ function buildSynthesizedHeartbeatText(input: {
 
   if (input.outcome === "suppressed") {
     return {
-      title: "心跳分诊：动作被保护规则拦截",
+      title: "心跳检查：动作被保护规则拦截",
       summary: `本次心跳生成了待执行动作，但均未对外生效：${suppressedParts.join("，")}。`,
       reason: `${triggerReason}；保护规则、冷却窗口或当前模式阻止了执行`,
     };
   }
 
   return {
-    title: "心跳分诊：评估后无需动作",
+    title: "心跳检查：评估后无需动作",
     summary: "已结合当前记忆与活跃重心评估本轮输入，暂无需关闭通知、推送提醒或派发后台分析。",
     reason: `${triggerReason}；无满足动作阈值的事项`,
   };
@@ -2078,7 +2079,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
           continue;
         }
         const safeTitle = trimCap(sanitizePersonalText(fb.item.title).text, 100);
-        const calibrationNote = `Inbox 分诊校准：用户恢复了由 personal-agent 自动关闭的 [${fb.item.source}]「${safeTitle}」（lane=${fb.item.lane}, priority=${fb.item.priority}, audience=${fb.item.audience}），后续不要自动关闭同类通知。`;
+        const calibrationNote = `Inbox 误关校准：用户恢复了由 personal-agent 自动关闭的 [${fb.item.source}]「${safeTitle}」（lane=${fb.item.lane}, priority=${fb.item.priority}, audience=${fb.item.audience}），后续不要自动关闭同类通知。`;
         triageCalibrations = upsertInboxTriageCalibration(triageCalibrations, {
           key: `inbox:${fb.item.id}`,
           inboxItemId: fb.item.id,
@@ -2162,9 +2163,9 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
               : "心跳检查：无新变化（跳过模型）",
           summary:
             syncedAgentTasks > 0
-              ? `已同步 ${syncedAgentTasks} 条 Inbox 任务状态；当前无外部 Inbox 增量、到期任务或偏航检查需求，0 token 快速跳过。`
-              : "当前无外部 Inbox 增量、到期任务或偏航检查需求，0 token 快速跳过。",
-          reason: "未检测到新的外部 Inbox 增量、到期内部任务或活跃重心变化",
+              ? `已同步 ${syncedAgentTasks} 条 Inbox 任务状态；当前无新的外部 Inbox 通知、到期任务或跑偏检查需求，0 token 快速跳过。`
+              : "当前无新的外部 Inbox 通知、到期任务或跑偏检查需求，0 token 快速跳过。",
+          reason: "未检测到新的外部 Inbox 通知、到期内部任务或活跃重心变化",
           scope: activeFocus.primaryTarget?.projectSlug ?? GLOBAL_MEMORY_SCOPE,
           contextJson: encodeUnknownJson({
             inboxAvailable,
@@ -2248,8 +2249,8 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         .recordActivity({
           kind: "heartbeat",
           outcome: "error",
-          title: "心跳分诊失败：模型配置不可用",
-          summary: `无法解析心跳分诊模型配置，本轮分诊中止：${trimCap(errMsg, 160)}`,
+          title: "心跳检查失败：模型配置不可用",
+          summary: `无法解析心跳模型配置，本轮检查中止：${trimCap(errMsg, 160)}`,
           reason: triggerReasonText,
           scope: activeScope,
           contextJson: encodeUnknownJson({
@@ -2342,8 +2343,8 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         .recordActivity({
           kind: "heartbeat",
           outcome: "error",
-          title: "心跳分诊失败：模型调用异常",
-          summary: `调用模型 ${modelUsed} 执行轻量分诊失败，游标未推进：${trimCap(errMsg, 160)}`,
+          title: "心跳检查失败：模型调用异常",
+          summary: `调用模型 ${modelUsed} 执行轻量检查失败，游标未推进：${trimCap(errMsg, 160)}`,
           reason: triggerReasonText,
           scope: activeScope,
           contextJson: encodeUnknownJson({
@@ -2417,7 +2418,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         .recordActivity({
           kind: "heartbeat",
           outcome: "error",
-          title: "心跳分诊失败：模型输出格式异常",
+          title: "心跳检查失败：模型输出格式异常",
           summary: `模型 ${modelUsed} 返回的 JSON 无法解析，本轮未执行动作且未推进游标。`,
           reason: triggerReasonText,
           scope: activeScope,
@@ -2787,7 +2788,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
           pushHighlight({
             action: "drift_nudge_suppressed",
             label: trimCap(push.title, 60),
-            reason: "处于 4 小时偏航提醒冷却窗口内",
+            reason: "处于 4 小时跑偏提醒冷却窗口内",
           });
           continue;
         }

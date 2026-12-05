@@ -696,7 +696,7 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
           ]
             .filter((part): part is string => part !== null)
             .join("，") + "。"
-        : `已反思 ${reflectedThreadIds.length} 个会话，未发现需沉淀的新长期记忆或待办。`;
+        : `已反思 ${reflectedThreadIds.length} 个会话，未发现需要长期记下来的新信息或待办。`;
     yield* memory
       .recordActivity({
         kind: "reflection",

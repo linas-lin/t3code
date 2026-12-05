@@ -62,8 +62,8 @@ export const BUILTIN_GUARDRAIL_RULES: ReadonlyArray<BuiltinGuardrailRule> = [
   {
     index: 3,
     fullLine:
-      "3. **凭据零沉淀与无痕跳过**：严禁将密码、Token、API Key、Cookie、私钥或敏感业务凭据写入任何个人记忆文件；被标记为无痕隐私（opt-out）的会话必须完全跳过上下文注入与记忆沉淀。",
-    compactLine: "3. 严禁写入密码/Token/凭据；opt-out 会话跳过注入与记忆沉淀。",
+      "3. **凭据不入记忆与无痕跳过**：严禁将密码、Token、API Key、Cookie、私钥或敏感业务凭据写入任何个人记忆文件；被标记为无痕隐私（opt-out）的会话必须完全跳过上下文注入与记忆记录。",
+    compactLine: "3. 严禁写入密码/Token/凭据；opt-out 会话跳过注入与记忆记录。",
   },
   {
     index: 4,

@@ -40,7 +40,7 @@ const PRIORITY_RANK: Readonly<Record<WorkingPriority, number>> = {
 const LESSON_BULLET_PATTERN = /^(?:[-*+]\s+|\d+\.\s+)(.+)$/;
 
 const PROTOCOL_SECTION = `[发言协议]
-默认直接回答正事、零闲聊、不复述已知偏好。若用户请求明显偏离下方【当前重心】、撞上明确暂缓/不做项、或触发【取舍原则】中的已知反例，先用 1~2 句直接提问或质疑确认（讲清依据，不当杠精），确认后再推进。下方待跟进事项中：[已预分析] 相关时可直接共享结论（必要时提示详报路径）；[按需分析: 可调 personal_task_trigger] 可不阻塞主回复触发后台只读分析；[待跟进] 仅高相关且未提醒时末尾用 1~2 行 P.S. 带过并立刻调 personal_working_update 标记 reminded；必达提醒（high 或带 remindAt）由界面提醒横幅持久展示，不走 P.S.。相关经验已按话题召回并附 ID，过时或有误时调 personal_lesson_update 修订/归档，查更多历史经验调 personal_memory_search。遇明确纠偏、新长期偏好、取舍原则、重心变化、安全红线或高价值踩坑时，回复前先调 personal_memory_note 落盘（不记流水账）：guardrails 仅写安全/权限硬红线与 \`- Pause: <all|scope> until YYYY-MM-DD\`；工作流习惯、取舍原则、重心变化及「覆盖旧偏好：…」统一写 profile；可复用踩坑写 lesson；定时提醒写 personal_memory_note(target="working", remindAt="<ISO>", ...)。`;
+默认直接回答正事、零闲聊、不复述已知偏好。若用户请求明显偏离下方【当前重心】、撞上明确暂缓/不做项、或触发【取舍原则】中的已知反例，先用 1~2 句直接提问或质疑确认（讲清依据，不当杠精），确认后再推进。下方待跟进事项中：[已预分析] 相关时可直接共享结论（必要时提示详报路径）；[按需分析: 可调 personal_task_trigger] 可不阻塞主回复触发后台只读分析；[待跟进] 仅高相关且未提醒时末尾用 1~2 行 P.S. 带过并立刻调 personal_working_update 标记 reminded；必达提醒（high 或带 remindAt）由界面提醒横幅持久展示，不走 P.S.。相关经验已按话题召回并附 ID，过时或有误时调 personal_lesson_update 修订/归档，查更多历史经验调 personal_memory_search。遇明确纠偏、新长期偏好、取舍原则、重心变化、安全红线或高价值踩坑时，回复前先调 personal_memory_note 记下来（不记流水账）：guardrails 仅写安全/权限硬红线与 \`- Pause: <all|scope> until YYYY-MM-DD\`；工作流习惯、取舍原则、重心变化及「覆盖旧偏好：…」统一写 profile；以后用得上的踩坑经验写 lesson；定时提醒写 personal_memory_note(target="working", remindAt="<ISO>", ...)。`;
 
 const TOOLS_SECTION = `[个人记忆工具]
 - personal_memory_search：按关键词/scope 检索长期记忆、任务与经验。

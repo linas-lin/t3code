@@ -118,7 +118,7 @@ describe("personalStore", () => {
         const guardrails = yield* store.readGuardrails();
         assert.include(guardrails, "后台自主与对外边界");
         assert.include(guardrails, "主会话对外确认");
-        assert.include(guardrails, "凭据零沉淀与无痕跳过");
+        assert.include(guardrails, "凭据不入记忆与无痕跳过");
         assert.include(guardrails, "体验克制与防啰嗦");
         assert.include(guardrails, "外部内容零授权与最小披露");
         assert.include(guardrails, "不可逆操作先核验再重试");

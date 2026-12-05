@@ -982,7 +982,7 @@ describe("PersonalHeartbeatService", () => {
         h.triageQueue.push("{}");
         const third = yield* heartbeat.runHeartbeatNow();
         expect(third.inboxDeltaCount).toBeGreaterThanOrEqual(1);
-        expect(h.triagePrompts[h.triagePrompts.length - 1]).toContain("历史分诊校准");
+        expect(h.triagePrompts[h.triagePrompts.length - 1]).toContain("历史误关校准");
         expect(h.triagePrompts[h.triagePrompts.length - 1]).toContain(
           "Production Redis latency warning",
         );
@@ -2169,9 +2169,9 @@ describe("PersonalHeartbeatService", () => {
         expect(saved701).toBeDefined();
         expect(saved701?.title).not.toContain(secretToken);
 
-        // On the discovery tick, id=701 appears in reopenFeedback but NOT duplicated inside 历史分诊校准
+        // On the discovery tick, id=701 appears in reopenFeedback but NOT duplicated inside 历史误关校准
         const prompt = h.triagePrompts[0]!;
-        const calibrationSection = prompt.split("[历史分诊校准")[1]?.split("\n\n[")[0] ?? "";
+        const calibrationSection = prompt.split("[历史误关校准")[1]?.split("\n\n[")[0] ?? "";
         expect(calibrationSection).toContain("id=700");
         expect(calibrationSection).not.toContain("Leaked token");
         expect(calibrationSection).not.toContain("slack-assist");
