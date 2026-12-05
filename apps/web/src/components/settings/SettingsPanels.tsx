@@ -2066,10 +2066,10 @@ export function ThreadsSettingsPanel() {
           {...setting("sidebar-focus-top")}
           description={gt`Mirror threads needing attention, unread completions, and running tasks at the top of the sidebar across all projects while keeping them in their original lists.`}
           resetAction={
-            !sidebarFocusTopEnabled ? (
+            sidebarFocusTopEnabled ? (
               <SettingResetButton
                 ariaLabel={gt`Reset active & unread threads at top to default`}
-                onClick={() => writeSidebarFocusTopEnabled(true)}
+                onClick={() => writeSidebarFocusTopEnabled(false)}
               />
             ) : null
           }

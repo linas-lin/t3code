@@ -73,12 +73,12 @@ describe("sidebarFocusSection", () => {
     vi.unstubAllGlobals();
   });
 
-  it("defaults sidebar focus top preference to enabled and persists toggles", () => {
-    expect(readSidebarFocusTopEnabled()).toBe(true);
-    writeSidebarFocusTopEnabled(false);
+  it("defaults sidebar focus top preference to disabled and persists toggles", () => {
     expect(readSidebarFocusTopEnabled()).toBe(false);
     writeSidebarFocusTopEnabled(true);
     expect(readSidebarFocusTopEnabled()).toBe(true);
+    writeSidebarFocusTopEnabled(false);
+    expect(readSidebarFocusTopEnabled()).toBe(false);
   });
 
   it("classifies attention, unread completion, working, and idle ready threads", () => {

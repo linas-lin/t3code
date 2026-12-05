@@ -31,13 +31,13 @@ function notifyFocusTopListeners() {
 }
 
 export function readSidebarFocusTopEnabled(): boolean {
-  if (typeof window === "undefined") return true;
+  if (typeof window === "undefined") return false;
   try {
     const raw = window.localStorage.getItem(SIDEBAR_FOCUS_TOP_STORAGE_KEY);
-    if (raw === null) return true;
-    return raw !== "false" && raw !== "0";
+    if (raw === null) return false;
+    return raw === "true" || raw === "1";
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -71,7 +71,7 @@ function subscribeFocusTopEnabled(listener: () => void): () => void {
 }
 
 export function useSidebarFocusTopEnabled(): boolean {
-  return useSyncExternalStore(subscribeFocusTopEnabled, readSidebarFocusTopEnabled, () => true);
+  return useSyncExternalStore(subscribeFocusTopEnabled, readSidebarFocusTopEnabled, () => false);
 }
 
 function readSidebarFocusExpanded(): boolean {
