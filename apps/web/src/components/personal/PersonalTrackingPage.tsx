@@ -5,7 +5,6 @@ import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   ActivityIcon,
   AlertCircleIcon,
-  BookOpenIcon,
   BrainIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -18,8 +17,6 @@ import {
   PlusIcon,
   RefreshCwIcon,
   SettingsIcon,
-  ShieldAlertIcon,
-  UserIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -93,8 +90,9 @@ import {
   type PersonalTaskPriority,
   type PersonalTaskStatus,
 } from "./personalApiClient";
+import { PersonalCognitionView, type CognitionViewMode } from "./PersonalCognitionView";
 
-type TrackingTab = "timeline" | "tasks_cognition";
+type TrackingTab = "timeline" | "tasks" | "cognition";
 type ActivityKindFilter = "all" | PersonalActivityKind;
 type ActivityOutcomeFilter = "all" | PersonalActivityOutcome;
 type TaskScopeFilter = "active" | "all";
@@ -237,6 +235,9 @@ export function PersonalTrackingPage() {
   const [outcomeFilter, setOutcomeFilter] = useState<ActivityOutcomeFilter>("all");
   const [collapseSilent, setCollapseSilent] = useState(true);
   const [taskScopeFilter, setTaskScopeFilter] = useState<TaskScopeFilter>("active");
+  const [cognitionSearchQuery, setCognitionSearchQuery] = useState("");
+  const [cognitionViewMode, setCognitionViewMode] = useState<CognitionViewMode>("reader");
+  const [cognitionSelectedScope, setCognitionSelectedScope] = useState("global");
 
   const [overview, setOverview] = useState<PersonalOverviewResponse | null>(null);
   const [activities, setActivities] = useState<ReadonlyArray<PersonalActivityRecord>>([]);
@@ -874,7 +875,7 @@ export function PersonalTrackingPage() {
                   value={[activeTab]}
                   onValueChange={(values) => {
                     const next = values[0];
-                    if (next === "timeline" || next === "tasks_cognition") {
+                    if (next === "timeline" || next === "tasks" || next === "cognition") {
                       setActiveTab(next);
                     }
                   }}
@@ -886,11 +887,20 @@ export function PersonalTrackingPage() {
                       <span className="ms-1 text-2xs opacity-70 tabular-nums">{activityTotal}</span>
                     ) : null}
                   </Toggle>
-                  <Toggle value="tasks_cognition">
+                  <Toggle value="tasks">
                     <ListTodoIcon className="size-3.5" />
-                    <T>Tasks & Cognition</T>
+                    <T>Background Tasks</T>
                     {tasks.length > 0 ? (
                       <span className="ms-1 text-2xs opacity-70 tabular-nums">{tasks.length}</span>
+                    ) : null}
+                  </Toggle>
+                  <Toggle value="cognition">
+                    <BrainIcon className="size-3.5" />
+                    <T>Current Cognition</T>
+                    {(overview?.memory?.lessons.length ?? 0) > 0 ? (
+                      <span className="ms-1 text-2xs opacity-70 tabular-nums">
+                        {overview?.memory?.lessons.length ?? 0}
+                      </span>
                     ) : null}
                   </Toggle>
                 </ToggleGroup>
@@ -1052,7 +1062,7 @@ export function PersonalTrackingPage() {
                     </div>
                   )}
                 </div>
-              ) : (
+              ) : activeTab === "tasks" ? (
                 <div className="space-y-6">
                   {/* Tasks Queue */}
                   <section className="space-y-3">
@@ -1263,132 +1273,28 @@ export function PersonalTrackingPage() {
                       </div>
                     )}
                   </section>
-
-                  {/* Current Cognition */}
-                  <section className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h2 className="text-sm font-semibold text-foreground">
-                          <T>Current Cognition</T>
-                        </h2>
-                        <p className="text-xs text-muted-foreground">
-                          <T>
-                            Live profile, guardrails, and scoped lessons shaping Personal Agent
-                            behavior.
-                          </T>
-                        </p>
-                      </div>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        onClick={() =>
-                          openFeedbackDialog({
-                            target: "guardrails",
-                            scope: "global",
-                            reason: "",
-                            heading: gt`Add feedback or rule`,
-                          })
-                        }
-                      >
-                        <PlusIcon className="size-3.5" />
-                        <T>Add feedback / rule</T>
-                      </Button>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                      <CognitionCard
-                        icon={<UserIcon className="size-4 text-primary" />}
-                        title={gt`Profile`}
-                        subtitle={gt`Current focus and personal preferences`}
-                        content={overview?.memory?.profile ?? ""}
-                        emptyText={gt`No profile notes recorded yet.`}
-                        onAdd={() =>
-                          openFeedbackDialog({
-                            target: "profile",
-                            scope: "global",
-                            reason: "",
-                            heading: gt`Add profile note`,
-                          })
-                        }
-                      />
-                      <CognitionCard
-                        icon={<ShieldAlertIcon className="size-4 text-warning" />}
-                        title={gt`Guardrails`}
-                        subtitle={gt`Hard boundaries and pause rules`}
-                        content={overview?.memory?.guardrails ?? ""}
-                        emptyText={gt`No guardrails recorded yet.`}
-                        onAdd={() =>
-                          openFeedbackDialog({
-                            target: "guardrails",
-                            scope: "global",
-                            reason: "",
-                            heading: gt`Add guardrail rule`,
-                          })
-                        }
-                      />
-                    </div>
-
-                    <div className="rounded-xl border border-border/60 bg-card/60 p-4">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <BookOpenIcon className="size-4 text-muted-foreground" />
-                          <h3 className="text-sm font-medium text-foreground">
-                            <T>Lessons by scope</T>
-                          </h3>
-                          <Badge variant="secondary" size="sm">
-                            {overview?.memory?.lessons.length ?? 0}
-                          </Badge>
-                        </div>
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          onClick={() =>
-                            openFeedbackDialog({
-                              target: "lesson",
-                              scope: "global",
-                              reason: "",
-                              heading: gt`Add scoped lesson`,
-                            })
-                          }
-                        >
-                          <PlusIcon className="size-3.5" />
-                          <T>Add lesson</T>
-                        </Button>
-                      </div>
-
-                      {!overview?.memory || overview.memory.lessons.length === 0 ? (
-                        <p className="mt-3 text-xs text-muted-foreground">
-                          <T>No scoped lessons recorded yet.</T>
-                        </p>
-                      ) : (
-                        <div className="mt-3 space-y-2">
-                          {overview.memory.lessons.map((lesson) => (
-                            <Collapsible key={lesson.scope} defaultOpen={lesson.scope === "global"}>
-                              <div className="rounded-lg border border-border/60 bg-background/50">
-                                <CollapsibleTrigger className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-foreground hover:bg-muted/40">
-                                  <span className="flex items-center gap-1.5">
-                                    <ChevronRightIcon className="size-3.5 text-muted-foreground transition-transform [[data-panel-open]_&]:rotate-90" />
-                                    <span className="font-mono">{lesson.scope}</span>
-                                  </span>
-                                  <span className="text-2xs font-normal text-muted-foreground">
-                                    <T>
-                                      <Var>{lesson.content.length}</Var> chars
-                                    </T>
-                                  </span>
-                                </CollapsibleTrigger>
-                                <CollapsibleContent>
-                                  <pre className="max-h-64 overflow-auto border-t border-border/50 px-3 py-2.5 font-sans text-xs whitespace-pre-wrap leading-relaxed text-muted-foreground">
-                                    {lesson.content.trim()}
-                                  </pre>
-                                </CollapsibleContent>
-                              </div>
-                            </Collapsible>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </section>
                 </div>
+              ) : (
+                <PersonalCognitionView
+                  memory={overview?.memory ?? null}
+                  loading={loadingOverview || (overview === null && pageError === null)}
+                  onRetry={() => void loadOverview()}
+                  timestampFormat={timestampFormat}
+                  searchQuery={cognitionSearchQuery}
+                  onSearchQueryChange={setCognitionSearchQuery}
+                  viewMode={cognitionViewMode}
+                  onViewModeChange={setCognitionViewMode}
+                  selectedScope={cognitionSelectedScope}
+                  onSelectedScopeChange={setCognitionSelectedScope}
+                  onAddFeedback={(request) =>
+                    openFeedbackDialog({
+                      target: request.target,
+                      scope: request.scope,
+                      reason: "",
+                      heading: request.heading,
+                    })
+                  }
+                />
               )}
             </>
           )}
@@ -1760,47 +1666,5 @@ function ActivityTimelineCard({
         </div>
       ) : null}
     </article>
-  );
-}
-
-function CognitionCard({
-  icon,
-  title,
-  subtitle,
-  content,
-  emptyText,
-  onAdd,
-}: {
-  readonly icon: React.ReactNode;
-  readonly title: string;
-  readonly subtitle: string;
-  readonly content: string;
-  readonly emptyText: string;
-  readonly onAdd: () => void;
-}) {
-  const trimmed = content.trim();
-  return (
-    <div className="flex flex-col rounded-xl border border-border/60 bg-card/60 p-4">
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2">
-          {icon}
-          <div>
-            <h3 className="text-sm font-medium text-foreground">{title}</h3>
-            <p className="text-xs text-muted-foreground">{subtitle}</p>
-          </div>
-        </div>
-        <Button size="xs" variant="ghost" onClick={onAdd}>
-          <PlusIcon className="size-3.5" />
-          <T>Add</T>
-        </Button>
-      </div>
-      {trimmed.length === 0 ? (
-        <p className="mt-3 text-xs text-muted-foreground">{emptyText}</p>
-      ) : (
-        <pre className="mt-3 max-h-64 overflow-auto rounded-lg border border-border/50 bg-background/50 p-3 font-sans text-xs whitespace-pre-wrap leading-relaxed text-muted-foreground">
-          {trimmed}
-        </pre>
-      )}
-    </div>
   );
 }

@@ -30,6 +30,36 @@ const PAUSE_DIRECTIVE_PATTERN =
 
 const LESSON_BULLET_PATTERN = /^(?:[-*+]\s+|\d+\.\s+)(.+)$/;
 
+interface FenceState {
+  readonly char: "`" | "~";
+  readonly length: number;
+}
+
+const BACKTICK_FENCE_OPEN_RE = /^(?:[ \t]*(?:[-*+]\s+|\d+[.)]\s+)?)?(`{3,})[^`]*$/;
+const TILDE_FENCE_OPEN_RE = /^(?:[ \t]*(?:[-*+]\s+|\d+[.)]\s+)?)?(~{3,}).*$/;
+
+function updateFenceState(line: string, current: FenceState | null): FenceState | null {
+  if (current === null) {
+    const backtick = BACKTICK_FENCE_OPEN_RE.exec(line);
+    if (backtick?.[1]) {
+      return { char: "`", length: backtick[1].length };
+    }
+    const tilde = TILDE_FENCE_OPEN_RE.exec(line);
+    if (tilde?.[1]) {
+      return { char: "~", length: tilde[1].length };
+    }
+    return null;
+  }
+  const trimmed = line.trim();
+  if (
+    trimmed.length >= current.length &&
+    trimmed.split("").every((character) => character === current.char)
+  ) {
+    return null;
+  }
+  return current;
+}
+
 const PROTOCOL_SECTION = `[发言协议]
 默认直接回答正事、零闲聊、不复述已知偏好。若用户请求明显偏离下方【当前重心】、撞上明确暂缓/不做项、或触发【取舍原则】中的已知反例，先用 1~2 句直接提问或质疑确认（讲清依据，不当杠精），确认后再推进。下方待跟进事项中：[已预分析] 且与当前话题相关时可直接共享结论（必要时提示详报路径）；[按需分析: 可调 personal_task_trigger] 可在不阻塞主回复前提下触发后台只读分析；[待跟进] 仅在高度相关且未提醒时末尾用 1~2 行 P.S. 带过并立刻调 personal_working_update 标记 reminded；必达提醒（high 优先级或带 remindAt 的定时提醒）由界面提醒横幅持久展示，不通过 P.S. 播报。命中经验索引时先调 personal_memory_search 查全文。遇到用户明确纠偏、新长期偏好、取舍原则或当前重心变化、暂停提醒（写入 \`- Pause: <all|scope> until YYYY-MM-DD\` 到 guardrails）或高价值可复用踩坑时，回复前先调 personal_memory_note 立即落盘（若推翻旧偏好请注明「覆盖旧偏好：…」，不记流水账）。用户要求未来某时间提醒时，通过 personal_memory_note(target="working", remindAt="<ISO>", ...) 记录。`;
 
@@ -124,8 +154,15 @@ function isPauseUntilActive(untilDate: string, nowIso: string): boolean | null {
 export function parseProactivePauseRules(guardrails: string, nowIso: string): ProactivePauseRules {
   let pauseAll = false;
   const pausedScopes = new Set<string>();
+  let fence: FenceState | null = null;
 
   for (const rawLine of guardrails.replace(/\r\n/g, "\n").split("\n")) {
+    const nextFence = updateFenceState(rawLine, fence);
+    const inFence = fence !== null || nextFence !== null;
+    fence = nextFence;
+    if (inFence) {
+      continue;
+    }
     const trimmed = rawLine.trim();
     const match = PAUSE_DIRECTIVE_PATTERN.exec(trimmed);
     if (match?.[1] === undefined) {
@@ -230,33 +267,35 @@ function summarizeMarkdown(
   stripExpiredPauseNowIso?: string,
   preserveSubheadings = false,
 ): string {
-  const lines = markdown
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => {
-      if (line.length === 0) return false;
-      if (line.startsWith("#")) {
-        return preserveSubheadings && /^##\s+\S/.test(line);
-      }
-      if (line.startsWith(">")) return false;
-      if (line.startsWith("<!--") && line.endsWith("-->")) return false;
-      if (
-        stripExpiredPauseNowIso !== undefined &&
-        isExpiredPauseLine(line, stripExpiredPauseNowIso)
-      ) {
-        return false;
-      }
-      return true;
-    })
-    .map((line) => {
-      if (preserveSubheadings && /^##\s+\S/.test(line)) {
-        return `【${line.slice(2).trim().replace(/\s+/g, " ")}】`;
-      }
-      return line.replace(/\s+/g, " ");
-    });
+  const out: Array<string> = [];
+  let fence: FenceState | null = null;
 
-  return lines.join("\n");
+  for (const rawLine of markdown.replace(/\r\n/g, "\n").split("\n")) {
+    const nextFence = updateFenceState(rawLine, fence);
+    const inFence = fence !== null || nextFence !== null;
+    fence = nextFence;
+
+    const line = rawLine.trim();
+    if (line.length === 0) continue;
+    if (line.startsWith("#")) {
+      if (!inFence && preserveSubheadings && /^##\s+\S/.test(line)) {
+        out.push(`【${line.slice(2).trim().replace(/\s+/g, " ")}】`);
+      }
+      continue;
+    }
+    if (line.startsWith(">")) continue;
+    if (line.startsWith("<!--") && line.endsWith("-->")) continue;
+    if (
+      !inFence &&
+      stripExpiredPauseNowIso !== undefined &&
+      isExpiredPauseLine(line, stripExpiredPauseNowIso)
+    ) {
+      continue;
+    }
+    out.push(line.replace(/\s+/g, " "));
+  }
+
+  return out.join("\n");
 }
 
 function compactLessonCue(rawText: string): string {

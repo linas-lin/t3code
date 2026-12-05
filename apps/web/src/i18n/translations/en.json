@@ -12822,6 +12822,78 @@
   "7f5a37821edc1814": "Allowed",
   "86a2917f997a6e61": "Allow",
   "7293917d0331ceb3": "Could not check permissions. We'll try again automatically.",
+  "bfac1d590931614d": "Search profile, guardrails, and lessons...",
+  "d95466c5dace0ea2": "Search cognition",
+  "7396d44bd1e6a2d7": "Clear search",
+  "c3bb2569df19decb": "Add feedback or rule",
+  "a8d21aeb41b375b0": "Add profile note",
+  "65642ad2cd0cb713": "Add guardrail rule",
+  "21a33d4b1992891a": "Add scoped lesson",
+  "37aa93b8deb913f4": "Lesson scopes",
+  "fc36a21e5cc53b73": "Never",
+  "bab3a9262b7d3abd": "Active pause rules",
+  "fdb82f7c03ea0b5b": "Pause rules (expired)",
+  "cb6e74e6f7272ee8": [
+    "Until ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "11fb40f53d3bfcbc": "Indefinite",
+  "2543655df54b5176": "Active",
+  "cc56385c4822c684": "Expired",
+  "3925cc202977c5f3": "Custom rules",
+  "7b8b4e17932cde19": "Loading cognition...",
+  "06ff3d38c38449cc": "Cognition snapshot unavailable",
+  "2e56476da69652f1": "Personal Agent memory could not be loaded right now. Try reloading to fetch the latest profile, guardrails, and lessons.",
+  "c938846cc189cc4c": "Last reflection:",
+  "edb140c10e8cfd91": "Last daily compact:",
+  "a96859e3a07bd46d": "Private threads:",
+  "0aab1fd11ad43f42": "Lesson scopes:",
+  "2e7e61fac01e9837": [
+    "Showing full raw Markdown (Reader filter ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " is paused)."
+  ],
+  "6744fe223293a424": "Showing full raw Markdown source.",
+  "5be589f9cc6f2c08": "Reader",
+  "8b91914f78c56c40": "Markdown",
+  "08c4a618dcaaeecd": "Add feedback / rule",
+  "52d0aad8b2121b6d": "Profile",
+  "2c5c798252f91fdc": "Add",
+  "0b0e7ba74bf3f226": "No profile notes recorded yet.",
+  "f56118fd00708f3c": "Guardrails",
+  "4822e9335f7743c6": "No guardrails recorded yet.",
+  "07c76e6da7e5d4b8": "Lessons by scope",
+  "b0a3564622631f3e": "Add lesson",
+  "776766173411c7c8": "No scoped lessons recorded yet.",
+  "890aea773eedd1f4": "No lessons recorded for this scope yet.",
+  "d38e6c5f35dc6d45": "No matching cognition entries",
+  "e58b658f91f48ef4": [
+    "No profile notes, guardrails, or lessons matched",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "3e2e4940c7332c07": "Clear search",
+  "17c058e97f989f02": "Current focus and personal preferences",
+  "2aff0a520e45b8ce": "Hard boundaries and pause rules",
+  "c065b0e034e652aa": "Only pause rules are currently configured (shown above).",
+  "c5f124b029bb1c51": [
+    "No matches in ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Matches are available in other scopes:"
+  ],
   "d4c6b97995d3ba24": ["Next reminder (", ["remaining"], " more)"],
   "39b09bebadd8fee2": "Snooze 30 minutes",
   "b8e352bde46eaa98": "Mark reminder done",
@@ -12897,7 +12969,6 @@
   "dddd90e1e7529bca": "Enable Personal Agent above to edit heartbeat settings. Saved values are shown below.",
   "a41e8d2e33ac81d9": "Primary local environment is unavailable.",
   "3d39e15c0b9a542c": "Auto (inherit default)",
-  "2543655df54b5176": "Active",
   "8e73b883d41d4102": "Off",
   "866bca3c5e9bc5b4": "Last incremental reflection",
   "207d35e54563fcb0": "Last daily compact",
@@ -12958,16 +13029,6 @@
   "1393841522991148": "Steer Personal Agent",
   "66e9e7b1d88e039a": "Mark task done",
   "4fe1786b9285363a": "Dismiss task",
-  "c3bb2569df19decb": "Add feedback or rule",
-  "063404cd5a667474": "Profile",
-  "811491f5b9caeec0": "Current focus and personal preferences",
-  "4099e9b2b4ea08ac": "No profile notes recorded yet.",
-  "a8d21aeb41b375b0": "Add profile note",
-  "27168c3d86bb03dd": "Guardrails",
-  "972d14b9c97cdc63": "Hard boundaries and pause rules",
-  "d91a268da4472090": "No guardrails recorded yet.",
-  "65642ad2cd0cb713": "Add guardrail rule",
-  "21a33d4b1992891a": "Add scoped lesson",
   "52583457fc8242be": "Memory target",
   "d290cf921347d28d": "Scope",
   "e12643418d4d7341": "global or project slug",
@@ -12983,7 +13044,6 @@
   "de415bb55fa02e5d": "Open Personal Agent Settings",
   "98121304760b59b3": "Activity & Cognition Tracking",
   "53796bf41f5885f6": "Review what Personal Agent decided, why it acted or stayed silent, manage background tasks, and steer its guardrails and lessons.",
-  "08c4a618dcaaeecd": "Add feedback / rule",
   "bc64b1c4fe9890cc": "24h Heartbeat runs",
   "fdf438f413dbfbb2": [
     {
@@ -13023,7 +13083,8 @@
     }
   ],
   "24c647bd13658922": "Activity Timeline",
-  "94739ee705ebc5a1": "Tasks & Cognition",
+  "4a5dcb3ec5ef9e1e": "Background Tasks",
+  "3fa4418b5c202423": "Current Cognition",
   "64dc1edfb4e75c13": "Collapse silent heartbeats",
   "6eb612f0116332e4": "Loading activity timeline...",
   "3eb0e6e1f42e19a5": "No activity matches these filters",
@@ -13061,18 +13122,6 @@
       "v": "v"
     }
   ],
-  "3fa4418b5c202423": "Current Cognition",
-  "7758691052e37ddb": "Live profile, guardrails, and scoped lessons shaping Personal Agent behavior.",
-  "07c76e6da7e5d4b8": "Lessons by scope",
-  "b0a3564622631f3e": "Add lesson",
-  "776766173411c7c8": "No scoped lessons recorded yet.",
-  "6b5737c57dbccdbc": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " chars"
-  ],
   "b95f9dd9306ef8e5": "Write 1–2 sentences of guidance. Personal Agent stores this in its cognition and records a memory activity entry immediately.",
   "9a3418943fa54189": "Target",
   "5932e39f562fbbdf": "Scope",
@@ -13100,10 +13149,8 @@
   "d9464664fbbe124d": "Model:",
   "c73f21314f0b5e2b": "References",
   "e398ffac9e373fe3": "Context",
-  "2c5c798252f91fdc": "Add",
   "15bd966d824003d2": "Search plugins or switch...",
   "05a839076d14fdb4": "Search CT Plugins",
-  "7396d44bd1e6a2d7": "Clear search",
   "7ef854979f4244cb": "All plugins",
   "3d5768585f7d86de": "Current plugin",
   "2533fb04e87ded96": "Searching...",
@@ -14520,7 +14567,6 @@
     "”"
   ],
   "335f16c766b675f9": "The hosts were searched for it. Try fewer words, or search by number, author or branch.",
-  "3e2e4940c7332c07": "Clear search",
   "904ba7dd648e09c0": "All",
   "497c9e51db9e4bce": "Drafts only",
   "2d1a5f9429b12bf0": "Hide drafts",

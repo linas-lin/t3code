@@ -1,0 +1,1301 @@
+import { T, useGT, useMessages, Var } from "gt-react";
+import type { Element as HastElement } from "hast";
+import type { Components } from "hast-util-to-jsx-runtime";
+import {
+  AlertCircleIcon,
+  BookOpenIcon,
+  ClockIcon,
+  Code2Icon,
+  EyeIcon,
+  EyeOffIcon,
+  ImageIcon,
+  LayersIcon,
+  PauseCircleIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  SearchIcon,
+  ShieldAlertIcon,
+  UserIcon,
+  XIcon,
+} from "lucide-react";
+import { type ComponentProps, useState } from "react";
+
+import { cn } from "../../lib/utils";
+import {
+  formatDateTimeTimestamp,
+  formatDayAwareTimestamp,
+  formatRelativeTimeLabel,
+} from "../../timestampFormat";
+import { createMarkdownRenderer } from "../chat/markdownRenderer";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
+import { Spinner } from "../ui/spinner";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import type { PersonalNoteTarget, PersonalOverviewMemory } from "./personalApiClient";
+import {
+  filterCognitionByQuery,
+  parseGuardrailsDocument,
+  parseLessonDocument,
+  parseProfileDocument,
+  type ParsedGuardrailSection,
+  type ParsedLessonItem,
+  type ParsedPauseRule,
+} from "./personalCognition.logic";
+
+export type CognitionViewMode = "reader" | "raw";
+
+export interface PersonalCognitionAddRequest {
+  readonly target: Exclude<PersonalNoteTarget, "working">;
+  readonly scope: string;
+  readonly heading: string;
+}
+
+export interface PersonalCognitionViewProps {
+  readonly memory: PersonalOverviewMemory | null;
+  readonly loading?: boolean;
+  readonly onRetry?: () => void;
+  readonly timestampFormat: "locale" | "12-hour" | "24-hour";
+  readonly onAddFeedback: (request: PersonalCognitionAddRequest) => void;
+  readonly searchQuery?: string;
+  readonly onSearchQueryChange?: (query: string) => void;
+  readonly viewMode?: CognitionViewMode;
+  readonly onViewModeChange?: (mode: CognitionViewMode) => void;
+  readonly selectedScope?: string;
+  readonly onSelectedScopeChange?: (scope: string) => void;
+  readonly now?: Date;
+}
+
+const SAFE_PROTOCOL_RE = /^(?:https?|mailto)$/i;
+const EXTERNAL_HTTP_URL_RE = /^https?:\/\//i;
+
+function sanitizeMarkdownUrl(url: string): string {
+  const trimmed = url.trim();
+  if (trimmed.length === 0) {
+    return "";
+  }
+  const colon = trimmed.indexOf(":");
+  if (colon === -1) {
+    return trimmed;
+  }
+  const slash = trimmed.indexOf("/");
+  const query = trimmed.indexOf("?");
+  const hash = trimmed.indexOf("#");
+  if (
+    (slash !== -1 && colon > slash) ||
+    (query !== -1 && colon > query) ||
+    (hash !== -1 && colon > hash)
+  ) {
+    return trimmed;
+  }
+  return SAFE_PROTOCOL_RE.test(trimmed.slice(0, colon)) ? trimmed : "";
+}
+
+type WithHastNode<T> = T & { readonly node?: HastElement | undefined };
+
+const COGNITION_MARKDOWN_COMPONENTS: Partial<Components> = {
+  p: function CognitionParagraph({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"p">>) {
+    return (
+      <p className={cn("leading-relaxed [&:not(:first-child)]:mt-1.5", className)} {...props} />
+    );
+  },
+  strong: function CognitionStrong({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"strong">>) {
+    return <strong className={cn("font-semibold text-foreground", className)} {...props} />;
+  },
+  em: function CognitionEm({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"em">>) {
+    return <em className={cn("italic", className)} {...props} />;
+  },
+  a: function CognitionLink({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"a">>) {
+    return (
+      <a
+        className={cn(
+          "text-primary underline decoration-primary/40 underline-offset-2 transition-colors hover:decoration-primary",
+          className,
+        )}
+        target="_blank"
+        rel="noopener noreferrer"
+        {...props}
+      />
+    );
+  },
+  img: function CognitionImage({
+    node: _node,
+    src,
+    alt,
+    title,
+    className,
+  }: WithHastNode<ComponentProps<"img">>) {
+    const safeSrc = typeof src === "string" ? sanitizeMarkdownUrl(src) : "";
+    const isExternalHttpUrl = EXTERNAL_HTTP_URL_RE.test(safeSrc);
+    const label = alt?.trim() || title?.trim() || safeSrc || "Image";
+    const chipClassName = cn(
+      "inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-muted/50 px-1.5 py-0.5 align-baseline text-2xs font-medium",
+      className,
+    );
+
+    if (isExternalHttpUrl) {
+      return (
+        <a
+          href={safeSrc}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={cn(
+            chipClassName,
+            "text-primary underline decoration-primary/40 underline-offset-2 transition-colors hover:bg-muted hover:decoration-primary",
+          )}
+        >
+          <ImageIcon className="size-3 shrink-0" aria-hidden />
+          <span className="truncate">{label}</span>
+        </a>
+      );
+    }
+
+    return (
+      <span className={cn(chipClassName, "text-muted-foreground")}>
+        <ImageIcon className="size-3 shrink-0" aria-hidden />
+        <span className="truncate">{label}</span>
+      </span>
+    );
+  },
+  code: function CognitionCode({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"code">>) {
+    return (
+      <code
+        className={cn(
+          "rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground",
+          className,
+        )}
+        {...props}
+      />
+    );
+  },
+  pre: function CognitionPre({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"pre">>) {
+    return (
+      <pre
+        className={cn(
+          "my-2 overflow-x-auto rounded-lg border border-border/60 bg-muted/50 p-3 font-mono text-xs leading-relaxed text-foreground [&_code]:rounded-none [&_code]:bg-transparent [&_code]:p-0 [&_code]:text-inherit",
+          className,
+        )}
+        {...props}
+      />
+    );
+  },
+  ul: function CognitionUl({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"ul">>) {
+    return <ul className={cn("my-1.5 list-disc space-y-1 pl-5", className)} {...props} />;
+  },
+  ol: function CognitionOl({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"ol">>) {
+    return <ol className={cn("my-1.5 list-decimal space-y-1 pl-5", className)} {...props} />;
+  },
+  li: function CognitionLi({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"li">>) {
+    return <li className={cn("leading-relaxed", className)} {...props} />;
+  },
+  blockquote: function CognitionBlockquote({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"blockquote">>) {
+    return (
+      <blockquote
+        className={cn("my-2 border-l-2 border-border pl-3 text-muted-foreground italic", className)}
+        {...props}
+      />
+    );
+  },
+  h1: function CognitionH1({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"h1">>) {
+    return (
+      <h4
+        className={cn("mt-3 mb-1.5 text-sm font-semibold text-foreground first:mt-0", className)}
+        {...props}
+      />
+    );
+  },
+  h2: function CognitionH2({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"h2">>) {
+    return (
+      <h4
+        className={cn("mt-3 mb-1.5 text-xs font-semibold text-foreground first:mt-0", className)}
+        {...props}
+      />
+    );
+  },
+  h3: function CognitionH3({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"h3">>) {
+    return (
+      <h5
+        className={cn("mt-2.5 mb-1 text-xs font-semibold text-foreground first:mt-0", className)}
+        {...props}
+      />
+    );
+  },
+  h4: function CognitionH4({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"h4">>) {
+    return (
+      <h6
+        className={cn("mt-2 mb-1 text-xs font-medium text-foreground first:mt-0", className)}
+        {...props}
+      />
+    );
+  },
+  hr: function CognitionHr({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"hr">>) {
+    return <hr className={cn("my-3 border-border/60", className)} {...props} />;
+  },
+  table: function CognitionTable({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"table">>) {
+    return (
+      <div className="my-2 overflow-x-auto rounded-lg border border-border/60">
+        <table className={cn("w-full border-collapse text-left text-xs", className)} {...props} />
+      </div>
+    );
+  },
+  thead: function CognitionThead({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"thead">>) {
+    return <thead className={cn("border-b border-border/60 bg-muted/40", className)} {...props} />;
+  },
+  th: function CognitionTh({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"th">>) {
+    return (
+      <th className={cn("px-2.5 py-1.5 font-semibold text-foreground", className)} {...props} />
+    );
+  },
+  td: function CognitionTd({
+    node: _node,
+    className,
+    ...props
+  }: WithHastNode<ComponentProps<"td">>) {
+    return (
+      <td
+        className={cn("border-t border-border/40 px-2.5 py-1.5 text-foreground/85", className)}
+        {...props}
+      />
+    );
+  },
+};
+
+const cognitionMarkdownRenderer = createMarkdownRenderer({
+  markdown: {
+    math: false,
+    breaks: true,
+    escapeHtml: true,
+    insights: false,
+    extensions: {},
+  },
+  components: COGNITION_MARKDOWN_COMPONENTS,
+  urlTransform: sanitizeMarkdownUrl,
+});
+
+function CognitionMarkdown({
+  text,
+  linkDefinitions,
+  className,
+}: {
+  readonly text: string;
+  readonly linkDefinitions?: string | undefined;
+  readonly className?: string | undefined;
+}) {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  const defs = linkDefinitions?.trim();
+  const source = defs && defs.length > 0 ? `${trimmed}\n\n${defs}` : trimmed;
+  const entry = cognitionMarkdownRenderer.parse(source);
+  cognitionMarkdownRenderer.remember(source, entry);
+  return (
+    <div
+      className={cn("min-w-0 break-words text-xs leading-relaxed text-foreground/85", className)}
+    >
+      {cognitionMarkdownRenderer.element(entry)}
+    </div>
+  );
+}
+
+function MemoryTimestampValue({
+  iso,
+  timestampFormat,
+}: {
+  readonly iso: string | null;
+  readonly timestampFormat: "locale" | "12-hour" | "24-hour";
+}) {
+  const messages = useMessages();
+  if (!iso) {
+    return (
+      <span className="text-muted-foreground">
+        <T>Never</T>
+      </span>
+    );
+  }
+  const dayAware = formatDayAwareTimestamp(iso, timestampFormat, undefined, undefined, messages);
+  const relative = formatRelativeTimeLabel(iso, undefined, messages);
+  const full = formatDateTimeTimestamp(iso, timestampFormat);
+  const display = dayAware ? (relative ? `${dayAware} · ${relative}` : dayAware) : iso;
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={<span className="cursor-default font-medium text-foreground tabular-nums" />}
+      >
+        {display}
+      </TooltipTrigger>
+      <TooltipPopup>{full || iso}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+function PauseRulesBanner({ pauseRules }: { readonly pauseRules: ReadonlyArray<ParsedPauseRule> }) {
+  if (pauseRules.length === 0) {
+    return null;
+  }
+  const hasActive = pauseRules.some((rule) => rule.isActive);
+
+  return (
+    <div
+      data-slot="cognition-pause-banner"
+      className={cn(
+        "rounded-xl border px-4 py-3",
+        hasActive
+          ? "border-warning/40 bg-warning/8 text-foreground"
+          : "border-border/60 bg-muted/35 text-muted-foreground",
+      )}
+    >
+      <div className="flex items-start gap-2.5">
+        <PauseCircleIcon
+          className={cn(
+            "mt-0.5 size-4 shrink-0",
+            hasActive ? "text-warning-foreground" : "text-muted-foreground",
+          )}
+        />
+        <div className="min-w-0 flex-1 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-xs font-semibold text-foreground">
+              {hasActive ? <T>Active pause rules</T> : <T>Pause rules (expired)</T>}
+            </h3>
+            <Badge variant={hasActive ? "warning" : "secondary"} size="sm">
+              {pauseRules.length}
+            </Badge>
+          </div>
+          <div className="space-y-1.5">
+            {pauseRules.map((rule) => (
+              <div
+                key={rule.id}
+                className={cn(
+                  "flex flex-wrap items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs",
+                  rule.isActive
+                    ? "border-warning/30 bg-background/70 text-foreground"
+                    : "border-border/50 bg-background/40 text-muted-foreground",
+                )}
+              >
+                <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-2xs font-medium text-foreground">
+                  {rule.scope}
+                </span>
+                {rule.until ? (
+                  <span className="tabular-nums">
+                    <T>
+                      Until <Var>{rule.until}</Var>
+                    </T>
+                  </span>
+                ) : (
+                  <span>
+                    <T>Indefinite</T>
+                  </span>
+                )}
+                {rule.note ? (
+                  <span className="min-w-0 flex-1 text-muted-foreground">{rule.note}</span>
+                ) : null}
+                <Badge
+                  variant={rule.isActive ? "warning" : "secondary"}
+                  size="sm"
+                  className="ms-auto"
+                >
+                  {rule.isActive ? <T>Active</T> : <T>Expired</T>}
+                </Badge>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function GuardrailSectionBlock({
+  section,
+  linkDefinitions,
+}: {
+  readonly section: ParsedGuardrailSection;
+  readonly linkDefinitions?: string | undefined;
+}) {
+  const numberedRules = section.rules.filter((rule) => rule.index !== undefined);
+  const customRules = section.rules.filter((rule) => rule.index === undefined);
+
+  return (
+    <div className="space-y-3">
+      {section.title ? (
+        <h4 className="text-xs font-semibold tracking-wide text-muted-foreground">
+          {section.title}
+        </h4>
+      ) : null}
+
+      {numberedRules.length > 0 ? (
+        <ol className="space-y-2">
+          {numberedRules.map((rule) => (
+            <li
+              key={rule.id}
+              className="flex items-start gap-3 rounded-lg border border-border/50 bg-background/50 px-3.5 py-2.5"
+            >
+              <span className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-warning/12 text-2xs font-semibold tabular-nums text-warning-foreground">
+                {rule.index}
+              </span>
+              <div className="min-w-0 flex-1 space-y-1">
+                {rule.title ? (
+                  <div className="text-xs font-semibold text-foreground">{rule.title}</div>
+                ) : null}
+                <CognitionMarkdown text={rule.body} linkDefinitions={linkDefinitions} />
+              </div>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+
+      {customRules.length > 0 ? (
+        <div
+          className={cn("space-y-2", numberedRules.length > 0 && "border-t border-border/50 pt-3")}
+        >
+          {numberedRules.length > 0 ? (
+            <div className="text-2xs font-medium tracking-wide text-muted-foreground">
+              <T>Custom rules</T>
+            </div>
+          ) : null}
+          <ul className="space-y-2">
+            {customRules.map((rule) => (
+              <li
+                key={rule.id}
+                className="flex items-start gap-2.5 rounded-lg border border-border/50 bg-background/50 px-3.5 py-2.5"
+              >
+                <span
+                  aria-hidden
+                  className="mt-1.5 size-1.5 shrink-0 rounded-full bg-warning-foreground/70"
+                />
+                <div className="min-w-0 flex-1 space-y-1">
+                  {rule.title ? (
+                    <div className="text-xs font-semibold text-foreground">{rule.title}</div>
+                  ) : null}
+                  <CognitionMarkdown text={rule.body} linkDefinitions={linkDefinitions} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {section.extraMarkdown ? (
+        <div className="rounded-lg border border-border/40 bg-background/40 px-3.5 py-2.5">
+          <CognitionMarkdown text={section.extraMarkdown} linkDefinitions={linkDefinitions} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function LessonItemCard({
+  item,
+  linkDefinitions,
+}: {
+  readonly item: ParsedLessonItem;
+  readonly linkDefinitions?: string | undefined;
+}) {
+  const hasHeader = Boolean(item.title || item.date || item.section);
+
+  return (
+    <article className="rounded-lg border border-border/50 bg-background/50 px-3.5 py-3">
+      {hasHeader ? (
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            {item.title ? (
+              <h4 className="text-xs font-semibold text-foreground">{item.title}</h4>
+            ) : null}
+            {item.section ? (
+              <Badge variant="secondary" size="sm">
+                {item.section}
+              </Badge>
+            ) : null}
+          </div>
+          {item.date ? (
+            <Badge variant="outline" size="sm">
+              <span className="font-mono tabular-nums text-muted-foreground">{item.date}</span>
+            </Badge>
+          ) : null}
+        </div>
+      ) : null}
+      <CognitionMarkdown text={item.body} linkDefinitions={linkDefinitions} />
+    </article>
+  );
+}
+
+export function PersonalCognitionView({
+  memory,
+  loading = false,
+  onRetry,
+  timestampFormat,
+  onAddFeedback,
+  searchQuery: controlledSearchQuery,
+  onSearchQueryChange,
+  viewMode: controlledViewMode,
+  onViewModeChange,
+  selectedScope: controlledSelectedScope,
+  onSelectedScopeChange,
+  now,
+}: PersonalCognitionViewProps) {
+  const gt = useGT();
+  const [internalSearchQuery, setInternalSearchQuery] = useState("");
+  const [internalViewMode, setInternalViewMode] = useState<CognitionViewMode>("reader");
+  const [internalSelectedScope, setInternalSelectedScope] = useState<string>("global");
+
+  const searchQuery = controlledSearchQuery ?? internalSearchQuery;
+  const setSearchQuery = onSearchQueryChange ?? setInternalSearchQuery;
+  const viewMode = controlledViewMode ?? internalViewMode;
+  const setViewMode = onViewModeChange ?? setInternalViewMode;
+  const selectedScope = controlledSelectedScope ?? internalSelectedScope;
+  const setSelectedScope = onSelectedScopeChange ?? setInternalSelectedScope;
+
+  if (loading && memory === null) {
+    return (
+      <div className="flex items-center justify-center gap-2 rounded-xl border border-border/60 bg-card/40 py-14 text-sm text-muted-foreground">
+        <Spinner className="size-4" />
+        <T>Loading cognition...</T>
+      </div>
+    );
+  }
+
+  if (memory === null) {
+    return (
+      <div
+        data-slot="cognition-unavailable"
+        className="rounded-xl border border-border/60 bg-card/40"
+      >
+        <Empty size="compact">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <AlertCircleIcon className="size-5 text-warning-foreground" />
+            </EmptyMedia>
+            <EmptyTitle>
+              <T>Cognition snapshot unavailable</T>
+            </EmptyTitle>
+            <EmptyDescription>
+              <T>
+                Personal Agent memory could not be loaded right now. Try reloading to fetch the
+                latest profile, guardrails, and lessons.
+              </T>
+            </EmptyDescription>
+          </EmptyHeader>
+          {onRetry ? (
+            <Button size="sm" variant="outline" onClick={onRetry}>
+              <RefreshCwIcon className="size-3.5" />
+              <T>Retry</T>
+            </Button>
+          ) : null}
+        </Empty>
+      </div>
+    );
+  }
+
+  const parsedSnapshot = {
+    profile: parseProfileDocument(memory.profile),
+    guardrails: parseGuardrailsDocument(memory.guardrails, now),
+    lessons: memory.lessons.map((lesson) => parseLessonDocument(lesson.scope, lesson.content)),
+  };
+
+  const filtered = filterCognitionByQuery(parsedSnapshot, searchQuery);
+
+  const availableScopes = memory.lessons.map((lesson) => lesson.scope);
+
+  const activeScope =
+    availableScopes.length === 0
+      ? "global"
+      : availableScopes.includes(selectedScope)
+        ? selectedScope
+        : availableScopes.includes("global")
+          ? "global"
+          : (availableScopes[0] ?? "global");
+
+  const activeFilteredLesson =
+    filtered.lessons.find((entry) => entry.document.scope === activeScope) ?? null;
+
+  const activeRawLesson = memory.lessons.find((lesson) => lesson.scope === activeScope) ?? null;
+
+  const otherMatchingLessonScopes = filtered.lessons.filter(
+    (entry) =>
+      entry.document.scope !== activeScope && (entry.matchCount > 0 || entry.descriptionMatched),
+  );
+
+  const totalLessonScopes = memory.lessons.length;
+  const hasAnyLessonMatches = filtered.lessons.some(
+    (entry) => entry.matchCount > 0 || entry.descriptionMatched,
+  );
+  const showProfileCard =
+    !filtered.isFiltering || filtered.profileMatchCount > 0 || filtered.profileDescriptionMatched;
+  const showGuardrailsCard =
+    !filtered.isFiltering ||
+    filtered.guardrails.sections.length > 0 ||
+    filtered.guardrailsDescriptionMatched;
+  const showLessonsCard = !filtered.isFiltering || hasAnyLessonMatches;
+
+  return (
+    <div className="space-y-4" data-slot="personal-cognition-view">
+      {/* Metadata Strip */}
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-border/60 bg-card/50 px-4 py-2.5 text-xs">
+        <div className="flex items-center gap-1.5 text-muted-foreground">
+          <ClockIcon className="size-3.5 shrink-0 text-primary/80" />
+          <span>
+            <T>Last reflection:</T>
+          </span>
+          <MemoryTimestampValue iso={memory.lastIncrementalAt} timestampFormat={timestampFormat} />
+        </div>
+
+        <div className="flex items-center gap-1.5 text-muted-foreground">
+          <LayersIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <span>
+            <T>Last daily compact:</T>
+          </span>
+          <MemoryTimestampValue iso={memory.lastDailyCompactAt} timestampFormat={timestampFormat} />
+        </div>
+
+        <div className="flex items-center gap-1.5 text-muted-foreground">
+          <EyeOffIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <span>
+            <T>Private threads:</T>
+          </span>
+          <span className="font-medium text-foreground tabular-nums">
+            {memory.optOutThreadCount}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 text-muted-foreground">
+          <BookOpenIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <span>
+            <T>Lesson scopes:</T>
+          </span>
+          <span className="font-medium text-foreground tabular-nums">{totalLessonScopes}</span>
+        </div>
+      </div>
+
+      {/* Toolbar: Search (Reader mode) + View Mode Toggle + Add Action */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {viewMode === "reader" ? (
+          <div className="min-w-52 flex-1 sm:max-w-sm">
+            <InputGroup>
+              <InputGroupAddon align="inline-start">
+                <SearchIcon className="size-3.5 text-muted-foreground" />
+              </InputGroupAddon>
+              <InputGroupInput
+                size="sm"
+                type="search"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                placeholder={gt`Search profile, guardrails, and lessons...`}
+                aria-label={gt`Search cognition`}
+              />
+              {searchQuery.length > 0 ? (
+                <InputGroupAddon align="inline-end">
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    onClick={() => setSearchQuery("")}
+                    aria-label={gt`Clear search`}
+                  >
+                    <XIcon className="size-3.5" />
+                  </Button>
+                </InputGroupAddon>
+              ) : null}
+            </InputGroup>
+          </div>
+        ) : (
+          <div className="text-xs text-muted-foreground">
+            {filtered.isFiltering ? (
+              <T>
+                Showing full raw Markdown (Reader filter <Var>{`"${filtered.query}"`}</Var> is
+                paused).
+              </T>
+            ) : (
+              <T>Showing full raw Markdown source.</T>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <ToggleGroup
+            value={[viewMode]}
+            onValueChange={(values) => {
+              const next = values[0];
+              if (next === "reader" || next === "raw") {
+                setViewMode(next);
+              }
+            }}
+          >
+            <Toggle value="reader">
+              <EyeIcon className="size-3.5" />
+              <T>Reader</T>
+            </Toggle>
+            <Toggle value="raw">
+              <Code2Icon className="size-3.5" />
+              <T>Markdown</T>
+            </Toggle>
+          </ToggleGroup>
+
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() =>
+              onAddFeedback({
+                target: "guardrails",
+                scope: "global",
+                heading: gt`Add feedback or rule`,
+              })
+            }
+          >
+            <PlusIcon className="size-3.5" />
+            <T>Add feedback / rule</T>
+          </Button>
+        </div>
+      </div>
+
+      {viewMode === "raw" ? (
+        /* Raw Markdown Inspection View */
+        <div className="space-y-4" data-slot="cognition-raw-view">
+          <section className="rounded-xl border border-border/60 bg-card/60 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <UserIcon className="size-4 text-primary" />
+                <h3 className="text-sm font-semibold text-foreground">
+                  <T>Profile</T>
+                </h3>
+                <span className="font-mono text-2xs text-muted-foreground">profile.md</span>
+              </div>
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() =>
+                  onAddFeedback({
+                    target: "profile",
+                    scope: "global",
+                    heading: gt`Add profile note`,
+                  })
+                }
+              >
+                <PlusIcon className="size-3.5" />
+                <T>Add</T>
+              </Button>
+            </div>
+            {memory.profile.trim().length === 0 ? (
+              <p className="mt-3 text-xs text-muted-foreground">
+                <T>No profile notes recorded yet.</T>
+              </p>
+            ) : (
+              <pre className="mt-3 overflow-x-auto rounded-lg border border-border/50 bg-background/60 p-3.5 font-mono text-xs whitespace-pre-wrap break-words leading-relaxed text-foreground/85">
+                {memory.profile.trim()}
+              </pre>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-border/60 bg-card/60 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldAlertIcon className="size-4 text-warning" />
+                <h3 className="text-sm font-semibold text-foreground">
+                  <T>Guardrails</T>
+                </h3>
+                <span className="font-mono text-2xs text-muted-foreground">guardrails.md</span>
+              </div>
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() =>
+                  onAddFeedback({
+                    target: "guardrails",
+                    scope: "global",
+                    heading: gt`Add guardrail rule`,
+                  })
+                }
+              >
+                <PlusIcon className="size-3.5" />
+                <T>Add</T>
+              </Button>
+            </div>
+            {memory.guardrails.trim().length === 0 ? (
+              <p className="mt-3 text-xs text-muted-foreground">
+                <T>No guardrails recorded yet.</T>
+              </p>
+            ) : (
+              <pre className="mt-3 overflow-x-auto rounded-lg border border-border/50 bg-background/60 p-3.5 font-mono text-xs whitespace-pre-wrap break-words leading-relaxed text-foreground/85">
+                {memory.guardrails.trim()}
+              </pre>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-border/60 bg-card/60 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <BookOpenIcon className="size-4 text-muted-foreground" />
+                <h3 className="text-sm font-semibold text-foreground">
+                  <T>Lessons by scope</T>
+                </h3>
+                <Badge variant="secondary" size="sm">
+                  {totalLessonScopes}
+                </Badge>
+              </div>
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() =>
+                  onAddFeedback({
+                    target: "lesson",
+                    scope: activeScope,
+                    heading: gt`Add scoped lesson`,
+                  })
+                }
+              >
+                <PlusIcon className="size-3.5" />
+                <T>Add lesson</T>
+              </Button>
+            </div>
+
+            {totalLessonScopes === 0 ? (
+              <p className="mt-3 text-xs text-muted-foreground">
+                <T>No scoped lessons recorded yet.</T>
+              </p>
+            ) : (
+              <div className="mt-3 space-y-3">
+                <div
+                  className="flex flex-wrap items-center gap-1.5"
+                  role="tablist"
+                  aria-label={gt`Lesson scopes`}
+                >
+                  {parsedSnapshot.lessons.map((lessonDoc) => {
+                    const isSelected = lessonDoc.scope === activeScope;
+                    return (
+                      <Button
+                        key={lessonDoc.scope}
+                        size="xs"
+                        variant={isSelected ? "default" : "outline"}
+                        role="tab"
+                        aria-selected={isSelected}
+                        onClick={() => setSelectedScope(lessonDoc.scope)}
+                      >
+                        <span className="font-mono">{lessonDoc.scope}</span>
+                        <span className="ms-1 text-2xs opacity-75 tabular-nums">
+                          {lessonDoc.itemCount}
+                        </span>
+                      </Button>
+                    );
+                  })}
+                </div>
+
+                {activeRawLesson && activeRawLesson.content.trim().length > 0 ? (
+                  <pre className="overflow-x-auto rounded-lg border border-border/50 bg-background/60 p-3.5 font-mono text-xs whitespace-pre-wrap break-words leading-relaxed text-foreground/85">
+                    {activeRawLesson.content.trim()}
+                  </pre>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    <T>No lessons recorded for this scope yet.</T>
+                  </p>
+                )}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : (
+        /* Reader View */
+        <div className="space-y-4" data-slot="cognition-reader-view">
+          {filtered.isFiltering && filtered.totalMatches === 0 ? (
+            <div className="rounded-xl border border-border/60 bg-card/40">
+              <Empty size="compact">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <SearchIcon className="size-5" />
+                  </EmptyMedia>
+                  <EmptyTitle>
+                    <T>No matching cognition entries</T>
+                  </EmptyTitle>
+                  <EmptyDescription>
+                    <T>
+                      No profile notes, guardrails, or lessons matched{" "}
+                      <Var>{`"${filtered.query}"`}</Var>.
+                    </T>
+                  </EmptyDescription>
+                </EmptyHeader>
+                <Button size="sm" variant="outline" onClick={() => setSearchQuery("")}>
+                  <T>Clear search</T>
+                </Button>
+              </Empty>
+            </div>
+          ) : (
+            <>
+              <PauseRulesBanner pauseRules={filtered.guardrails.pauseRules} />
+
+              {/* Profile Card */}
+              {showProfileCard ? (
+                <section
+                  data-slot="cognition-profile-card"
+                  className="rounded-xl border border-border/60 bg-card/60 p-4"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5">
+                      <UserIcon className="mt-0.5 size-4 shrink-0 text-primary" />
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-semibold text-foreground">
+                          <T>Profile</T>
+                        </h3>
+                        <p className="text-xs text-muted-foreground">
+                          {parsedSnapshot.profile.description ?? (
+                            <T>Current focus and personal preferences</T>
+                          )}
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() =>
+                        onAddFeedback({
+                          target: "profile",
+                          scope: "global",
+                          heading: gt`Add profile note`,
+                        })
+                      }
+                    >
+                      <PlusIcon className="size-3.5" />
+                      <T>Add</T>
+                    </Button>
+                  </div>
+
+                  {filtered.profile.isEmpty ? (
+                    <p className="mt-3 text-xs text-muted-foreground">
+                      <T>No profile notes recorded yet.</T>
+                    </p>
+                  ) : (
+                    <div
+                      className={cn(
+                        "mt-3.5 grid grid-cols-1 gap-3",
+                        filtered.profile.sections.length > 1 && "md:grid-cols-2",
+                      )}
+                    >
+                      {filtered.profile.sections.map((section) => (
+                        <div
+                          key={section.id}
+                          className="rounded-lg border border-border/50 bg-background/50 p-3.5"
+                        >
+                          {section.title ? (
+                            <h4 className="mb-2 text-xs font-semibold text-foreground">
+                              {section.title}
+                            </h4>
+                          ) : null}
+
+                          {section.items.length > 0 ? (
+                            <ul className="space-y-2">
+                              {section.items.map((item) => (
+                                <li key={item.id} className="flex items-start gap-2 text-xs">
+                                  <span
+                                    aria-hidden
+                                    className="mt-1.5 size-1.5 shrink-0 rounded-full bg-primary/65"
+                                  />
+                                  <div className="min-w-0 flex-1 space-y-0.5">
+                                    {item.label ? (
+                                      <div className="font-semibold text-foreground">
+                                        {item.label}
+                                      </div>
+                                    ) : null}
+                                    <CognitionMarkdown
+                                      text={item.body}
+                                      linkDefinitions={filtered.profile.linkDefinitions}
+                                    />
+                                  </div>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+
+                          {section.extraMarkdown ? (
+                            <div
+                              className={cn(
+                                section.items.length > 0 &&
+                                  "mt-2.5 border-t border-border/40 pt-2.5",
+                              )}
+                            >
+                              <CognitionMarkdown
+                                text={section.extraMarkdown}
+                                linkDefinitions={filtered.profile.linkDefinitions}
+                              />
+                            </div>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              ) : null}
+
+              {/* Guardrails Card */}
+              {showGuardrailsCard ? (
+                <section
+                  data-slot="cognition-guardrails-card"
+                  className="rounded-xl border border-border/60 bg-card/60 p-4"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5">
+                      <ShieldAlertIcon className="mt-0.5 size-4 shrink-0 text-warning" />
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-semibold text-foreground">
+                          <T>Guardrails</T>
+                        </h3>
+                        <p className="text-xs text-muted-foreground">
+                          {parsedSnapshot.guardrails.description ?? (
+                            <T>Hard boundaries and pause rules</T>
+                          )}
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() =>
+                        onAddFeedback({
+                          target: "guardrails",
+                          scope: "global",
+                          heading: gt`Add guardrail rule`,
+                        })
+                      }
+                    >
+                      <PlusIcon className="size-3.5" />
+                      <T>Add</T>
+                    </Button>
+                  </div>
+
+                  {filtered.guardrails.sections.length === 0 ? (
+                    <p className="mt-3 text-xs text-muted-foreground">
+                      {filtered.guardrails.pauseRules.length > 0 ? (
+                        <T>Only pause rules are currently configured (shown above).</T>
+                      ) : (
+                        <T>No guardrails recorded yet.</T>
+                      )}
+                    </p>
+                  ) : (
+                    <div className="mt-3.5 space-y-4">
+                      {filtered.guardrails.sections.map((section) => (
+                        <GuardrailSectionBlock
+                          key={section.id}
+                          section={section}
+                          linkDefinitions={filtered.guardrails.linkDefinitions}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </section>
+              ) : null}
+
+              {/* Lessons by Scope Card */}
+              {showLessonsCard ? (
+                <section
+                  data-slot="cognition-lessons-card"
+                  className="rounded-xl border border-border/60 bg-card/60 p-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <BookOpenIcon className="size-4 text-muted-foreground" />
+                      <h3 className="text-sm font-semibold text-foreground">
+                        <T>Lessons by scope</T>
+                      </h3>
+                      <Badge variant="secondary" size="sm">
+                        {totalLessonScopes}
+                      </Badge>
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() =>
+                        onAddFeedback({
+                          target: "lesson",
+                          scope: activeScope,
+                          heading: gt`Add scoped lesson`,
+                        })
+                      }
+                    >
+                      <PlusIcon className="size-3.5" />
+                      <T>Add lesson</T>
+                    </Button>
+                  </div>
+
+                  {totalLessonScopes === 0 ? (
+                    <p className="mt-3 text-xs text-muted-foreground">
+                      <T>No scoped lessons recorded yet.</T>
+                    </p>
+                  ) : (
+                    <div className="mt-3.5 space-y-3">
+                      <div
+                        className="flex flex-wrap items-center gap-1.5"
+                        role="tablist"
+                        aria-label={gt`Lesson scopes`}
+                      >
+                        {filtered.lessons.map((entry) => {
+                          const isSelected = entry.document.scope === activeScope;
+                          const mutedNoMatch = filtered.isFiltering && entry.matchCount === 0;
+                          return (
+                            <Button
+                              key={entry.document.scope}
+                              size="xs"
+                              variant={
+                                isSelected ? "default" : mutedNoMatch ? "ghost-muted" : "outline"
+                              }
+                              role="tab"
+                              aria-selected={isSelected}
+                              onClick={() => setSelectedScope(entry.document.scope)}
+                            >
+                              <span className="font-mono">{entry.document.scope}</span>
+                              <span className="ms-1 text-2xs opacity-75 tabular-nums">
+                                {filtered.isFiltering
+                                  ? `${entry.matchCount}/${entry.totalCount}`
+                                  : entry.totalCount}
+                              </span>
+                            </Button>
+                          );
+                        })}
+                      </div>
+
+                      {activeFilteredLesson ? (
+                        <div className="space-y-2.5" role="tabpanel">
+                          {activeFilteredLesson.document.description ? (
+                            <p className="text-xs text-muted-foreground">
+                              {activeFilteredLesson.document.description}
+                            </p>
+                          ) : null}
+
+                          {activeFilteredLesson.document.isEmpty ? (
+                            filtered.isFiltering && otherMatchingLessonScopes.length > 0 ? (
+                              <div className="rounded-lg border border-border/50 bg-background/40 px-3.5 py-3 text-xs text-muted-foreground">
+                                <p>
+                                  <T>
+                                    No matches in <Var>{activeScope}</Var>. Matches are available in
+                                    other scopes:
+                                  </T>
+                                </p>
+                                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                  {otherMatchingLessonScopes.map((entry) => (
+                                    <Button
+                                      key={entry.document.scope}
+                                      size="xs"
+                                      variant="outline"
+                                      onClick={() => setSelectedScope(entry.document.scope)}
+                                    >
+                                      <span className="font-mono">{entry.document.scope}</span>
+                                      <span className="ms-1 text-2xs opacity-75 tabular-nums">
+                                        {entry.matchCount}/{entry.totalCount}
+                                      </span>
+                                    </Button>
+                                  ))}
+                                </div>
+                              </div>
+                            ) : (
+                              <p className="text-xs text-muted-foreground">
+                                <T>No lessons recorded for this scope yet.</T>
+                              </p>
+                            )
+                          ) : (
+                            <>
+                              {activeFilteredLesson.document.items.length > 0 ? (
+                                <div className="space-y-2">
+                                  {activeFilteredLesson.document.items.map((item) => (
+                                    <LessonItemCard
+                                      key={item.id}
+                                      item={item}
+                                      linkDefinitions={
+                                        activeFilteredLesson.document.linkDefinitions
+                                      }
+                                    />
+                                  ))}
+                                </div>
+                              ) : null}
+
+                              {activeFilteredLesson.document.extraMarkdown ? (
+                                <div className="rounded-lg border border-border/50 bg-background/50 px-3.5 py-3">
+                                  <CognitionMarkdown
+                                    text={activeFilteredLesson.document.extraMarkdown}
+                                    linkDefinitions={activeFilteredLesson.document.linkDefinitions}
+                                  />
+                                </div>
+                              ) : null}
+                            </>
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
+                </section>
+              ) : null}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

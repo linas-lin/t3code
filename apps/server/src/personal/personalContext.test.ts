@@ -485,6 +485,54 @@ describe("personalContext", () => {
     assert.notInclude(duringPauseAll, "w-global");
   });
 
+  it("ignores Pause directive examples inside backtick and tilde fenced code blocks", () => {
+    const guardrails = [
+      "# Guardrails",
+      "- 示例说明：",
+      "  ```txt",
+      "  - Pause: all",
+      "  - Pause: fenced-backtick until 2099-01-01",
+      "  - Pause: expired-example until 2020-01-01",
+      "  ```",
+      "~~~md",
+      "- Pause: fenced-tilde until 2099-01-01",
+      "Pause: all",
+      "~~~",
+      "- ```txt",
+      "  - Pause: first-line-fence until 2099-01-01",
+      "  ```",
+      "- Pause: real-scope until 2026-12-10",
+    ].join("\n");
+
+    const rules = parseProactivePauseRules(guardrails, "2026-12-05T12:00:00.000Z");
+    assert.isFalse(rules.pauseAll);
+    assert.isFalse(rules.pausedScopes.has("fenced-backtick"));
+    assert.isFalse(rules.pausedScopes.has("fenced-tilde"));
+    assert.isFalse(rules.pausedScopes.has("first-line-fence"));
+    assert.isTrue(rules.pausedScopes.has("real-scope"));
+
+    const block = buildPersonalContextBlock({
+      input: {
+        threadId: "t-fenced-pause",
+        projectSlug: "fenced-backtick",
+        nowIso: "2026-12-05T12:00:00.000Z",
+      },
+      isOptOut: false,
+      guardrails,
+      profile: "- 简洁回答",
+      workingItems: [
+        makeWorkingItem({
+          id: "w-fenced",
+          priority: "medium",
+          scope: "fenced-backtick",
+          summary: "不应被代码块中的 Pause 示例静音",
+        }),
+      ],
+    });
+    assert.include(block, "w-fenced");
+    assert.include(block, "- Pause: expired-example until 2020-01-01");
+  });
+
   it("builds a compact lessons index prioritizing latest entries in project scope then global without leaking other scopes", () => {
     const lessons = {
       t3code: [
