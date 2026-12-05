@@ -586,12 +586,30 @@ function parseTriageActionCounts(raw: string | null): {
   return { autoClosed: 0, pushedInbox: 0 };
 }
 
+function isAnalyzeAttemptRun(triageActionsJson: string | null): boolean {
+  if (!triageActionsJson || triageActionsJson.trim().length === 0) {
+    return false;
+  }
+  try {
+    const parsed: unknown = JSON.parse(triageActionsJson);
+    return (
+      parsed !== null &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      (parsed as Record<string, unknown>).analyzeAttempt === true
+    );
+  } catch {
+    return false;
+  }
+}
+
 function emptyWindowStats(): HeartbeatWindowStats {
   return {
     totalRuns: 0,
     noopRuns: 0,
     triageRuns: 0,
     analyzedRuns: 0,
+    failedAnalyzeRuns: 0,
     errorRuns: 0,
     totalInputTokens: 0,
     totalOutputTokens: 0,
@@ -604,6 +622,7 @@ function computeWindowStats(runs: ReadonlyArray<HeartbeatRunRecord>): HeartbeatW
   let noopRuns = 0;
   let triageRuns = 0;
   let analyzedRuns = 0;
+  let failedAnalyzeRuns = 0;
   let errorRuns = 0;
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
@@ -614,7 +633,12 @@ function computeWindowStats(runs: ReadonlyArray<HeartbeatRunRecord>): HeartbeatW
     if (run.outcome === "noop") noopRuns += 1;
     else if (run.outcome === "triage") triageRuns += 1;
     else if (run.outcome === "analyzed") analyzedRuns += 1;
-    else errorRuns += 1;
+    else {
+      errorRuns += 1;
+      if (isAnalyzeAttemptRun(run.triageActionsJson)) {
+        failedAnalyzeRuns += 1;
+      }
+    }
 
     totalInputTokens += run.inputTokens;
     totalOutputTokens += run.outputTokens;
@@ -628,6 +652,7 @@ function computeWindowStats(runs: ReadonlyArray<HeartbeatRunRecord>): HeartbeatW
     noopRuns,
     triageRuns,
     analyzedRuns,
+    failedAnalyzeRuns,
     errorRuns,
     totalInputTokens,
     totalOutputTokens,

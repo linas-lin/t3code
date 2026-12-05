@@ -437,7 +437,7 @@ describe("personalHttp", () => {
           autoTriageMode: "auto",
           intervalMs: 300_000,
           dailyAnalyzeLimit: 10,
-          analysisTimeoutMs: 180_000,
+          analysisTimeoutMs: 480_000,
         };
         const fakeHeartbeat: PersonalHeartbeatService.PersonalHeartbeatServiceShape = {
           runHeartbeatNow: (input) =>
@@ -627,7 +627,7 @@ describe("personalHttp", () => {
             autoTriageMode: "auto",
             intervalMs: 300_000,
             dailyAnalyzeLimit: 10,
-            analysisTimeoutMs: 180_000,
+            analysisTimeoutMs: 480_000,
           };
           const fakeHeartbeat: PersonalHeartbeatService.PersonalHeartbeatServiceShape = {
             runHeartbeatNow: () =>

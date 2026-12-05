@@ -62,12 +62,13 @@ const DEFAULT_HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
 const DEFAULT_DAILY_ANALYZE_LIMIT = 10;
 const DEFAULT_DRIFT_CHECK_MIN_INTERVAL_MS = 30 * 60 * 1000;
 const DEFAULT_DRIFT_NUDGE_COOLDOWN_MS = 4 * 60 * 60 * 1000;
-export const DEFAULT_ANALYSIS_TIMEOUT_MS = 180_000;
+export const DEFAULT_ANALYSIS_TIMEOUT_MS = 480_000;
 export const MIN_ANALYSIS_TIMEOUT_MS = 30_000;
 export const MAX_ANALYSIS_TIMEOUT_MS = 900_000;
 export const MIN_HEARTBEAT_INTERVAL_MS = 30_000;
 export const MAX_HEARTBEAT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const MAX_DAILY_ANALYZE_LIMIT = 100;
+const MAX_AUTO_ANALYZE_FAILURES = 2;
 const MAX_PREPARED_BRIEF_CHARS = 480;
 
 const KV_CONFIG_AUTO_TRIAGE_MODE = "heartbeat_auto_triage_mode";
@@ -632,7 +633,7 @@ function buildHeartbeatTriagePrompt(input: {
   if (input.dueTasks.length > 0) {
     const lines = input.dueTasks.map(
       (task) =>
-        `- taskId=${task.id} | status=${task.status} | priority=${task.priority} | actionKind=${task.actionKind} | scope=${task.scope} | title=${trimCap(task.title, 120)}${task.detail ? ` | detail=${trimCap(task.detail, MAX_TASK_DETAIL_PROMPT_CHARS)}` : ""}`,
+        `- taskId=${task.id} | status=${task.status} | priority=${task.priority} | actionKind=${task.actionKind} | scope=${task.scope} | title=${trimCap(task.title, 120)}${task.runCount > 0 ? ` | runCount=${task.runCount}` : ""}${task.lastRunAt ? ` | lastRunAt=${task.lastRunAt}` : ""}${task.lastError ? ` | lastError=${trimCap(task.lastError, 120)}` : ""}${task.analysisThreadId ? ` | analysisThreadId=${task.analysisThreadId}` : ""}${task.detail ? ` | detail=${trimCap(task.detail, MAX_TASK_DETAIL_PROMPT_CHARS)}` : ""}`,
     );
     sections.push(`[到期内部任务（共 ${input.dueTasks.length} 条）]\n${lines.join("\n")}`);
   } else {
@@ -672,7 +673,7 @@ function buildHeartbeatTriagePrompt(input: {
 安全与分诊规则：
 1. 绝对不要 autoClose 满足任一条件的条目：priority="high"、pinned=true、lane="action" 且 audience="me"、或 source="personal-agent"（服务端也会硬拦截）。
 2. 仅对噪音/纯 FYI/低优先级/非本人直接待办的条目考虑 autoClose 或 digests 合并降噪；当 autoTriageMode="off" 时不要输出 autoClose 和 digests。
-3. 需要读代码/查只读 MCP 才能搞清楚的重要事项，通过 queueAnalyze 派发后台只读分析（Capability B），控制克制、避免滥发。
+3. 需要读代码/查只读 MCP 才能搞清楚的重要事项，通过 queueAnalyze 派发后台只读分析（Capability B），控制克制、避免滥发；对已存在 lastError / analysisThreadId 或近期刚运行过的任务，除非出现实质性新信息，不要反复通过 queueAnalyze 重排，优先延后（snoozeTasks）或改为提醒（pushInbox）。
 4. 友好偏航/时机提醒（pushInbox 中 kind="drift_nudge"）：
    - 仅当当前实时活跃会话明显偏离 Profile 的「## 当前重心」、与 Profile/Guardrails 明确延后或禁做事项冲突、或明显处于不合适的时间窗口时才触发。
    - 语气必须友好克制，1-2 句给出具体依据与温柔建议，绝不说教、不频繁打扰。
@@ -1242,6 +1243,42 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       };
     }
 
+    if (!input.force) {
+      if (task.status === "ready" || task.status === "done" || task.status === "dismissed") {
+        return {
+          result: {
+            taskId: task.id,
+            triggered: false,
+            status: task.status,
+            analysisThreadId: task.analysisThreadId,
+            message: `Task is already ${task.status}; skipping automatic re-analysis.`,
+          },
+          analyzed: false,
+          inputTokens: 0,
+          outputTokens: 0,
+          pushedInbox: false,
+          modelUsed: null,
+        };
+      }
+      if (task.triggerMode === "on_chat" && task.lastError !== null && task.runCount > 0) {
+        return {
+          result: {
+            taskId: task.id,
+            triggered: false,
+            status: task.status,
+            analysisThreadId: task.analysisThreadId,
+            message:
+              "Automatic analysis is paused after previous failure; trigger manually to retry.",
+          },
+          analyzed: false,
+          inputTokens: 0,
+          outputTokens: 0,
+          pushedInbox: false,
+          modelUsed: null,
+        };
+      }
+    }
+
     if (!input.force && task.lastRunAt !== null && task.cooldownMinutes > 0) {
       const lastRunMs = Date.parse(task.lastRunAt);
       const cooldownMs = task.cooldownMinutes * 60_000;
@@ -1269,7 +1306,10 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       .pipe(
         Effect.mapError(heartbeatError("triggerTaskAnalysis", "Failed to read heartbeat stats.")),
       );
-    const usedToday = stats.last24h.analyzedRuns + (input.additionalAnalyzedCountInTick ?? 0);
+    const usedToday =
+      stats.last24h.analyzedRuns +
+      stats.last24h.failedAnalyzeRuns +
+      (input.additionalAnalyzedCountInTick ?? 0);
     if (usedToday >= config.dailyAnalyzeLimit) {
       return {
         result: {
@@ -1373,13 +1413,20 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       const finishedMs = yield* currentNowMs();
       const finishedIso = formatIsoFromMs(finishedMs);
       const durationMs = Math.max(0, finishedMs - startedMs);
-      const nextRunAt = formatIsoFromMs(
-        finishedMs + Math.max(1, task.cooldownMinutes || 60) * 60_000,
-      );
+      const nextRunCount = task.runCount + 1;
+      const shouldPauseAutoRetry =
+        task.triggerMode === "auto" && (isTimeout || nextRunCount >= MAX_AUTO_ANALYZE_FAILURES);
+      const nextRunAt = shouldPauseAutoRetry
+        ? null
+        : task.triggerMode === "auto"
+          ? formatIsoFromMs(finishedMs + Math.max(1, task.cooldownMinutes || 60) * 60_000)
+          : null;
       yield* memory
         .updateTask(task.id, {
           status: "pending",
+          runCount: nextRunCount,
           ...(launchedThreadId !== null ? { analysisThreadId: launchedThreadId } : {}),
+          ...(shouldPauseAutoRetry ? { triggerMode: "on_chat" as const } : {}),
           lastRunAt: finishedIso,
           lastError: errMsg,
           nextRunAt,
@@ -1389,6 +1436,11 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         .recordHeartbeatRun({
           ranAt: finishedIso,
           outcome: "error",
+          triageActionsJson: encodeUnknownJson({
+            analyzeAttempt: true,
+            failedAnalyzeTaskId: task.id,
+            timedOut: isTimeout,
+          }),
           model: modelUsed,
           inputTokens,
           outputTokens: 0,
@@ -1402,14 +1454,21 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         ...(launchedThreadId !== null ? { threadId: launchedThreadId } : {}),
         ...(runRecord !== null ? { heartbeatRunId: runRecord.id } : {}),
       };
+      const baseSummary = isTimeout
+        ? formatTimeoutSummary(cleanupOutcome)
+        : `后台分析任务「${trimCap(task.title, 60)}」执行失败：${trimCap(errMsg, 160)}`;
+      const pauseNote = "已暂停自动重试，可在追踪页手动重跑或调大超时时间。";
+      const summary = shouldPauseAutoRetry
+        ? /[。.!?！？]$/.test(baseSummary)
+          ? `${baseSummary}${pauseNote}`
+          : `${baseSummary}。${pauseNote}`
+        : baseSummary;
       yield* memory
         .recordActivity({
           kind: "analyze",
           outcome: "error",
           title: `${isTimeout ? "后台分析超时" : "后台分析失败"}：${trimCap(task.title, 80)}`,
-          summary: isTimeout
-            ? formatTimeoutSummary(cleanupOutcome)
-            : `后台分析任务「${trimCap(task.title, 60)}」执行失败：${trimCap(errMsg, 160)}`,
+          summary,
           reason: input.reason?.trim() || "触发后台只读调研分析",
           scope: task.scope,
           contextJson: encodeUnknownJson({
@@ -1418,6 +1477,8 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
             projectId: project.id,
             timedOut: isTimeout,
             analysisTimeoutMs: config.analysisTimeoutMs,
+            attemptCount: nextRunCount,
+            autoRetryPaused: shouldPauseAutoRetry,
             ...(cleanupOutcome !== undefined ? { cleanupOutcome } : {}),
           }),
           refsJson: encodeUnknownJson(refs),
@@ -2595,20 +2656,19 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       if (queued.taskId) {
         targetTask = yield* memory.getTask(queued.taskId).pipe(Effect.orElseSucceed(() => null));
       }
-      if (targetTask === null && queued.sourceRef) {
+      const effectiveSourceRef =
+        queued.sourceRef ??
+        (queued.inboxItemId !== undefined ? `inbox:${queued.inboxItemId}` : undefined);
+      if (targetTask === null && effectiveSourceRef) {
         targetTask = yield* memory
-          .getTaskBySourceRef(queued.sourceRef)
+          .getTaskBySourceRef(effectiveSourceRef)
           .pipe(Effect.orElseSucceed(() => null));
       }
       if (targetTask === null) {
         const upserted = yield* memory
           .upsertTask({
             source: queued.inboxItemId !== undefined ? "inbox" : "reflection",
-            ...(queued.sourceRef
-              ? { sourceRef: queued.sourceRef }
-              : queued.inboxItemId !== undefined
-                ? { sourceRef: `inbox:${queued.inboxItemId}` }
-                : {}),
+            ...(effectiveSourceRef ? { sourceRef: effectiveSourceRef } : {}),
             title: queued.title,
             ...(queued.detail !== undefined ? { detail: queued.detail } : {}),
             ...(queued.scope ? { scope: queued.scope } : {}),

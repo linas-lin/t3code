@@ -50,6 +50,7 @@ export interface HeartbeatWindowStats {
   readonly noopRuns: number;
   readonly triageRuns: number;
   readonly analyzedRuns: number;
+  readonly failedAnalyzeRuns?: number;
   readonly errorRuns: number;
   readonly totalInputTokens: number;
   readonly totalOutputTokens: number;

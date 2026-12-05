@@ -639,7 +639,7 @@ export function PersonalTrackingPage() {
 
   const stats24h = overview?.stats?.last24h ?? null;
   const total24hTokens = stats24h ? stats24h.totalInputTokens + stats24h.totalOutputTokens : 0;
-  const usedToday = stats24h?.analyzedRuns ?? 0;
+  const usedToday = (stats24h?.analyzedRuns ?? 0) + (stats24h?.failedAnalyzeRuns ?? 0);
   const dailyAnalyzeLimit = overview?.config?.dailyAnalyzeLimit ?? 10;
   const autoTriageMode = overview?.config?.autoTriageMode ?? "auto";
   const intervalMs = overview?.config?.intervalMs ?? 5 * 60_000;

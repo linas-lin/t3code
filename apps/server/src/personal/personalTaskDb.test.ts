@@ -535,6 +535,7 @@ describe("personalTaskDb", () => {
         noopRuns: 1,
         triageRuns: 1,
         analyzedRuns: 1,
+        failedAnalyzeRuns: 0,
         errorRuns: 1,
         totalInputTokens: 5000,
         totalOutputTokens: 1100,
@@ -546,6 +547,7 @@ describe("personalTaskDb", () => {
         noopRuns: 1,
         triageRuns: 2,
         analyzedRuns: 1,
+        failedAnalyzeRuns: 0,
         errorRuns: 1,
         totalInputTokens: 5500,
         totalOutputTokens: 1200,
@@ -555,6 +557,63 @@ describe("personalTaskDb", () => {
       expect(stats.recentRuns).toHaveLength(3);
       expect(stats.recentRuns.map((r) => r.outcome)).toEqual(["noop", "triage", "analyzed"]);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "tracks failedAnalyzeRuns separately from triage errors while keeping errorRuns totals exact",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3code-personal-failed-analyze-stats-",
+        });
+        const db = createPersonalTaskDb(path.join(dir, "personal.db"));
+        yield* Effect.addFinalizer(() => Effect.sync(() => db.close()));
+
+        const now = "2026-11-30T12:00:00.000Z";
+
+        // Failed background analysis attempt: increments BOTH errorRuns and failedAnalyzeRuns
+        db.recordHeartbeatRun({
+          ranAt: "2026-11-30T11:30:00.000Z",
+          outcome: "error",
+          triageActionsJson: JSON.stringify({
+            analyzeAttempt: true,
+            failedAnalyzeTaskId: "pt-timeout-1",
+            timedOut: true,
+          }),
+          error: "Background analysis timed out after 480000ms.",
+          durationMs: 480_000,
+        });
+
+        // Normal triage error: increments ONLY errorRuns, NOT failedAnalyzeRuns
+        db.recordHeartbeatRun({
+          ranAt: "2026-11-30T11:00:00.000Z",
+          outcome: "error",
+          triageActionsJson: null,
+          error: "triage LLM parse failure",
+          durationMs: 800,
+        });
+
+        // Successful analyzed run for completeness
+        db.recordHeartbeatRun({
+          ranAt: "2026-11-30T10:30:00.000Z",
+          outcome: "analyzed",
+          durationMs: 12_000,
+        });
+
+        const stats = db.getHeartbeatStats(now, 10);
+        expect(stats.last24h.totalRuns).toBe(3);
+        expect(stats.last24h.analyzedRuns).toBe(1);
+        expect(stats.last24h.errorRuns).toBe(2);
+        expect(stats.last24h.failedAnalyzeRuns).toBe(1);
+        expect(
+          stats.last24h.noopRuns +
+            stats.last24h.triageRuns +
+            stats.last24h.analyzedRuns +
+            stats.last24h.errorRuns,
+        ).toBe(stats.last24h.totalRuns);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect(

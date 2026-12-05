@@ -246,6 +246,11 @@ function makeHarness(options: HarnessOptions = {}) {
     dynamicActiveThreads = [...threads];
   };
 
+  let dynamicAnalysisTimedOut = options.analysisTimedOut === true;
+  const setAnalysisTimedOut = (timedOut: boolean) => {
+    dynamicAnalysisTimedOut = timedOut;
+  };
+
   const baseLayer = NodeServices.layer;
   const configLayer = ServerConfig.layerTest(process.cwd(), {
     prefix: "personal-heartbeat-test-",
@@ -357,7 +362,7 @@ function makeHarness(options: HarnessOptions = {}) {
         }
         return Effect.succeed({
           threadId: input.threadId,
-          timedOut: options.analysisTimedOut === true,
+          timedOut: dynamicAnalysisTimedOut,
           resultRun: { status: "completed" as const },
           run: { status: "completed" as const },
         });
@@ -496,6 +501,7 @@ function makeHarness(options: HarnessOptions = {}) {
     projMain,
     setNowMs,
     setActiveThreads,
+    setAnalysisTimedOut,
   };
 }
 
@@ -1033,7 +1039,16 @@ describe("PersonalHeartbeatService", () => {
           ],
         });
 
-        // Non-forced re-trigger within 60-minute cooldown -> skipped with cooldown message
+        // Non-forced re-trigger of an already-ready task -> skipped by ready-status guard
+        const readySkipRes = yield* heartbeat.triggerTaskAnalysis({
+          taskId: task.id,
+          force: false,
+        });
+        expect(readySkipRes.triggered).toBe(false);
+        expect(readySkipRes.message).toContain("already ready");
+
+        // Non-forced re-trigger of a pending task within 60-minute cooldown -> skipped with cooldown message
+        yield* memory.updateTask(task.id, { status: "pending" });
         const cooldownRes = yield* heartbeat.triggerTaskAnalysis({
           taskId: task.id,
           force: false,
@@ -1387,7 +1402,7 @@ describe("PersonalHeartbeatService", () => {
       // Default falls back to options.analysisTimeoutMs when KV is unset
       const initial = yield* heartbeat.getConfig();
       expect(initial.analysisTimeoutMs).toBe(240_000);
-      expect(DEFAULT_ANALYSIS_TIMEOUT_MS).toBe(180_000);
+      expect(DEFAULT_ANALYSIS_TIMEOUT_MS).toBe(480_000);
 
       // Valid update persists to KV
       const updated = yield* heartbeat.updateConfig({ analysisTimeoutMs: 300_000 });
@@ -1620,4 +1635,314 @@ describe("PersonalHeartbeatService", () => {
       }).pipe(Effect.provide(h.fullLayer));
     },
   );
+
+  it.effect(
+    "immediately pauses auto-retry on timeout, consumes 24h analyze budget, blocks auto re-queue, and still allows manual force retry",
+    () => {
+      const startMs = Date.parse("2026-04-20T12:00:00.000Z");
+      const h = makeHarness({ analysisTimedOut: true });
+      h.setNowMs(startMs);
+      return Effect.gen(function* () {
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+        const heartbeat = yield* PersonalHeartbeatService;
+        yield* heartbeat.updateConfig({ dailyAnalyzeLimit: 1 });
+
+        const task = yield* memory.upsertTask({
+          source: "inbox",
+          sourceRef: "inbox:901",
+          title: "重度调研 PR #901",
+          scope: "t3code",
+          triggerMode: "auto",
+          actionKind: "analyze",
+          priority: "high",
+          cooldownMinutes: 60,
+        });
+
+        h.triageQueue.push(
+          JSON.stringify({
+            queueAnalyze: [{ taskId: task.id, title: task.title, reason: "首次自动分析" }],
+          }),
+        );
+        const tick1 = yield* heartbeat.runHeartbeatNow({ force: true });
+        expect(tick1.analyzedTasksCount).toBe(0);
+        expect(h.launchedAnalyses).toHaveLength(1);
+
+        const afterTimeout = yield* memory.getTask(task.id);
+        expect(afterTimeout?.status).toBe("pending");
+        expect(afterTimeout?.runCount).toBe(1);
+        expect(afterTimeout?.triggerMode).toBe("on_chat");
+        expect(afterTimeout?.nextRunAt).toBeNull();
+        expect(afterTimeout?.lastError).toContain("timed out");
+        expect(afterTimeout?.analysisThreadId).toBe(h.launchedAnalyses[0]?.threadId);
+
+        // Activity records attemptCount, autoRetryPaused, and pause guidance
+        const acts = yield* memory.listActivities({
+          kind: ["analyze"],
+          outcome: ["error"],
+          includeNoop: true,
+        });
+        expect(acts.total).toBe(1);
+        expect(acts.items[0]?.summary).toContain("已暂停自动重试");
+        const actCtx = JSON.parse(acts.items[0]?.contextJson ?? "{}") as {
+          readonly attemptCount?: number;
+          readonly autoRetryPaused?: boolean;
+        };
+        expect(actCtx.attemptCount).toBe(1);
+        expect(actCtx.autoRetryPaused).toBe(true);
+
+        // Even after advancing past cooldown (+2h), listDueAutoTasks no longer picks it up
+        const laterMs = startMs + 2 * 60 * 60_000;
+        const laterIso = DateTime.formatIso(DateTime.makeUnsafe(laterMs));
+        h.setNowMs(laterMs);
+        const dueAfterCooldown = yield* memory.listDueAutoTasks(laterIso);
+        expect(dueAfterCooldown.some((item) => item.id === task.id)).toBe(false);
+
+        // Failed timeout analysis counts toward failedAnalyzeRuns and consumes the 24h budget
+        const stats = yield* memory.getHeartbeatStats(laterIso, 10);
+        expect(stats.last24h.failedAnalyzeRuns).toBe(1);
+        expect(stats.last24h.errorRuns).toBe(1);
+
+        const otherTask = yield* memory.upsertTask({
+          source: "user",
+          title: "同日第二个任务（应受失败预算限制）",
+          scope: "t3code",
+          triggerMode: "auto",
+          actionKind: "analyze",
+          priority: "high",
+        });
+        const budgetBlocked = yield* heartbeat.triggerTaskAnalysis({
+          taskId: otherTask.id,
+          force: true,
+        });
+        expect(budgetBlocked.triggered).toBe(false);
+        expect(budgetBlocked.message).toContain("Daily analysis budget reached (1/1)");
+
+        // Raise budget and verify subsequent automatic (!force) queueAnalyze is still hard-blocked
+        yield* heartbeat.updateConfig({ dailyAnalyzeLimit: 5 });
+        h.triageQueue.push(
+          JSON.stringify({
+            queueAnalyze: [{ taskId: task.id, title: task.title, reason: "再次自动排队" }],
+          }),
+        );
+        const tick2 = yield* heartbeat.runHeartbeatNow({ force: true });
+        expect(tick2.analyzedTasksCount).toBe(0);
+        expect(h.launchedAnalyses).toHaveLength(1);
+
+        const autoBlocked = yield* heartbeat.triggerTaskAnalysis({
+          taskId: task.id,
+          force: false,
+        });
+        expect(autoBlocked.triggered).toBe(false);
+        expect(autoBlocked.message).toContain(
+          "Automatic analysis is paused after previous failure",
+        );
+
+        // Manual force retry still works after user fixes condition
+        h.setAnalysisTimedOut(false);
+        const manualRetry = yield* heartbeat.triggerTaskAnalysis({
+          taskId: task.id,
+          reason: "用户手动重跑",
+          force: true,
+        });
+        expect(manualRetry.triggered).toBe(true);
+        expect(manualRetry.status).toBe("ready");
+        expect(h.launchedAnalyses).toHaveLength(2);
+      }).pipe(Effect.provide(h.fullLayer));
+    },
+  );
+
+  it.effect(
+    "allows one automatic retry on non-timeout failure, then pauses auto-retry on the second failure",
+    () => {
+      const startMs = Date.parse("2026-04-20T12:00:00.000Z");
+      const h = makeHarness({ analysisLaunchError: "transient network glitch" });
+      h.setNowMs(startMs);
+      return Effect.gen(function* () {
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+        const heartbeat = yield* PersonalHeartbeatService;
+
+        const task = yield* memory.upsertTask({
+          source: "user",
+          title: "偶发失败自动重试任务",
+          scope: "t3code",
+          triggerMode: "auto",
+          actionKind: "analyze",
+          priority: "high",
+          cooldownMinutes: 60,
+        });
+
+        // Failure #1: runCount=1, stays auto with nextRunAt set after cooldown
+        const fail1 = yield* heartbeat.triggerTaskAnalysis({
+          taskId: task.id,
+          reason: "第 1 次自动执行",
+          force: false,
+        });
+        expect(fail1.status).toBe("pending");
+        const afterFail1 = yield* memory.getTask(task.id);
+        expect(afterFail1?.runCount).toBe(1);
+        expect(afterFail1?.triggerMode).toBe("auto");
+        expect(afterFail1?.nextRunAt).toBe(
+          DateTime.formatIso(DateTime.makeUnsafe(startMs + 60 * 60_000)),
+        );
+        expect(afterFail1?.lastError).toContain("transient network glitch");
+
+        // Advance past cooldown -> task is due again for automatic retry #2
+        const retryMs = startMs + 61 * 60_000;
+        const retryIso = DateTime.formatIso(DateTime.makeUnsafe(retryMs));
+        h.setNowMs(retryMs);
+        const dueForRetry = yield* memory.listDueAutoTasks(retryIso);
+        expect(dueForRetry.some((item) => item.id === task.id)).toBe(true);
+
+        // Failure #2: runCount=2, downgrades to on_chat and clears nextRunAt
+        const fail2 = yield* heartbeat.triggerTaskAnalysis({
+          taskId: task.id,
+          reason: "第 2 次自动执行",
+          force: false,
+        });
+        expect(fail2.status).toBe("pending");
+        const afterFail2 = yield* memory.getTask(task.id);
+        expect(afterFail2?.runCount).toBe(2);
+        expect(afterFail2?.triggerMode).toBe("on_chat");
+        expect(afterFail2?.nextRunAt).toBeNull();
+
+        const laterMs = retryMs + 2 * 60 * 60_000;
+        const laterIso = DateTime.formatIso(DateTime.makeUnsafe(laterMs));
+        h.setNowMs(laterMs);
+        const dueAfterSecondFail = yield* memory.listDueAutoTasks(laterIso);
+        expect(dueAfterSecondFail.some((item) => item.id === task.id)).toBe(false);
+
+        const acts = yield* memory.listActivities({
+          kind: ["analyze"],
+          outcome: ["error"],
+          includeNoop: true,
+        });
+        expect(acts.total).toBe(2);
+        expect(acts.items[0]?.summary).toContain("已暂停自动重试");
+        const latestCtx = JSON.parse(acts.items[0]?.contextJson ?? "{}") as {
+          readonly attemptCount?: number;
+          readonly autoRetryPaused?: boolean;
+        };
+        expect(latestCtx.attemptCount).toBe(2);
+        expect(latestCtx.autoRetryPaused).toBe(true);
+
+        // Subsequent automatic (!force) attempt is hard-blocked
+        const blocked = yield* heartbeat.triggerTaskAnalysis({
+          taskId: task.id,
+          force: false,
+        });
+        expect(blocked.triggered).toBe(false);
+        expect(blocked.message).toContain("Automatic analysis is paused after previous failure");
+      }).pipe(Effect.provide(h.fullLayer));
+    },
+  );
+
+  it.effect(
+    "enriches dueTasks in buildHeartbeatTriagePrompt with runCount, lastRunAt, lastError, and analysisThreadId",
+    () => {
+      const nowMs = Date.parse("2026-04-20T14:00:00.000Z");
+      const h = makeHarness({ triageResponses: ["{}"] });
+      h.setNowMs(nowMs);
+      return Effect.gen(function* () {
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+        const heartbeat = yield* PersonalHeartbeatService;
+
+        const prevThreadId = ThreadId.make("thread-prev-analysis-123");
+        const prevRunAt = "2026-04-20T12:30:00.000Z";
+        const task = yield* memory.upsertTask({
+          source: "user",
+          title: "曾失败的到期任务",
+          scope: "t3code",
+          triggerMode: "auto",
+          actionKind: "analyze",
+          priority: "high",
+          nextRunAt: "2026-04-20T13:30:00.000Z",
+        });
+        yield* memory.updateTask(task.id, {
+          runCount: 1,
+          lastRunAt: prevRunAt,
+          lastError: "Failed while waiting for analysis thread: network reset",
+          analysisThreadId: prevThreadId,
+        });
+
+        const tick = yield* heartbeat.runHeartbeatNow({ force: false });
+        expect(tick.dueTasksCount).toBe(1);
+        expect(h.triagePrompts).toHaveLength(1);
+        const prompt = h.triagePrompts[0]!;
+        expect(prompt).toContain(`taskId=${task.id}`);
+        expect(prompt).toContain("runCount=1");
+        expect(prompt).toContain(`lastRunAt=${prevRunAt}`);
+        expect(prompt).toContain(
+          "lastError=Failed while waiting for analysis thread: network reset",
+        );
+        expect(prompt).toContain(`analysisThreadId=${prevThreadId}`);
+        expect(prompt).toContain("lastError / analysisThreadId");
+      }).pipe(Effect.provide(h.fullLayer));
+    },
+  );
+
+  it.effect("automatic queueAnalyze skips tasks that are already ready or done", () => {
+    const h = makeHarness({});
+    return Effect.gen(function* () {
+      const memory = yield* PersonalMemoryService.PersonalMemoryService;
+      const heartbeat = yield* PersonalHeartbeatService;
+
+      const readyTask = yield* memory.upsertTask({
+        source: "user",
+        title: "已就绪的分析任务",
+        scope: "t3code",
+        triggerMode: "auto",
+        actionKind: "analyze",
+        priority: "high",
+      });
+      yield* memory.updateTask(readyTask.id, { status: "ready" });
+
+      const doneTask = yield* memory.upsertTask({
+        source: "user",
+        title: "已完成的分析任务",
+        scope: "t3code",
+        triggerMode: "auto",
+        actionKind: "analyze",
+        priority: "high",
+      });
+      yield* memory.updateTask(doneTask.id, { status: "done" });
+
+      h.triageQueue.push(
+        JSON.stringify({
+          queueAnalyze: [
+            { taskId: readyTask.id, title: readyTask.title, reason: "误重排 ready 任务" },
+            { taskId: doneTask.id, title: doneTask.title, reason: "误重排 done 任务" },
+          ],
+        }),
+      );
+
+      const tick = yield* heartbeat.runHeartbeatNow({ force: true });
+      expect(tick.analyzedTasksCount).toBe(0);
+      expect(h.launchedAnalyses).toHaveLength(0);
+
+      const directReady = yield* heartbeat.triggerTaskAnalysis({
+        taskId: readyTask.id,
+        force: false,
+      });
+      expect(directReady.triggered).toBe(false);
+      expect(directReady.status).toBe("ready");
+      expect(directReady.message).toBe("Task is already ready; skipping automatic re-analysis.");
+
+      const directDone = yield* heartbeat.triggerTaskAnalysis({
+        taskId: doneTask.id,
+        force: false,
+      });
+      expect(directDone.triggered).toBe(false);
+      expect(directDone.status).toBe("done");
+      expect(directDone.message).toBe("Task is already done; skipping automatic re-analysis.");
+
+      // Manual force re-analysis of a ready task still succeeds
+      const manualReady = yield* heartbeat.triggerTaskAnalysis({
+        taskId: readyTask.id,
+        force: true,
+      });
+      expect(manualReady.triggered).toBe(true);
+      expect(manualReady.status).toBe("ready");
+      expect(h.launchedAnalyses).toHaveLength(1);
+    }).pipe(Effect.provide(h.fullLayer));
+  });
 });

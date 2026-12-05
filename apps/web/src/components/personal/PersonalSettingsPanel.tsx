@@ -112,6 +112,7 @@ const ANALYSIS_TIMEOUT_PRESETS_MS: ReadonlyArray<number> = [
   2 * 60_000,
   3 * 60_000,
   5 * 60_000,
+  8 * 60_000,
   10 * 60_000,
   15 * 60_000,
 ];
@@ -226,7 +227,7 @@ export function PersonalSettingsPanel() {
   const currentMode: HeartbeatAutoTriageMode = heartbeatConfig?.autoTriageMode ?? "auto";
   const currentIntervalMs = heartbeatConfig?.intervalMs ?? 5 * 60_000;
   const currentDailyAnalyzeLimit = heartbeatConfig?.dailyAnalyzeLimit ?? 10;
-  const currentAnalysisTimeoutMs = heartbeatConfig?.analysisTimeoutMs ?? 3 * 60_000;
+  const currentAnalysisTimeoutMs = heartbeatConfig?.analysisTimeoutMs ?? 8 * 60_000;
   const heartbeatEditable = isEnabled && !savingConfig && heartbeatConfig !== null;
 
   const intervalOptions = buildDurationOptions(
@@ -420,7 +421,8 @@ export function PersonalSettingsPanel() {
     return relative ? `${relative} (${absolute})` : absolute;
   };
 
-  const usedToday = effectiveOverview?.stats?.last24h.analyzedRuns ?? 0;
+  const stats24h = effectiveOverview?.stats?.last24h;
+  const usedToday = (stats24h?.analyzedRuns ?? 0) + (stats24h?.failedAnalyzeRuns ?? 0);
 
   return (
     <SettingsPageContainer>

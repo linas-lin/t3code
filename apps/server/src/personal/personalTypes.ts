@@ -106,6 +106,7 @@ export const HeartbeatWindowStats = Schema.Struct({
   noopRuns: Schema.Number,
   triageRuns: Schema.Number,
   analyzedRuns: Schema.Number,
+  failedAnalyzeRuns: Schema.Number,
   errorRuns: Schema.Number,
   totalInputTokens: Schema.Number,
   totalOutputTokens: Schema.Number,
