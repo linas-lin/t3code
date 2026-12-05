@@ -158,6 +158,13 @@ const buildHarness = (input: {
   readonly onGenerate?: (
     req: TextGeneration.TranscriptionPostProcessingInput,
   ) => Effect.Effect<TextGeneration.TranscriptionPostProcessingResult, TextGenerationError>;
+  readonly beforeInit?: (
+    baseDir: string,
+  ) => Effect.Effect<
+    void,
+    never,
+    FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+  >;
 }) => {
   const generateCalls: Array<TextGeneration.TranscriptionPostProcessingInput> = [];
   const getThreadRecordsCalls: Array<string> = [];
@@ -272,6 +279,9 @@ const buildHarness = (input: {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-personal-reflector-" });
+      if (input.beforeInit) {
+        yield* input.beforeInit(baseDir);
+      }
       const memoryLayer = personalMemoryLayer.pipe(
         Layer.provideMerge(ServerConfig.layerTest(process.cwd(), baseDir)),
       );
@@ -700,7 +710,9 @@ describe("personalReflector pure functions", () => {
     assert.isAtMost((convMatch?.[1] ?? "").length, MAX_REFLECTION_SLICES_CHARS);
     assert.include(promptResult.prompt, '{"transcription":');
     assert.include(promptResult.prompt, "<profile_replace>");
-    assert.include(promptResult.prompt, "<lesson_replace");
+    assert.include(promptResult.prompt, "<lesson_add");
+    assert.include(promptResult.prompt, "<lesson_update");
+    assert.include(promptResult.prompt, "<lesson_archive");
     assert.include(promptResult.prompt, "冲突对账");
     assert.include(promptResult.prompt, "当前重心");
     assert.include(promptResult.prompt, "取舍原则");
@@ -719,7 +731,7 @@ describe("personalReflector pure functions", () => {
       snapshot,
       nowIso: "2026-11-26T10:00:00.000Z",
     });
-    assert.include(compactPromptResult.prompt, "<lesson_replace");
+    assert.include(compactPromptResult.prompt, "<profile_replace>");
     assert.include(compactPromptResult.prompt, "<working_close");
     assert.include(compactPromptResult.prompt, "id=w-open");
     assert.notInclude(compactPromptResult.prompt, "id=w-done");
@@ -728,7 +740,7 @@ describe("personalReflector pure functions", () => {
     assert.strictEqual(compactPromptResult.truncatedLessonScopes.size, 0);
   });
 
-  it("parseReflectionOutput parses all tag types and recovers safely from malformed attributes and noise", () => {
+  it("parseReflectionOutput parses ID-based lesson directives, legacy lesson tags, and recovers safely from noise", () => {
     const nowIso = "2026-11-26T10:00:00.000Z";
     const raw = `
       无关前缀文本将被忽略
@@ -742,10 +754,17 @@ describe("personalReflector pure functions", () => {
       <lesson scope="global">排查构建超时优先检查并发测试锁争用。</lesson>
       <lesson scope="  ">   </lesson>
 
-      <lesson_replace scope="../weird/Scope">
-      # 项目经验：weird-scope
+      <lesson_add scope="../weird/Scope" title="Scoped rule" keywords="sqlite, wal, sqlite">
+        归并后的精炼经验
+      </lesson_add>
+      <lesson_update id="l-existing-1" title="Updated title" keywords="effect, layer">
+        修正后的正文内容
+      </lesson_update>
+      <lesson_archive id="l-old-1" reason="obsolete after migration" />
 
-      - 归并后的精炼经验
+      <lesson_replace scope="global">
+      # Ignored legacy whole-file replace
+      - should never wipe lessons
       </lesson_replace>
 
       <working_upsert id="optional" priority="HIGH" scope="t3code" expires="2026-12-03" threads="t-1, t-2, t-1">
@@ -773,9 +792,29 @@ describe("personalReflector pure functions", () => {
       "t3-code-server": ["Effect v4 中 Layer.effect 原生支持 Scope，不需要单独调 Layer.scoped。"],
       global: ["排查构建超时优先检查并发测试锁争用。"],
     });
-    assert.deepStrictEqual(parsed.lessonsReplace, {
-      "weird-scope": "# 项目经验：weird-scope\n\n- 归并后的精炼经验\n",
-    });
+    assert.isUndefined(parsed.lessonsReplace);
+    assert.deepStrictEqual(parsed.lessonAdds, [
+      {
+        scope: "weird-scope",
+        title: "Scoped rule",
+        body: "归并后的精炼经验",
+        keywords: ["sqlite", "wal"],
+      },
+    ]);
+    assert.deepStrictEqual(parsed.lessonUpdates, [
+      {
+        id: "l-existing-1",
+        title: "Updated title",
+        body: "修正后的正文内容",
+        keywords: ["effect", "layer"],
+      },
+    ]);
+    assert.deepStrictEqual(parsed.lessonArchives, [
+      {
+        id: "l-old-1",
+        reason: "obsolete after migration",
+      },
+    ]);
 
     assert.strictEqual(parsed.workingItemsUpsert?.length, 3);
     assert.deepStrictEqual(parsed.workingItemsUpsert?.[0], {
@@ -818,6 +857,47 @@ describe("personalReflector pure functions", () => {
     assert.isUndefined(empty.lessonsAppend);
     assert.isUndefined(empty.workingItemsUpsert);
     assert.deepStrictEqual(empty.workingClosures, []);
+  });
+
+  it("parses reflection XML lesson tags with > inside quoted attributes and unescapes XML entities", () => {
+    const raw = `
+      <lesson_add scope="t3code" title="Flow A -> B &amp; &quot;C&quot;" keywords="arrow, a&gt;b, c&apos;s">
+        Use A -&gt; B safely when threshold &lt; 10.
+      </lesson_add>
+      <lesson_update id="l-u1" title="Retry if count > 10 &lt; 20" keywords="retry,backoff">
+        Updated body for arrow attribute.
+      </lesson_update>
+      <lesson_archive id="l-a1" reason="count > 10 &amp; superseded by &quot;v2&quot;" />
+      <lesson scope="t3code" note="x > y">Plain lesson with quote-protected attribute.</lesson>
+    `;
+
+    const parsed = parseReflectionOutput(raw, "2026-11-26T10:00:00.000Z");
+    assert.isTrue(parsed.hasContentChanges);
+    assert.deepStrictEqual(parsed.lessonAdds, [
+      {
+        scope: "t3code",
+        title: 'Flow A -> B & "C"',
+        body: "Use A -&gt; B safely when threshold &lt; 10.",
+        keywords: ["arrow", "a>b", "c's"],
+      },
+    ]);
+    assert.deepStrictEqual(parsed.lessonUpdates, [
+      {
+        id: "l-u1",
+        title: "Retry if count > 10 < 20",
+        body: "Updated body for arrow attribute.",
+        keywords: ["retry", "backoff"],
+      },
+    ]);
+    assert.deepStrictEqual(parsed.lessonArchives, [
+      {
+        id: "l-a1",
+        reason: 'count > 10 & superseded by "v2"',
+      },
+    ]);
+    assert.deepStrictEqual(parsed.lessonsAppend, {
+      t3code: ["Plain lesson with quote-protected attribute."],
+    });
   });
 });
 
@@ -1163,11 +1243,7 @@ describe("PersonalReflectionService integration", () => {
 
               - 精炼后的长期偏好总结。
               </profile_replace>
-              <lesson_replace scope="global">
-              # 全局经验与教训 (Global Lessons)
-
-              - 合并去重后的全局经验。
-              </lesson_replace>
+              <lesson_add scope="global" title="合并去重后的全局经验" keywords="dedup,global">合并去重后的全局经验。</lesson_add>
               <working_close id="w-stale" status="dismissed" />
             `,
           }),
@@ -1702,12 +1778,14 @@ describe("PersonalReflectionService integration", () => {
   );
 
   it.effect(
-    "hard-rejects profile_replace and lesson_replace when the corresponding file was truncated in the prompt",
+    "hard-rejects truncated profile_replace while allowing ID-based lesson updates without truncation deadlock even with 45+ lessons",
     () => {
       const p1 = ProjectId.make("p-trunc");
       const tTrunc = ThreadId.make("t-trunc");
       const longProfileTail = "PROFILE_TAIL_SENTINEL_MUST_SURVIVE";
       const longLessonTail = "LESSON_TAIL_SENTINEL_MUST_SURVIVE";
+      let firstLessonId = "";
+      let secondLessonId = "";
 
       const harness = buildHarness({
         threads: [
@@ -1738,11 +1816,10 @@ describe("PersonalReflectionService integration", () => {
               # Global Lessons
               - 被截断后模型生成的全量覆盖内容
               </lesson_replace>
-              <lesson_replace scope="small-repo">
-              # 项目经验：small-repo
-              - 未截断的小文件允许正常归并覆盖
-              </lesson_replace>
-              <lesson scope="global">增量 append 不受截断限制，应正常追加。</lesson>
+              <lesson_update id="${firstLessonId}" title="精炼更新后的第一条经验" keywords="updated,id">通过 ID 精确更新，不会触发截断死锁。</lesson_update>
+              <lesson_archive id="${secondLessonId}" reason="obsolete" />
+              <lesson_archive id="l-unknown-id-ignored" reason="does not exist" />
+              <lesson_add scope="global" title="增量新增条目" keywords="incremental">增量 add 不受截断限制，应正常追加。</lesson_add>
             `,
           }),
       });
@@ -1754,20 +1831,25 @@ describe("PersonalReflectionService integration", () => {
           const paths = derivePersonalPaths(baseDir, path);
 
           yield* memory.readState();
-          // Seed oversized profile (> 3000 chars for incremental, > 6000 chars for daily_compact)
-          // and oversized global lesson (> 3000 chars) + small lesson (< 500 chars).
+          // Seed oversized profile (> 6000 chars) and 45 structured lessons (> 10,000 chars total).
           const hugeProfile = `# Profile\n${"- 长期偏好条目示例内容\n".repeat(600)}- ${longProfileTail}\n`;
-          const hugeGlobalLesson = `# Global Lessons\n${"- 全局踩坑经验详细记录\n".repeat(250)}- ${longLessonTail}\n`;
           yield* fs.writeFileString(paths.profilePath, hugeProfile);
-          yield* fs.writeFileString(path.join(paths.lessonsDir, "global.md"), hugeGlobalLesson);
-          yield* memory.applyReflectionUpdates({
-            reason: "seed small-repo lesson",
-            lessonsReplace: {
-              "small-repo": "# 项目经验：small-repo\n- 旧条目\n",
-            },
-          });
 
-          // Test incremental mode truncation rejection.
+          for (let i = 0; i < 45; i += 1) {
+            const added = yield* memory.upsertLesson({
+              scope: "global",
+              title: `全局经验条目 ${i}`,
+              body:
+                i === 44
+                  ? `${"详细排障上下文 ".repeat(30)}${longLessonTail}`
+                  : `第 ${i} 条全局踩坑经验详细记录：${"排障背景说明 ".repeat(25)}`,
+              keywords: [`topic-${i}`],
+            });
+            if (i === 0) firstLessonId = added.lesson.id;
+            if (i === 1) secondLessonId = added.lesson.id;
+          }
+
+          // Incremental reflection: profile_replace rejected, lesson_replace ignored, ID-based lesson ops succeed!
           const incResult = yield* reflection.reflectNow({ mode: "incremental" });
           assert.isFalse(incResult.skipped);
 
@@ -1776,11 +1858,16 @@ describe("PersonalReflectionService integration", () => {
           assert.notInclude(afterInc.profile, "只看到了前半段");
           assert.include(afterInc.lessons["global"] ?? "", longLessonTail);
           assert.notInclude(afterInc.lessons["global"] ?? "", "全量覆盖内容");
-          // Incremental append to global lesson & replace on non-truncated small-repo must still apply!
-          assert.include(afterInc.lessons["global"] ?? "", "增量 append 不受截断限制");
-          assert.include(afterInc.lessons["small-repo"] ?? "", "未截断的小文件允许正常归并覆盖");
 
-          // Test daily_compact mode truncation rejection as well (> 6000 chars profile, > 3000 chars global lesson).
+          const updatedFirst = yield* memory.getLesson(firstLessonId);
+          assert.strictEqual(updatedFirst?.title, "精炼更新后的第一条经验");
+          assert.include(updatedFirst?.body ?? "", "通过 ID 精确更新");
+
+          const archivedSecond = yield* memory.getLesson(secondLessonId);
+          assert.strictEqual(archivedSecond?.status, "archived");
+          assert.include(afterInc.lessons["global"] ?? "", "增量 add 不受截断限制");
+
+          // Daily compact: runs per-scope batched compaction for > 40 active lessons without wiping unseen tail lessons!
           const compactResult = yield* reflection.reflectNow({ mode: "daily_compact" });
           assert.isFalse(compactResult.skipped);
 
@@ -1789,6 +1876,192 @@ describe("PersonalReflectionService integration", () => {
           assert.notInclude(afterCompact.profile, "只看到了前半段");
           assert.include(afterCompact.lessons["global"] ?? "", longLessonTail);
           assert.notInclude(afterCompact.lessons["global"] ?? "", "全量覆盖内容");
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "daily_compact deterministically auto-archives 45-day stale zero-hit lessons and compacts large scopes in chunks of 40",
+    () => {
+      const fixedNowMs = Date.parse("2026-11-26T12:00:00.000Z");
+      const staleTimeMs = fixedNowMs - 50 * 24 * 60 * 60 * 1000;
+      const recentTimeMs = fixedNowMs - 5 * 24 * 60 * 60 * 1000;
+      const scopePrompts: Array<string> = [];
+
+      const harness = buildHarness({
+        threads: [],
+        onGenerate: (req) => {
+          scopePrompts.push(req.prompt);
+          return Effect.succeed({ transcription: "" });
+        },
+      });
+
+      return harness.runWithService(({ reflection, memory }) =>
+        Effect.gen(function* () {
+          // Seed 1 stale zero-hit lesson (>45 days ago) and 1 stale lesson with hitCount > 0.
+          yield* TestClock.setTime(staleTimeMs);
+          const staleZero = yield* memory.upsertLesson({
+            scope: "global",
+            title: "Stale zero-hit lesson",
+            body: "Never recalled in 50 days.",
+            keywords: ["stale"],
+          });
+          const staleWithHits = yield* memory.upsertLesson({
+            scope: "global",
+            title: "Old but useful lesson",
+            body: "Recalled often so must stay active.",
+            keywords: ["useful"],
+          });
+          yield* memory.recordLessonHits([staleWithHits.lesson.id], "2026-10-10T00:00:00.000Z");
+
+          // Seed 52 distinct active lessons in scope "big-repo" to verify batching (>50 -> chunks of 40).
+          yield* TestClock.setTime(recentTimeMs);
+          for (let i = 0; i < 52; i += 1) {
+            const tag = `topic${i.toString(36).padStart(2, "0")}`;
+            yield* memory.upsertLesson({
+              scope: "big-repo",
+              title: `Rule ${tag} module_${i}`,
+              body: `Distinct constraint ${tag} alpha_${i} beta_${i * 7} gamma_${i * 13}.`,
+              keywords: [tag, `mod_${i}`],
+            });
+          }
+
+          yield* TestClock.setTime(fixedNowMs);
+          const res = yield* reflection.reflectNow({ mode: "daily_compact" });
+          assert.isFalse(res.skipped);
+
+          // Deterministic staleness decay archived staleZero, preserved staleWithHits.
+          assert.strictEqual((yield* memory.getLesson(staleZero.lesson.id))?.status, "archived");
+          assert.strictEqual((yield* memory.getLesson(staleWithHits.lesson.id))?.status, "active");
+
+          // big-repo (52 active lessons) must be compacted in 2 chunks (40 + 12).
+          const bigRepoPrompts = scopePrompts.filter((p) => p.includes("整理作用域：big-repo"));
+          assert.strictEqual(bigRepoPrompts.length, 2);
+          assert.include(bigRepoPrompts[0] ?? "", "第 1/2 批");
+          assert.include(bigRepoPrompts[1] ?? "", "第 2/2 批");
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "preserves migrated >45-day-old legacy lessons as active after an immediate daily_compact run",
+    () => {
+      const migrationNowMs = Date.parse("2026-11-26T12:00:00.000Z");
+      const harness = buildHarness({
+        threads: [],
+        onGenerate: () => Effect.succeed({ transcription: "" }),
+        beforeInit: (baseDir) =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            yield* TestClock.setTime(migrationNowMs);
+            const paths = derivePersonalPaths(baseDir, path);
+            yield* fs.makeDirectory(paths.lessonsDir, { recursive: true });
+            yield* fs.writeFileString(
+              path.join(paths.lessonsDir, "global.md"),
+              [
+                "# 全局经验与教训 (Global Lessons)",
+                "",
+                "- **老经验保留期**：这条规则写于 60 天前，刚迁移进 SQLite 时不应立刻被自动归档。 [2026-09-20]",
+              ].join("\n") + "\n",
+            );
+          }).pipe(Effect.orDie),
+      });
+
+      return harness.runWithService(({ reflection, memory }) =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(migrationNowMs);
+          const beforeCompact = yield* memory.listLessons({ scope: "global" });
+          assert.strictEqual(beforeCompact.length, 1);
+          assert.isTrue(beforeCompact[0]!.createdAt.startsWith("2026-09-20"));
+          assert.isTrue(beforeCompact[0]!.updatedAt.startsWith("2026-11-26"));
+          assert.strictEqual(beforeCompact[0]!.status, "active");
+
+          const res = yield* reflection.reflectNow({ mode: "daily_compact" });
+          assert.isFalse(res.skipped);
+
+          const afterCompact = yield* memory.getLesson(beforeCompact[0]!.id);
+          assert.strictEqual(afterCompact?.status, "active");
+          assert.isTrue(afterCompact?.createdAt.startsWith("2026-09-20"));
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "isolates per-batch LLM failures during daily_compact so remaining scopes still apply compaction updates",
+    () => {
+      const fixedNowMs = Date.parse("2026-11-26T12:00:00.000Z");
+      const recentTimeMs = fixedNowMs - 2 * 24 * 60 * 60 * 1000;
+      let goodLessonId = "";
+      const attemptedScopes: Array<string> = [];
+
+      const harness = buildHarness({
+        threads: [],
+        onGenerate: (req) => {
+          if (req.prompt.includes("整理作用域：failing-scope")) {
+            attemptedScopes.push("failing-scope");
+            return Effect.fail(
+              new TextGenerationError({
+                operation: "generateTranscriptionPostProcessing",
+                detail: "simulated transient error for failing-scope",
+              }),
+            );
+          }
+          if (req.prompt.includes("整理作用域：healthy-scope")) {
+            attemptedScopes.push("healthy-scope");
+            return Effect.succeed({
+              transcription: `<lesson_update id="${goodLessonId}" title="Healthy compacted title" keywords="healthy,compacted">Compacted body survived sibling failure.</lesson_update>`,
+            });
+          }
+          return Effect.succeed({ transcription: "" });
+        },
+      });
+
+      return harness.runWithService(({ reflection, memory }) =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(recentTimeMs);
+          // Seed 2 lessons sharing a normalized title per scope so shouldCompactScopeLessons triggers Step 2b
+          yield* memory.upsertLesson({
+            scope: "failing-scope",
+            title: "Failing scope rule",
+            body: "First distinct detail for failing-scope alpha.",
+            keywords: ["fail", "alpha"],
+          });
+          yield* memory.upsertLesson({
+            scope: "failing-scope",
+            title: "Failing scope rule",
+            body: "Second completely separate detail for failing-scope omega.",
+            keywords: ["fail", "omega"],
+          });
+          const healthy = yield* memory.upsertLesson({
+            scope: "healthy-scope",
+            title: "Healthy scope rule",
+            body: "First distinct detail for healthy-scope alpha.",
+            keywords: ["healthy", "alpha"],
+          });
+          yield* memory.upsertLesson({
+            scope: "healthy-scope",
+            title: "Healthy scope rule",
+            body: "Second completely separate detail for healthy-scope omega.",
+            keywords: ["healthy", "omega"],
+          });
+          goodLessonId = healthy.lesson.id;
+
+          yield* TestClock.setTime(fixedNowMs);
+          const res = yield* reflection.reflectNow({ mode: "daily_compact" });
+          assert.isFalse(res.skipped);
+          assert.deepStrictEqual(attemptedScopes, ["failing-scope", "healthy-scope"]);
+
+          const updatedHealthy = yield* memory.getLesson(goodLessonId);
+          assert.strictEqual(updatedHealthy?.title, "Healthy compacted title");
+          assert.include(updatedHealthy?.body ?? "", "Compacted body survived sibling failure.");
+
+          const stillActiveFailing = yield* memory.listLessons({ scope: "failing-scope" });
+          assert.strictEqual(stillActiveFailing.length, 2);
+          assert.isTrue(stillActiveFailing.every((item) => item.status === "active"));
         }),
       );
     },

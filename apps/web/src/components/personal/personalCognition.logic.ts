@@ -1,3 +1,5 @@
+import type { PersonalLesson, PersonalLessonStatus } from "./personalApiClient";
+
 export interface ParsedProfileItem {
   readonly id: string;
   readonly label?: string;
@@ -1397,4 +1399,158 @@ export function filterCognitionByQuery(
     lessons: filteredLessons,
     totalMatches: profileMatchCount + guardrailsMatchCount + lessonMatches,
   };
+}
+
+export interface StructuredLessonScopeGroup {
+  readonly scope: string;
+  readonly activeCount: number;
+  readonly archivedCount: number;
+  readonly activeMatchCount: number;
+  readonly archivedMatchCount: number;
+  readonly activeItems: ReadonlyArray<PersonalLesson>;
+  readonly archivedItems: ReadonlyArray<PersonalLesson>;
+}
+
+export interface FilteredStructuredLessonsResult {
+  readonly query: string;
+  readonly isFiltering: boolean;
+  readonly scopes: ReadonlyArray<StructuredLessonScopeGroup>;
+  readonly totalActiveCount: number;
+  readonly totalArchivedCount: number;
+  readonly activeMatchCount: number;
+  readonly archivedMatchCount: number;
+  readonly totalMatchCount: number;
+}
+
+export function formatShortLessonDate(iso: string): string {
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(iso.trim());
+  return match?.[1] ?? iso.slice(0, 10);
+}
+
+export function parseLessonKeywordsInput(raw: string): Array<string> {
+  const seen = new Set<string>();
+  const result: Array<string> = [];
+  for (const part of raw.split(/[,，;；\n]/)) {
+    const trimmed = part.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+export function formatLessonKeywordsInput(keywords: ReadonlyArray<string>): string {
+  return keywords.join(", ");
+}
+
+function matchesStructuredLesson(lesson: PersonalLesson, queryLower: string): boolean {
+  if (queryLower.length === 0) {
+    return true;
+  }
+  if (
+    lesson.title.toLowerCase().includes(queryLower) ||
+    lesson.body.toLowerCase().includes(queryLower) ||
+    lesson.scope.toLowerCase().includes(queryLower) ||
+    lesson.id.toLowerCase().includes(queryLower)
+  ) {
+    return true;
+  }
+  return lesson.keywords.some((kw) => kw.toLowerCase().includes(queryLower));
+}
+
+export function filterStructuredLessons(
+  lessons: ReadonlyArray<PersonalLesson>,
+  query: string,
+): FilteredStructuredLessonsResult {
+  const trimmed = query.trim();
+  const queryLower = trimmed.toLowerCase();
+  const isFiltering = queryLower.length > 0;
+
+  const byScope = new Map<
+    string,
+    {
+      activeAll: PersonalLesson[];
+      archivedAll: PersonalLesson[];
+      activeMatched: PersonalLesson[];
+      archivedMatched: PersonalLesson[];
+    }
+  >();
+
+  for (const lesson of lessons) {
+    const scope = lesson.scope.trim() || "global";
+    let bucket = byScope.get(scope);
+    if (!bucket) {
+      bucket = {
+        activeAll: [],
+        archivedAll: [],
+        activeMatched: [],
+        archivedMatched: [],
+      };
+      byScope.set(scope, bucket);
+    }
+    const isMatch = matchesStructuredLesson(lesson, queryLower);
+    if (lesson.status === "archived") {
+      bucket.archivedAll.push(lesson);
+      if (isMatch) {
+        bucket.archivedMatched.push(lesson);
+      }
+    } else {
+      bucket.activeAll.push(lesson);
+      if (isMatch) {
+        bucket.activeMatched.push(lesson);
+      }
+    }
+  }
+
+  const sortedScopeNames = [...byScope.keys()].sort((a, b) => {
+    if (a === "global") return -1;
+    if (b === "global") return 1;
+    return a.localeCompare(b);
+  });
+
+  let totalActiveCount = 0;
+  let totalArchivedCount = 0;
+  let activeMatchCount = 0;
+  let archivedMatchCount = 0;
+
+  const scopes: StructuredLessonScopeGroup[] = sortedScopeNames.map((scope) => {
+    const bucket = byScope.get(scope)!;
+    totalActiveCount += bucket.activeAll.length;
+    totalArchivedCount += bucket.archivedAll.length;
+    activeMatchCount += bucket.activeMatched.length;
+    archivedMatchCount += bucket.archivedMatched.length;
+    return {
+      scope,
+      activeCount: bucket.activeAll.length,
+      archivedCount: bucket.archivedAll.length,
+      activeMatchCount: bucket.activeMatched.length,
+      archivedMatchCount: bucket.archivedMatched.length,
+      activeItems: bucket.activeMatched,
+      archivedItems: bucket.archivedMatched,
+    };
+  });
+
+  return {
+    query: trimmed,
+    isFiltering,
+    scopes,
+    totalActiveCount,
+    totalArchivedCount,
+    activeMatchCount,
+    archivedMatchCount,
+    totalMatchCount: activeMatchCount + archivedMatchCount,
+  };
+}
+
+export function getScopeItemsForStatus(
+  group: StructuredLessonScopeGroup,
+  status: PersonalLessonStatus,
+): ReadonlyArray<PersonalLesson> {
+  return status === "archived" ? group.archivedItems : group.activeItems;
 }

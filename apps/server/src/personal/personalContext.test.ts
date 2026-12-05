@@ -5,11 +5,29 @@ import {
   DEFAULT_READ_ONLY_PREFERENCES_MAX_BYTES,
   buildLessonsIndex,
   buildPersonalContextBlock,
+  buildPersonalContextBlockDetailed,
   buildReadOnlyPreferencesBlock,
   parseProactivePauseRules,
   selectActiveWorkingItems,
+  selectRelevantLessons,
 } from "./personalContext.ts";
-import type { WorkingItem } from "./personalTypes.ts";
+import type { PersonalLesson, WorkingItem } from "./personalTypes.ts";
+
+const makeLesson = (overrides: Partial<PersonalLesson> = {}): PersonalLesson => ({
+  id: "l-1",
+  scope: "global",
+  title: "Default lesson title",
+  body: "Default lesson body",
+  keywords: [],
+  source: "user",
+  status: "active",
+  hitCount: 0,
+  lastHitAt: null,
+  sourceThreadIds: [],
+  createdAt: "2026-11-20T08:00:00.000Z",
+  updatedAt: "2026-11-20T08:00:00.000Z",
+  ...overrides,
+});
 
 const makeWorkingItem = (overrides: Partial<WorkingItem> = {}): WorkingItem => ({
   id: "w-1",
@@ -723,5 +741,261 @@ describe("personalContext", () => {
       assert.isAtMost(Buffer.byteLength(tight, "utf8"), budget, `expected <= ${budget} bytes`);
       assert.notInclude(tight, "\uFFFD");
     }
+  });
+
+  it("selectRelevantLessons matches by prompt relevance, returns 0 on unrelated prompts, ignores archived/other scopes, and prefers project scope + hits", () => {
+    const lessons: ReadonlyArray<PersonalLesson> = [
+      makeLesson({
+        id: "l-proj-sqlite",
+        scope: "t3code",
+        title: "SQLite WAL 连接清理",
+        body: "测试目录删除前必须关闭 SQLite WAL 连接，否则报 EBUSY。",
+        keywords: ["sqlite", "wal", "vitest"],
+        hitCount: 3,
+      }),
+      makeLesson({
+        id: "l-global-sqlite",
+        scope: "global",
+        title: "SQLite 索引设计",
+        body: "为高频查询字段建立联合索引以减少全表扫描。",
+        keywords: ["sqlite", "index"],
+        hitCount: 0,
+      }),
+      makeLesson({
+        id: "l-archived-sqlite",
+        scope: "t3code",
+        title: "已归档的 SQLite 旧规则",
+        body: "不再使用的 SQLite 规则。",
+        keywords: ["sqlite"],
+        status: "archived",
+      }),
+      makeLesson({
+        id: "l-other-project",
+        scope: "other-repo",
+        title: "SQLite 其他项目经验",
+        body: "不应该泄露给 t3code 会话。",
+        keywords: ["sqlite"],
+      }),
+      makeLesson({
+        id: "l-unrelated-css",
+        scope: "t3code",
+        title: "Tailwind CSS 主题色",
+        body: "暗色模式使用 CSS 变量控制边框透明度。",
+        keywords: ["tailwind", "css"],
+      }),
+    ];
+
+    // Relevant prompt matches project + global SQLite lessons, ordered by project scope & hits
+    const matched = selectRelevantLessons(
+      lessons,
+      "t3code",
+      "帮我排查一下 SQLite WAL 锁文件导致测试失败的问题",
+    );
+    assert.deepStrictEqual(
+      matched.map((l) => l.id),
+      ["l-proj-sqlite", "l-global-sqlite"],
+    );
+
+    // Completely unrelated prompt returns 0 lessons (no blind tail injection!)
+    const unrelated = selectRelevantLessons(
+      lessons,
+      "t3code",
+      "请帮我写一段 Kafka consumer rebalance 的 Go 单测",
+    );
+    assert.deepStrictEqual(unrelated, []);
+
+    // Empty prompt (background task) falls back to up to 3 top active lessons prioritizing project scope & hits
+    const fallback = selectRelevantLessons(lessons, "t3code", "");
+    assert.deepStrictEqual(
+      fallback.map((l) => l.id),
+      ["l-proj-sqlite", "l-unrelated-css", "l-global-sqlite"],
+    );
+  });
+
+  it("reserves guaranteed lessons budget ahead of huge profile when lessons match, and omits Lessons section when 0 match", () => {
+    const hugeProfile = Array.from(
+      { length: 80 },
+      (_, idx) =>
+        `- 详细偏好条目 #${idx + 1}：保持严谨的工程回复风格并附带完整文件路径、分支信息与验证结果。`,
+    ).join("\n");
+
+    const matchedLesson = makeLesson({
+      id: "l-budget-1",
+      scope: "t3code",
+      title: "Effect Layer 作用域约定",
+      body: "Effect v4 中 Layer.effect 原生支持 Scope，不需要手动包裹 Layer.scoped。",
+      keywords: ["effect", "layer", "scope"],
+      hitCount: 5,
+    });
+
+    const withMatch = buildPersonalContextBlockDetailed({
+      input: {
+        threadId: "t-budget-match",
+        projectSlug: "t3code",
+        userPrompt: "Effect v4 里 Layer.effect 和 Scope 怎么配合？",
+        nowIso: "2026-11-26T10:00:00.000Z",
+      },
+      isOptOut: false,
+      guardrails: "- 禁止未确认执行 force push",
+      profile: hugeProfile,
+      workingItems: [],
+      lessonItems: [matchedLesson],
+    });
+
+    assert.deepStrictEqual(withMatch.selectedLessonIds, ["l-budget-1"]);
+    assert.include(withMatch.text, "[经验索引 Lessons]");
+    assert.include(withMatch.text, "[l-budget-1] [t3code] Effect Layer 作用域约定");
+    assert.include(withMatch.text, "Layer.effect 原生支持 Scope");
+    assert.isAtMost(Buffer.byteLength(withMatch.text, "utf8"), DEFAULT_PERSONAL_CONTEXT_MAX_BYTES);
+
+    const withoutMatch = buildPersonalContextBlockDetailed({
+      input: {
+        threadId: "t-budget-nomatch",
+        projectSlug: "t3code",
+        userPrompt: "帮我查一下 BigQuery 的 WBR 指标定义",
+        nowIso: "2026-11-26T10:00:00.000Z",
+      },
+      isOptOut: false,
+      guardrails: "- 禁止未确认执行 force push",
+      profile: hugeProfile,
+      workingItems: [],
+      lessonItems: [matchedLesson],
+    });
+
+    assert.deepStrictEqual(withoutMatch.selectedLessonIds, []);
+    assert.notInclude(withoutMatch.text, "[经验索引 Lessons]");
+  });
+
+  it("excludes lessons dropped by a tight maxBytes budget from selectedLessonIds", () => {
+    const lessons: ReadonlyArray<PersonalLesson> = [
+      makeLesson({
+        id: "l-fit-1",
+        scope: "t3code",
+        title: "SQLite WAL 第一条",
+        body: "测试退出前必须关闭 SQLite WAL 连接，防止 Windows 和 macOS 清理临时目录报 EBUSY。",
+        keywords: ["sqlite", "wal"],
+        hitCount: 5,
+      }),
+      makeLesson({
+        id: "l-drop-2",
+        scope: "t3code",
+        title: "SQLite WAL 第二条超长补充经验",
+        body: "这是一条非常长的补充经验，用来占满剩余字节预算并确保在紧缩 maxBytes 下不会被截断后仍计入命中次数。".repeat(
+          4,
+        ),
+        keywords: ["sqlite", "wal"],
+        hitCount: 1,
+      }),
+    ];
+
+    const full = buildPersonalContextBlockDetailed({
+      input: {
+        threadId: "t-tight-full",
+        projectSlug: "t3code",
+        userPrompt: "排查 SQLite WAL 清理报错",
+        nowIso: "2026-11-26T10:00:00.000Z",
+      },
+      isOptOut: false,
+      guardrails: "- 禁止擅自 git push",
+      profile: "- 保持简洁",
+      workingItems: [],
+      lessonItems: lessons,
+    });
+    assert.deepStrictEqual(full.selectedLessonIds, ["l-fit-1", "l-drop-2"]);
+
+    // Compute a budget that fits the first lesson but cannot fit the second huge lesson.
+    const oneLessonOnly = buildPersonalContextBlockDetailed({
+      input: {
+        threadId: "t-tight-one",
+        projectSlug: "t3code",
+        userPrompt: "排查 SQLite WAL 清理报错",
+        nowIso: "2026-11-26T10:00:00.000Z",
+      },
+      isOptOut: false,
+      guardrails: "- 禁止擅自 git push",
+      profile: "- 保持简洁",
+      workingItems: [],
+      lessonItems: [lessons[0]!],
+    });
+    const tightBudget = Buffer.byteLength(oneLessonOnly.text, "utf8") + 20;
+
+    const packed = buildPersonalContextBlockDetailed({
+      input: {
+        threadId: "t-tight-packed",
+        projectSlug: "t3code",
+        userPrompt: "排查 SQLite WAL 清理报错",
+        nowIso: "2026-11-26T10:00:00.000Z",
+        maxBytes: tightBudget,
+      },
+      isOptOut: false,
+      guardrails: "- 禁止擅自 git push",
+      profile: "- 保持简洁",
+      workingItems: [],
+      lessonItems: lessons,
+    });
+    assert.isAtMost(Buffer.byteLength(packed.text, "utf8"), tightBudget);
+    assert.include(packed.text, "[l-fit-1]");
+    assert.notInclude(packed.text, "[l-drop-2]");
+    assert.deepStrictEqual(packed.selectedLessonIds, ["l-fit-1"]);
+  });
+
+  it("filters English stop-words, CJK fillers, single 2-char ASCII tokens, and avoids short prefix collisions like port vs portal", () => {
+    const lessons: ReadonlyArray<PersonalLesson> = [
+      makeLesson({
+        id: "l-stopwords",
+        scope: "t3code",
+        title: "Use this with that for your",
+        body: "We can get and set what they have from this in the",
+        keywords: ["use", "get", "set", "this"],
+      }),
+      makeLesson({
+        id: "l-cjk-filler",
+        scope: "t3code",
+        title: "我们可以处理这个问题的方式",
+        body: "如果我们需要看一下那个问题，没有关系，还是可以这样处理。",
+        keywords: ["可以", "需要", "问题", "处理"],
+      }),
+      makeLesson({
+        id: "l-two-char",
+        scope: "t3code",
+        title: "PR review checklist",
+        body: "Run typecheck before opening a PR.",
+        keywords: ["pr"],
+      }),
+      makeLesson({
+        id: "l-portal",
+        scope: "t3code",
+        title: "Customer portal SSO login",
+        body: "Portal formatting rules apply to customer portal banners.",
+        keywords: ["portal", "format"],
+      }),
+    ];
+
+    // English stop-word-only prompt matches nothing
+    assert.deepStrictEqual(
+      selectRelevantLessons(lessons, "t3code", "how can we get and set this for your team"),
+      [],
+    );
+
+    // CJK filler-only prompt matches nothing
+    assert.deepStrictEqual(
+      selectRelevantLessons(lessons, "t3code", "我们可以怎么处理这个问题，需要看一下方式"),
+      [],
+    );
+
+    // Single 2-char ASCII token alone cannot exceed MIN_LESSON_PROMPT_MATCH_SCORE
+    assert.deepStrictEqual(selectRelevantLessons(lessons, "t3code", "pr"), []);
+
+    // Short 4-char tokens 'port' / 'form' must NOT false-match 'portal' / 'format'
+    assert.deepStrictEqual(
+      selectRelevantLessons(lessons, "t3code", "check server port and form validation"),
+      [],
+    );
+
+    // Exact match on 'portal' still matches cleanly
+    assert.deepStrictEqual(
+      selectRelevantLessons(lessons, "t3code", "debug customer portal SSO").map((l) => l.id),
+      ["l-portal"],
+    );
   });
 });

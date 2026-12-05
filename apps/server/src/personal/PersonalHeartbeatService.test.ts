@@ -941,18 +941,51 @@ describe("PersonalHeartbeatService", () => {
         expect((yield* memory.getTask(tSnoozed.id))?.nextRunAt).toBe("2026-04-21T08:00:00.000Z");
 
         const snapshot1 = yield* memory.readSnapshotForReflection();
+        // Reopen calibration must NOT pollute personal_lessons / lessons/global.md.
         const lessonMatches1 =
           (snapshot1.lessons.global ?? "").match(/Production Redis latency warning/g) ?? [];
-        expect(lessonMatches1).toHaveLength(1);
+        expect(lessonMatches1).toHaveLength(0);
+        expect(
+          snapshot1.lessonItems?.some((item) =>
+            item.body.includes("Production Redis latency warning"),
+          ) ?? false,
+        ).toBe(false);
+
+        const rawCalibrations1 = yield* memory.getKv("inbox_triage_calibrations");
+        expect(rawCalibrations1).toBeTruthy();
+        const parsedCalibrations1 = JSON.parse(rawCalibrations1 ?? "[]") as ReadonlyArray<{
+          readonly inboxItemId: number;
+          readonly title: string;
+        }>;
+        expect(parsedCalibrations1).toHaveLength(1);
+        expect(parsedCalibrations1[0]?.inboxItemId).toBe(601);
+        expect(parsedCalibrations1[0]?.title).toContain("Production Redis latency warning");
 
         // Second tick with same reopen feedback must dedupe and hit 0-token noop!
         const second = yield* heartbeat.runHeartbeatNow();
         expect(second.reopenFeedbackCount).toBe(0);
         expect(second.outcome).toBe("noop");
-        const snapshot2 = yield* memory.readSnapshotForReflection();
-        const lessonMatches2 =
-          (snapshot2.lessons.global ?? "").match(/Production Redis latency warning/g) ?? [];
-        expect(lessonMatches2).toHaveLength(1);
+        const rawCalibrations2 = yield* memory.getKv("inbox_triage_calibrations");
+        expect(JSON.parse(rawCalibrations2 ?? "[]")).toHaveLength(1);
+
+        // A subsequent tick with a new inbox item must still receive persisted calibration notes in the triage prompt.
+        h.inboxState.externalItems.push(
+          makeInboxItem({
+            id: 602,
+            source: "slack-assist",
+            title: "Staging Redis alert",
+            lane: "fyi",
+            priority: "normal",
+            audience: "team",
+          }),
+        );
+        h.triageQueue.push("{}");
+        const third = yield* heartbeat.runHeartbeatNow();
+        expect(third.inboxDeltaCount).toBeGreaterThanOrEqual(1);
+        expect(h.triagePrompts[h.triagePrompts.length - 1]).toContain("历史分诊校准");
+        expect(h.triagePrompts[h.triagePrompts.length - 1]).toContain(
+          "Production Redis latency warning",
+        );
       }).pipe(Effect.provide(h.fullLayer));
     },
   );
@@ -2075,6 +2108,73 @@ describe("PersonalHeartbeatService", () => {
         expect(h.inboxState.closedCalls.map((c) => c.id)).toEqual([1003]);
         expect(h.triagePrompts[1]).toContain("agentPolicy=auto");
         expect(h.triagePrompts[1]).toContain("agentPolicy=observe");
+      }).pipe(Effect.provide(h.fullLayer));
+    },
+  );
+
+  it.effect(
+    "sanitizes secrets in persisted reopen calibration titles and deduplicates same-tick reopenFeedback from triageCalibrations",
+    () => {
+      const h = makeHarness({});
+      return Effect.gen(function* () {
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+        const heartbeat = yield* PersonalHeartbeatService;
+
+        // Pre-seed an earlier calibration note (id=700) so triageCalibrations section is non-empty
+        yield* memory.setKv(
+          "inbox_triage_calibrations",
+          JSON.stringify([
+            {
+              key: "inbox:700",
+              inboxItemId: 700,
+              source: "github-assist",
+              lane: "fyi",
+              priority: "normal",
+              audience: "team",
+              title: "Earlier calibration note",
+              note: "Inbox 分诊校准：id=700 Earlier calibration note",
+              reopenedAt: "2026-04-19T08:00:00.000Z",
+              recordedAt: "2026-04-19T08:05:00.000Z",
+            },
+          ]),
+        );
+
+        const secretToken = "ghp_1234567890abcdefABCDEF1234567890abcd";
+        h.inboxState.reopenFeedback.push({
+          item: makeInboxItem({
+            id: 701,
+            source: "slack-assist",
+            title: `Leaked token ${secretToken} in alert`,
+            lane: "fyi",
+            priority: "normal",
+            audience: "team",
+          }),
+          eventId: 91,
+          reopenedAt: "2026-04-20T11:55:00.000Z",
+        });
+
+        h.triageQueue.push("{}");
+        const tick = yield* heartbeat.runHeartbeatNow();
+        expect(tick.reopenFeedbackCount).toBe(1);
+
+        // Persisted calibration note must redact the secret token
+        const rawCalibrations = yield* memory.getKv("inbox_triage_calibrations");
+        expect(rawCalibrations).toBeTruthy();
+        expect(rawCalibrations).not.toContain(secretToken);
+        const parsed = JSON.parse(rawCalibrations ?? "[]") as ReadonlyArray<{
+          readonly inboxItemId: number;
+          readonly title: string;
+        }>;
+        const saved701 = parsed.find((c) => c.inboxItemId === 701);
+        expect(saved701).toBeDefined();
+        expect(saved701?.title).not.toContain(secretToken);
+
+        // On the discovery tick, id=701 appears in reopenFeedback but NOT duplicated inside 历史分诊校准
+        const prompt = h.triagePrompts[0]!;
+        const calibrationSection = prompt.split("[历史分诊校准")[1]?.split("\n\n[")[0] ?? "";
+        expect(calibrationSection).toContain("id=700");
+        expect(calibrationSection).not.toContain("Leaked token");
+        expect(calibrationSection).not.toContain("slack-assist");
       }).pipe(Effect.provide(h.fullLayer));
     },
   );

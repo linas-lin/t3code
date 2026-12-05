@@ -11,8 +11,11 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { buildPersonalContextBlock, buildReadOnlyPreferencesBlock } from "./personalContext.ts";
-import { GLOBAL_MEMORY_SCOPE, derivePersonalPaths, toProjectSlug } from "./personalPaths.ts";
+import {
+  buildPersonalContextBlockDetailed,
+  buildReadOnlyPreferencesBlock,
+} from "./personalContext.ts";
+import { derivePersonalPaths } from "./personalPaths.ts";
 import { sanitizePersonalText } from "./personalSanitizer.ts";
 import { createPersonalStore } from "./personalStore.ts";
 import type {
@@ -29,6 +32,10 @@ import type {
   PersonalActivityRecord,
   PersonalActivityRefs,
   PersonalContextBuildInput,
+  PersonalLesson,
+  PersonalLessonListFilter,
+  PersonalLessonPatchInput,
+  PersonalLessonUpsertInput,
   PersonalMemoryOverview,
   PersonalState,
   PersonalStoreError,
@@ -59,6 +66,62 @@ export interface PersonalMemoryServiceShape {
     input: MemorySearchInput,
   ) => Effect.Effect<ReadonlyArray<MemorySearchMatch>, PersonalStoreError>;
   readonly addNote: (input: AddNoteInput) => Effect.Effect<AddNoteResult, PersonalStoreError>;
+  readonly listLessons: (
+    filter?: PersonalLessonListFilter,
+  ) => Effect.Effect<ReadonlyArray<PersonalLesson>, PersonalStoreError>;
+  readonly getLesson: (id: string) => Effect.Effect<PersonalLesson | null, PersonalStoreError>;
+  readonly upsertLesson: (
+    input: PersonalLessonUpsertInput,
+    reason?: string,
+  ) => Effect.Effect<
+    {
+      readonly lesson: PersonalLesson;
+      readonly path: string;
+      readonly redactedCount: number;
+      readonly created: boolean;
+      readonly deduplicated: boolean;
+    },
+    PersonalStoreError
+  >;
+  readonly updateLesson: (
+    id: string,
+    patch: PersonalLessonPatchInput,
+    reason?: string,
+  ) => Effect.Effect<
+    {
+      readonly lesson: PersonalLesson;
+      readonly path: string;
+      readonly updatedFiles: ReadonlyArray<string>;
+      readonly redactedCount: number;
+    } | null,
+    PersonalStoreError
+  >;
+  readonly archiveLesson: (
+    id: string,
+    reason?: string,
+  ) => Effect.Effect<PersonalLesson | null, PersonalStoreError>;
+  readonly restoreLesson: (
+    id: string,
+    reason?: string,
+  ) => Effect.Effect<PersonalLesson | null, PersonalStoreError>;
+  readonly deleteLesson: (
+    id: string,
+    reason?: string,
+  ) => Effect.Effect<
+    {
+      readonly deleted: boolean;
+      readonly updatedFiles: ReadonlyArray<string>;
+    },
+    PersonalStoreError
+  >;
+  readonly recordLessonHits: (
+    ids: ReadonlyArray<string>,
+    nowIso?: string,
+  ) => Effect.Effect<number, PersonalStoreError>;
+  readonly archiveStaleZeroHitLessons: (
+    cutoffIso: string,
+    nowIso?: string,
+  ) => Effect.Effect<ReadonlyArray<string>, PersonalStoreError>;
   readonly updateWorkingItem: (
     id: string,
     action: WorkingUpdateAction,
@@ -183,42 +246,31 @@ const make = Effect.gen(function* () {
       if (state.optOutThreadIds.includes(input.threadId)) {
         return "";
       }
-      const normalizedProjectSlug =
-        input.projectSlug !== undefined &&
-        input.projectSlug !== null &&
-        input.projectSlug.trim().length > 0
-          ? toProjectSlug(input.projectSlug)
-          : null;
-      const shouldReadProjectLesson =
-        normalizedProjectSlug !== null && normalizedProjectSlug !== GLOBAL_MEMORY_SCOPE;
 
-      const [guardrails, profile, personalTasks, globalLesson, projectLesson] = yield* Effect.all(
+      const [guardrails, profile, personalTasks, activeLessons] = yield* Effect.all(
         [
           store.readGuardrails(),
           store.readProfile(),
           store.listTasks(),
-          store.readLesson(GLOBAL_MEMORY_SCOPE),
-          shouldReadProjectLesson ? store.readLesson(normalizedProjectSlug) : Effect.succeed(""),
+          store.listLessons({ status: "active" }),
         ],
         { concurrency: "unbounded" },
       );
 
-      const lessons: Record<string, string> = {};
-      if (globalLesson.trim().length > 0) {
-        lessons[GLOBAL_MEMORY_SCOPE] = globalLesson;
-      }
-      if (shouldReadProjectLesson && projectLesson.trim().length > 0) {
-        lessons[normalizedProjectSlug] = projectLesson;
-      }
-
-      return buildPersonalContextBlock({
+      const built = buildPersonalContextBlockDetailed({
         input,
         isOptOut: false,
         guardrails,
         profile,
         personalTasks,
-        ...(Object.keys(lessons).length > 0 ? { lessons } : {}),
+        lessonItems: activeLessons,
       });
+
+      if (built.selectedLessonIds.length > 0) {
+        yield* store.recordLessonHits(built.selectedLessonIds, input.nowIso).pipe(Effect.ignore);
+      }
+
+      return built.text;
     }).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Failed to build personal turn context; degrading to empty block.", {
@@ -302,6 +354,7 @@ const make = Effect.gen(function* () {
               scope: result.scope,
               path: result.path,
               redactedCount: result.redactedCount,
+              ...(result.lessonId !== undefined ? { lessonId: result.lessonId } : {}),
             }),
             refsJson: hasRefs ? encodeUnknownJson(refs) : null,
           })
@@ -310,6 +363,104 @@ const make = Effect.gen(function* () {
       }),
     );
   });
+
+  const listLessons = Effect.fn("PersonalMemoryService.listLessons")(function* (
+    filter?: PersonalLessonListFilter,
+  ) {
+    yield* ensureReady();
+    return yield* store.listLessons(filter);
+  });
+
+  const getLesson = Effect.fn("PersonalMemoryService.getLesson")(function* (id: string) {
+    yield* ensureReady();
+    return yield* store.getLesson(id);
+  });
+
+  const upsertLesson = Effect.fn("PersonalMemoryService.upsertLesson")(function* (
+    input: PersonalLessonUpsertInput,
+    reason?: string,
+  ) {
+    return yield* writeLock.withPermit(
+      Effect.gen(function* () {
+        const result = yield* store.upsertLesson(input, reason);
+        initialized = true;
+        return result;
+      }),
+    );
+  });
+
+  const updateLesson = Effect.fn("PersonalMemoryService.updateLesson")(function* (
+    id: string,
+    patch: PersonalLessonPatchInput,
+    reason?: string,
+  ) {
+    return yield* writeLock.withPermit(
+      Effect.gen(function* () {
+        const result = yield* store.updateLesson(id, patch, reason);
+        initialized = true;
+        return result;
+      }),
+    );
+  });
+
+  const archiveLesson = Effect.fn("PersonalMemoryService.archiveLesson")(function* (
+    id: string,
+    reason?: string,
+  ) {
+    return yield* writeLock.withPermit(
+      Effect.gen(function* () {
+        const result = yield* store.archiveLesson(id, reason);
+        initialized = true;
+        return result;
+      }),
+    );
+  });
+
+  const restoreLesson = Effect.fn("PersonalMemoryService.restoreLesson")(function* (
+    id: string,
+    reason?: string,
+  ) {
+    return yield* writeLock.withPermit(
+      Effect.gen(function* () {
+        const result = yield* store.restoreLesson(id, reason);
+        initialized = true;
+        return result;
+      }),
+    );
+  });
+
+  const deleteLesson = Effect.fn("PersonalMemoryService.deleteLesson")(function* (
+    id: string,
+    reason?: string,
+  ) {
+    return yield* writeLock.withPermit(
+      Effect.gen(function* () {
+        const result = yield* store.deleteLesson(id, reason);
+        initialized = true;
+        return result;
+      }),
+    );
+  });
+
+  const recordLessonHits = Effect.fn("PersonalMemoryService.recordLessonHits")(function* (
+    ids: ReadonlyArray<string>,
+    nowIso?: string,
+  ) {
+    yield* ensureReady();
+    return yield* store.recordLessonHits(ids, nowIso);
+  });
+
+  const archiveStaleZeroHitLessons = Effect.fn("PersonalMemoryService.archiveStaleZeroHitLessons")(
+    function* (cutoffIso: string, nowIso?: string) {
+      return yield* writeLock.withPermit(
+        Effect.gen(function* () {
+          const result = yield* store.archiveStaleZeroHitLessons(cutoffIso, nowIso);
+          initialized = true;
+          return result;
+        }),
+      );
+    },
+  );
 
   const updateWorkingItem = Effect.fn("PersonalMemoryService.updateWorkingItem")(function* (
     id: string,
@@ -545,6 +696,15 @@ const make = Effect.gen(function* () {
     readReadOnlyPreferences,
     searchMemory,
     addNote,
+    listLessons,
+    getLesson,
+    upsertLesson,
+    updateLesson,
+    archiveLesson,
+    restoreLesson,
+    deleteLesson,
+    recordLessonHits,
+    archiveStaleZeroHitLessons,
     updateWorkingItem,
     snoozeWorkingItem,
     listDueReminders,

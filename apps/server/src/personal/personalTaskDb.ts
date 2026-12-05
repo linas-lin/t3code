@@ -20,6 +20,12 @@ import type {
   PersonalActivityListResult,
   PersonalActivityOutcome,
   PersonalActivityRecord,
+  PersonalLesson,
+  PersonalLessonListFilter,
+  PersonalLessonPatchInput,
+  PersonalLessonSource,
+  PersonalLessonStatus,
+  PersonalLessonUpsertInput,
   PersonalTask,
   PersonalTaskActionKind,
   PersonalTaskListFilter,
@@ -180,6 +186,34 @@ interface CountRow {
   count: number;
 }
 
+interface PersonalLessonRow {
+  id: string;
+  scope: string;
+  title: string;
+  body: string;
+  keywords_json: string;
+  source: string;
+  status: string;
+  hit_count: number;
+  last_hit_at: string | null;
+  source_thread_ids_json: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UpsertPersonalLessonDetailedResult {
+  readonly lesson: PersonalLesson;
+  readonly redactedCount: number;
+  readonly created: boolean;
+  readonly deduplicated: boolean;
+}
+
+export interface UpdatePersonalLessonDetailedResult {
+  readonly lesson: PersonalLesson;
+  readonly previousScope: string;
+  readonly redactedCount: number;
+}
+
 export interface PersonalTaskStatusUpdateOptions {
   readonly reminded?: boolean | undefined;
   readonly remindAt?: string | null | undefined;
@@ -230,6 +264,27 @@ export interface PersonalTaskDb {
   readonly getHeartbeatStats: (nowIso: string, recentLimit?: number) => HeartbeatStatsSummary;
   readonly recordActivity: (input: PersonalActivityInput, nowIso: string) => PersonalActivityRecord;
   readonly listActivities: (filter?: PersonalActivityListFilter) => PersonalActivityListResult;
+  readonly listLessons: (filter?: PersonalLessonListFilter) => ReadonlyArray<PersonalLesson>;
+  readonly getLesson: (id: string) => PersonalLesson | null;
+  readonly upsertLesson: (input: PersonalLessonUpsertInput, nowIso: string) => PersonalLesson;
+  readonly upsertLessonDetailed: (
+    input: PersonalLessonUpsertInput,
+    nowIso: string,
+  ) => UpsertPersonalLessonDetailedResult;
+  readonly updateLesson: (
+    id: string,
+    patch: PersonalLessonPatchInput,
+    nowIso: string,
+  ) => PersonalLesson | null;
+  readonly updateLessonDetailed: (
+    id: string,
+    patch: PersonalLessonPatchInput,
+    nowIso: string,
+  ) => UpdatePersonalLessonDetailedResult | null;
+  readonly deleteLesson: (id: string) => boolean;
+  readonly recordLessonHits: (ids: ReadonlyArray<string>, nowIso: string) => number;
+  readonly archiveStaleZeroHitLessons: (cutoffIso: string, nowIso: string) => ReadonlyArray<string>;
+  readonly runInTransaction: <T>(fn: () => T) => T;
   readonly getKv: (key: string) => string | null;
   readonly setKv: (key: string, value: string, nowIso: string) => void;
   readonly close: () => void;
@@ -450,6 +505,229 @@ function rowToActivityRecord(row: PersonalActivityRow): PersonalActivityRecord {
     durationMs: row.duration_ms ?? 0,
     error: row.error ?? null,
   };
+}
+
+function normalizeLessonStatus(value: string | undefined): PersonalLessonStatus {
+  return value === "archived" ? "archived" : "active";
+}
+
+function normalizeLessonSource(value: string | undefined): PersonalLessonSource {
+  switch (value) {
+    case "user":
+    case "agent":
+    case "reflection":
+    case "migrated_md":
+      return value;
+    default:
+      return "user";
+  }
+}
+
+function rowToPersonalLesson(row: PersonalLessonRow): PersonalLesson {
+  return {
+    id: row.id,
+    scope: normalizeMemoryScope(row.scope),
+    title: row.title,
+    body: row.body,
+    keywords: [...parseJsonStringArray(row.keywords_json)],
+    source: normalizeLessonSource(row.source),
+    status: normalizeLessonStatus(row.status),
+    hitCount: Math.max(0, Math.trunc(row.hit_count ?? 0)),
+    lastHitAt: row.last_hit_at ?? null,
+    sourceThreadIds: [...parseJsonStringArray(row.source_thread_ids_json)],
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+const MAX_LESSON_TITLE_CHARS = 120;
+const DERIVED_TITLE_MAX_CHARS = 56;
+const LESSON_BOLD_PREFIX_RE =
+  /^\*\*([^*\n]{1,120})\*\*(?:\s*(?:\[\d{4}-\d{2}-\d{2}\])?\s*[:：\-—]\s*|\s+)([\s\S]*)$/;
+const LESSON_COLON_PREFIX_RE = /^([^:：\n]{2,56})[:：]\s+([\s\S]+)$/;
+const LESSON_TRAILING_DATE_RE = /\s*\[(\d{4}-\d{2}-\d{2})\]\s*$/;
+
+export function extractLessonKeywords(title: string, body = ""): ReadonlyArray<string> {
+  return extractFallbackKeywords(title, body);
+}
+
+export function deriveLessonTitleAndBody(input: {
+  readonly title?: string | undefined;
+  readonly body: string;
+}): { readonly title: string; readonly body: string } {
+  const rawBody = input.body.replace(/\r\n/g, "\n").trim();
+  const explicitTitle = input.title?.replace(/\s+/g, " ").trim() ?? "";
+
+  if (explicitTitle.length > 0) {
+    const clampedTitle =
+      explicitTitle.length <= MAX_LESSON_TITLE_CHARS
+        ? explicitTitle
+        : `${explicitTitle.slice(0, MAX_LESSON_TITLE_CHARS - 1).trimEnd()}…`;
+    return {
+      title: clampedTitle,
+      body: rawBody || clampedTitle,
+    };
+  }
+
+  const boldMatch = LESSON_BOLD_PREFIX_RE.exec(rawBody);
+  if (boldMatch) {
+    const candidateTitle = (boldMatch[1] ?? "").replace(/\s+/g, " ").trim();
+    const restBody = (boldMatch[2] ?? "").trim();
+    if (candidateTitle.length > 0) {
+      return {
+        title:
+          candidateTitle.length <= MAX_LESSON_TITLE_CHARS
+            ? candidateTitle
+            : `${candidateTitle.slice(0, MAX_LESSON_TITLE_CHARS - 1).trimEnd()}…`,
+        body: restBody.length > 0 ? restBody : candidateTitle,
+      };
+    }
+  }
+
+  const colonMatch = LESSON_COLON_PREFIX_RE.exec(rawBody);
+  if (colonMatch) {
+    const candidateTitle = (colonMatch[1] ?? "").replace(/\s+/g, " ").trim();
+    const restBody = (colonMatch[2] ?? "").trim();
+    const looksLikeUrl = /https?$/i.test(candidateTitle);
+    if (!looksLikeUrl && candidateTitle.length > 0 && restBody.length > 0) {
+      return {
+        title: candidateTitle,
+        body: restBody,
+      };
+    }
+  }
+
+  const strippedDate = rawBody.replace(LESSON_TRAILING_DATE_RE, "").trim();
+  const firstLine = (strippedDate.split("\n")[0] ?? strippedDate).replace(/\s+/g, " ").trim();
+  const clause = (firstLine.split(/(?:[。；]|(?:\.\s+|;\s+))/)[0] ?? firstLine).trim();
+  const derivedSource = clause.length >= 4 ? clause : firstLine;
+  const derivedTitle =
+    derivedSource.length <= DERIVED_TITLE_MAX_CHARS
+      ? derivedSource
+      : `${derivedSource.slice(0, DERIVED_TITLE_MAX_CHARS - 1).trimEnd()}…`;
+
+  return {
+    title: derivedTitle || "Lesson",
+    body: rawBody || derivedTitle || "Lesson",
+  };
+}
+
+function normalizeLessonCompareKey(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[`*_~#[\]()（）【】"'“”‘’]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function lessonTokenSet(title: string, body: string): Set<string> {
+  const combined = `${title} ${body}`.toLowerCase();
+  const tokens = new Set<string>();
+  for (const match of combined.matchAll(/[a-z0-9][a-z0-9_./:-]{1,40}/g)) {
+    const token = match[0].replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "");
+    if (token.length >= 2 && !ENGLISH_STOP_WORDS.has(token)) {
+      tokens.add(token);
+    }
+  }
+  for (const match of combined.matchAll(/[\u4e00-\u9fff]{2,}/g)) {
+    const run = match[0];
+    for (let i = 0; i < run.length - 1; i += 1) {
+      const gram = run.slice(i, i + 2);
+      if (!CJK_STOP_PHRASES.has(gram)) {
+        tokens.add(gram);
+      }
+    }
+  }
+  return tokens;
+}
+
+function isNearDuplicateLesson(
+  existing: PersonalLesson,
+  candidateTitle: string,
+  candidateBody: string,
+): boolean {
+  const existingBodyKey = normalizeLessonCompareKey(existing.body);
+  const candidateBodyKey = normalizeLessonCompareKey(candidateBody);
+  if (existingBodyKey.length > 0 && existingBodyKey === candidateBodyKey) {
+    return true;
+  }
+
+  const existingTitleKey = normalizeLessonCompareKey(existing.title);
+  const candidateTitleKey = normalizeLessonCompareKey(candidateTitle);
+  if (
+    existingTitleKey.length >= 4 &&
+    existingTitleKey === candidateTitleKey &&
+    (existingBodyKey.includes(candidateBodyKey) || candidateBodyKey.includes(existingBodyKey))
+  ) {
+    return true;
+  }
+
+  const aTokens = lessonTokenSet(existing.title, existing.body);
+  const bTokens = lessonTokenSet(candidateTitle, candidateBody);
+  if (aTokens.size < 3 || bTokens.size < 3) {
+    return false;
+  }
+  let intersection = 0;
+  for (const token of aTokens) {
+    if (bTokens.has(token)) {
+      intersection += 1;
+    }
+  }
+  const union = aTokens.size + bTokens.size - intersection;
+  const jaccard = union > 0 ? intersection / union : 0;
+  if (jaccard >= 0.8) {
+    return true;
+  }
+  if (existingTitleKey.length >= 4 && existingTitleKey === candidateTitleKey && jaccard >= 0.5) {
+    return true;
+  }
+  return false;
+}
+
+function writeLessonRow(db: NodeSqlite.DatabaseSync, lesson: PersonalLesson): void {
+  db.prepare(
+    `
+    INSERT INTO personal_lessons (
+      id,
+      scope,
+      title,
+      body,
+      keywords_json,
+      source,
+      status,
+      hit_count,
+      last_hit_at,
+      source_thread_ids_json,
+      created_at,
+      updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      scope = excluded.scope,
+      title = excluded.title,
+      body = excluded.body,
+      keywords_json = excluded.keywords_json,
+      source = excluded.source,
+      status = excluded.status,
+      hit_count = excluded.hit_count,
+      last_hit_at = excluded.last_hit_at,
+      source_thread_ids_json = excluded.source_thread_ids_json,
+      created_at = excluded.created_at,
+      updated_at = excluded.updated_at
+  `,
+  ).run(
+    lesson.id,
+    lesson.scope,
+    lesson.title,
+    lesson.body,
+    JSON.stringify(lesson.keywords),
+    lesson.source,
+    lesson.status,
+    lesson.hitCount,
+    lesson.lastHitAt,
+    JSON.stringify(lesson.sourceThreadIds),
+    lesson.createdAt,
+    lesson.updatedAt,
+  );
 }
 
 function rowToPersonalTask(row: PersonalTaskRow): PersonalTask {
@@ -820,6 +1098,27 @@ function initializeSchema(db: NodeSqlite.DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS idx_personal_activity_log_kind
       ON personal_activity_log (kind, id DESC);
+
+    CREATE TABLE IF NOT EXISTS personal_lessons (
+      id TEXT PRIMARY KEY,
+      scope TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      keywords_json TEXT NOT NULL DEFAULT '[]',
+      source TEXT NOT NULL DEFAULT 'user',
+      status TEXT NOT NULL DEFAULT 'active',
+      hit_count INTEGER NOT NULL DEFAULT 0,
+      last_hit_at TEXT,
+      source_thread_ids_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_personal_lessons_scope_status_updated
+      ON personal_lessons (scope, status, updated_at DESC);
+
+    CREATE INDEX IF NOT EXISTS idx_personal_lessons_status_hits_updated
+      ON personal_lessons (status, hit_count, updated_at);
   `);
 }
 
@@ -1764,6 +2063,344 @@ export function createPersonalTaskDb(dbPath: string): PersonalTaskDb {
     };
   };
 
+  let lessonIdSeq = 0;
+  const generateLessonId = (nowIso: string): string => {
+    const tsMs = parseTimestampMs(nowIso) ?? DateTime.toEpochMillis(DateTime.nowUnsafe());
+    const tsPart = Math.max(0, Math.trunc(tsMs)).toString(36);
+    const conn = ensureDb();
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      lessonIdSeq += 1;
+      const suffix =
+        attempt === 0
+          ? lessonIdSeq.toString(36)
+          : `${lessonIdSeq.toString(36)}${NodeCrypto.randomBytes(2).toString("hex")}`;
+      const candidate = `l-${tsPart}-${suffix}`;
+      const exists = conn.prepare("SELECT 1 FROM personal_lessons WHERE id = ?").get(candidate);
+      if (!exists) {
+        return candidate;
+      }
+    }
+    return `l-${tsPart}-${NodeCrypto.randomBytes(4).toString("hex")}`;
+  };
+
+  const getLesson = (id: string): PersonalLesson | null => {
+    const trimmed = id.trim();
+    if (!trimmed) return null;
+    const row = ensureDb().prepare("SELECT * FROM personal_lessons WHERE id = ?").get(trimmed) as
+      | PersonalLessonRow
+      | undefined;
+    return row ? rowToPersonalLesson(row) : null;
+  };
+
+  const listLessons = (filter?: PersonalLessonListFilter): ReadonlyArray<PersonalLesson> => {
+    const where: Array<string> = [];
+    const params: Array<string | number> = [];
+
+    if (filter?.scope !== undefined && filter.scope !== null && filter.scope.trim().length > 0) {
+      where.push("scope = ?");
+      params.push(normalizeMemoryScope(filter.scope));
+    }
+
+    if (filter?.status !== undefined && filter.status !== "all") {
+      const statuses = Array.isArray(filter.status) ? filter.status : [filter.status];
+      if (statuses.length === 0) {
+        return [];
+      }
+      where.push(`status IN (${statuses.map(() => "?").join(", ")})`);
+      params.push(...statuses);
+    }
+
+    const whereClause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const hasLimit =
+      filter?.limit !== undefined && Number.isFinite(filter.limit) && filter.limit > 0;
+    const limitClause = hasLimit ? "LIMIT ?" : "";
+    if (hasLimit) {
+      params.push(Math.max(1, Math.trunc(filter.limit!)));
+    }
+
+    const rows = ensureDb()
+      .prepare(
+        `
+        SELECT * FROM personal_lessons
+        ${whereClause}
+        ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END ASC, updated_at DESC, id ASC
+        ${limitClause}
+      `,
+      )
+      .all(...params) as unknown as Array<PersonalLessonRow>;
+
+    return rows.map(rowToPersonalLesson);
+  };
+
+  const upsertLessonDetailed = (
+    input: PersonalLessonUpsertInput,
+    nowIso: string,
+  ): UpsertPersonalLessonDetailedResult => {
+    const conn = ensureDb();
+    let redactedCount = 0;
+
+    const sanitizedBody = sanitizePersonalText(input.body.replace(/\r\n/g, "\n").trim());
+    redactedCount += sanitizedBody.redactedCount;
+
+    const sanitizedTitleInput =
+      input.title !== undefined && input.title.trim().length > 0
+        ? sanitizePersonalText(input.title.trim())
+        : null;
+    if (sanitizedTitleInput !== null) {
+      redactedCount += sanitizedTitleInput.redactedCount;
+    }
+
+    const derived = deriveLessonTitleAndBody({
+      title: sanitizedTitleInput?.text,
+      body: sanitizedBody.text,
+    });
+
+    const scope = normalizeMemoryScope(input.scope);
+    const sanitizedExplicitKeywords: Array<string> = [];
+    for (const rawKeyword of input.keywords ?? []) {
+      const trimmed = rawKeyword.trim();
+      if (!trimmed) continue;
+      const clean = sanitizePersonalText(trimmed);
+      redactedCount += clean.redactedCount;
+      if (clean.text.length > 0) {
+        sanitizedExplicitKeywords.push(clean.text);
+      }
+    }
+
+    const explicitId = input.id?.trim();
+    let existing: PersonalLesson | null = explicitId ? getLesson(explicitId) : null;
+    let deduplicated = false;
+
+    if (existing === null && !explicitId) {
+      const activeInScope = listLessons({ scope, status: "active" });
+      const matched = activeInScope.find((candidate) =>
+        isNearDuplicateLesson(candidate, derived.title, derived.body),
+      );
+      if (matched !== undefined) {
+        existing = matched;
+        deduplicated = true;
+      }
+    }
+
+    const nextKeywords =
+      sanitizedExplicitKeywords.length > 0
+        ? dedupeStrings([
+            ...sanitizedExplicitKeywords,
+            ...(existing ? existing.keywords : []),
+          ]).slice(0, 12)
+        : existing && existing.keywords.length > 0
+          ? dedupeStrings([
+              ...existing.keywords,
+              ...extractLessonKeywords(derived.title, derived.body),
+            ]).slice(0, 12)
+          : extractLessonKeywords(derived.title, derived.body);
+
+    const nextThreadIds = dedupeStrings([
+      ...(existing?.sourceThreadIds ?? []),
+      ...(input.sourceThreadIds ?? []),
+    ]);
+
+    const lesson: PersonalLesson = {
+      id:
+        existing?.id ??
+        (explicitId && explicitId.length > 0 ? explicitId : generateLessonId(nowIso)),
+      scope: existing && !explicitId ? existing.scope : scope,
+      title: derived.title,
+      body: derived.body,
+      keywords: [...nextKeywords],
+      source: existing?.source ?? normalizeLessonSource(input.source),
+      status:
+        input.status !== undefined
+          ? normalizeLessonStatus(input.status)
+          : (existing?.status ?? "active"),
+      hitCount: existing?.hitCount ?? 0,
+      lastHitAt: existing?.lastHitAt ?? null,
+      sourceThreadIds: [...nextThreadIds],
+      createdAt:
+        existing?.createdAt ??
+        (input.createdAt !== undefined && input.createdAt.trim().length > 0
+          ? input.createdAt.trim()
+          : nowIso),
+      updatedAt:
+        input.updatedAt !== undefined && input.updatedAt.trim().length > 0
+          ? input.updatedAt.trim()
+          : nowIso,
+    };
+
+    writeLessonRow(conn, lesson);
+    return {
+      lesson,
+      redactedCount,
+      created: existing === null,
+      deduplicated,
+    };
+  };
+
+  const upsertLesson = (input: PersonalLessonUpsertInput, nowIso: string): PersonalLesson =>
+    upsertLessonDetailed(input, nowIso).lesson;
+
+  const updateLessonDetailed = (
+    id: string,
+    patch: PersonalLessonPatchInput,
+    nowIso: string,
+  ): UpdatePersonalLessonDetailedResult | null => {
+    const existing = getLesson(id);
+    if (existing === null) {
+      return null;
+    }
+
+    let redactedCount = 0;
+    let nextTitle = existing.title;
+    if (patch.title !== undefined) {
+      const sanitized = sanitizePersonalText(patch.title.replace(/\s+/g, " ").trim());
+      redactedCount += sanitized.redactedCount;
+      if (sanitized.text.length > 0) {
+        nextTitle =
+          sanitized.text.length <= MAX_LESSON_TITLE_CHARS
+            ? sanitized.text
+            : `${sanitized.text.slice(0, MAX_LESSON_TITLE_CHARS - 1).trimEnd()}…`;
+      }
+    }
+
+    let nextBody = existing.body;
+    if (patch.body !== undefined) {
+      const sanitized = sanitizePersonalText(patch.body.replace(/\r\n/g, "\n").trim());
+      redactedCount += sanitized.redactedCount;
+      if (sanitized.text.length > 0) {
+        nextBody = sanitized.text;
+      }
+    }
+
+    let nextKeywords = existing.keywords;
+    if (patch.keywords !== undefined) {
+      const cleaned: Array<string> = [];
+      for (const rawKeyword of patch.keywords) {
+        const trimmed = rawKeyword.trim();
+        if (!trimmed) continue;
+        const clean = sanitizePersonalText(trimmed);
+        redactedCount += clean.redactedCount;
+        if (clean.text.length > 0) {
+          cleaned.push(clean.text);
+        }
+      }
+      nextKeywords = dedupeStrings(cleaned).slice(0, 12);
+    } else if (patch.title !== undefined || patch.body !== undefined) {
+      nextKeywords =
+        existing.keywords.length > 0
+          ? existing.keywords
+          : extractLessonKeywords(nextTitle, nextBody);
+    }
+
+    const nextScope =
+      patch.scope !== undefined && patch.scope !== null && patch.scope.trim().length > 0
+        ? normalizeMemoryScope(patch.scope)
+        : existing.scope;
+
+    const nextSourceThreadIds =
+      patch.sourceThreadIds !== undefined
+        ? dedupeStrings([...existing.sourceThreadIds, ...patch.sourceThreadIds])
+        : existing.sourceThreadIds;
+
+    const updated: PersonalLesson = {
+      ...existing,
+      scope: nextScope,
+      title: nextTitle,
+      body: nextBody,
+      keywords: [...nextKeywords],
+      source: patch.source !== undefined ? normalizeLessonSource(patch.source) : existing.source,
+      status: patch.status !== undefined ? normalizeLessonStatus(patch.status) : existing.status,
+      sourceThreadIds: [...nextSourceThreadIds],
+      updatedAt: nowIso,
+    };
+
+    writeLessonRow(ensureDb(), updated);
+    return {
+      lesson: updated,
+      previousScope: existing.scope,
+      redactedCount,
+    };
+  };
+
+  const updateLesson = (
+    id: string,
+    patch: PersonalLessonPatchInput,
+    nowIso: string,
+  ): PersonalLesson | null => updateLessonDetailed(id, patch, nowIso)?.lesson ?? null;
+
+  const deleteLesson = (id: string): boolean => {
+    const trimmed = id.trim();
+    if (!trimmed) return false;
+    const res = ensureDb().prepare("DELETE FROM personal_lessons WHERE id = ?").run(trimmed);
+    return Number(res.changes) > 0;
+  };
+
+  const recordLessonHits = (ids: ReadonlyArray<string>, nowIso: string): number => {
+    const uniqueIds = dedupeStrings(ids);
+    if (uniqueIds.length === 0) {
+      return 0;
+    }
+    const conn = ensureDb();
+    const stmt = conn.prepare(
+      `
+      UPDATE personal_lessons
+      SET hit_count = hit_count + 1,
+          last_hit_at = ?
+      WHERE id = ? AND status = 'active'
+    `,
+    );
+    let updatedCount = 0;
+    conn.exec("BEGIN IMMEDIATE");
+    try {
+      for (const id of uniqueIds) {
+        const res = stmt.run(nowIso, id);
+        updatedCount += Number(res.changes);
+      }
+      conn.exec("COMMIT");
+    } catch (error) {
+      conn.exec("ROLLBACK");
+      throw error;
+    }
+    return updatedCount;
+  };
+
+  const archiveStaleZeroHitLessons = (cutoffIso: string, nowIso: string): ReadonlyArray<string> => {
+    const conn = ensureDb();
+    const rows = conn
+      .prepare(
+        `
+        SELECT id FROM personal_lessons
+        WHERE status = 'active' AND hit_count = 0 AND updated_at < ?
+        ORDER BY updated_at ASC, id ASC
+      `,
+      )
+      .all(cutoffIso) as unknown as Array<{ readonly id: string }>;
+
+    if (rows.length === 0) {
+      return [];
+    }
+
+    const ids = rows.map((row) => row.id);
+    const stmt = conn.prepare(
+      `
+      UPDATE personal_lessons
+      SET status = 'archived',
+          updated_at = ?
+      WHERE id = ? AND status = 'active' AND hit_count = 0
+    `,
+    );
+    conn.exec("BEGIN IMMEDIATE");
+    try {
+      for (const id of ids) {
+        stmt.run(nowIso, id);
+      }
+      conn.exec("COMMIT");
+    } catch (error) {
+      conn.exec("ROLLBACK");
+      throw error;
+    }
+    return ids;
+  };
+
   const getKv = (key: string): string | null => {
     const row = ensureDb().prepare("SELECT value FROM personal_kv WHERE key = ?").get(key) as
       | KvRow
@@ -1783,6 +2420,49 @@ export function createPersonalTaskDb(dbPath: string): PersonalTaskDb {
       `,
       )
       .run(key, value, nowIso);
+  };
+
+  let transactionDepth = 0;
+
+  const runInTransaction = <T>(fn: () => T): T => {
+    const conn = ensureDb();
+    if (transactionDepth === 0) {
+      conn.exec("BEGIN IMMEDIATE");
+      transactionDepth += 1;
+      try {
+        const result = fn();
+        conn.exec("COMMIT");
+        return result;
+      } catch (error) {
+        try {
+          conn.exec("ROLLBACK");
+        } catch {
+          // Ignore rollback error if transaction was already aborted by SQLite.
+        }
+        throw error;
+      } finally {
+        transactionDepth -= 1;
+      }
+    }
+
+    const savepointName = `sp_personal_${transactionDepth}`;
+    conn.exec(`SAVEPOINT ${savepointName}`);
+    transactionDepth += 1;
+    try {
+      const result = fn();
+      conn.exec(`RELEASE SAVEPOINT ${savepointName}`);
+      return result;
+    } catch (error) {
+      try {
+        conn.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+        conn.exec(`RELEASE SAVEPOINT ${savepointName}`);
+      } catch {
+        // Ignore savepoint rollback errors on already-aborted transactions.
+      }
+      throw error;
+    } finally {
+      transactionDepth -= 1;
+    }
   };
 
   const close = (): void => {
@@ -1811,6 +2491,16 @@ export function createPersonalTaskDb(dbPath: string): PersonalTaskDb {
     getHeartbeatStats,
     recordActivity,
     listActivities,
+    listLessons,
+    getLesson,
+    upsertLesson,
+    upsertLessonDetailed,
+    updateLesson,
+    updateLessonDetailed,
+    deleteLesson,
+    recordLessonHits,
+    archiveStaleZeroHitLessons,
+    runInTransaction,
     getKv,
     setKv,
     close,

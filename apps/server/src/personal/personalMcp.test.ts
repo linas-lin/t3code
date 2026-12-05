@@ -594,12 +594,13 @@ describe("personalMcp", () => {
       }).pipe(Effect.provide(makeUnavailablePersonalTestLayer())),
   );
 
-  it.effect("registers all 9 tools without anthropic/alwaysLoad and with expected hints", () =>
+  it.effect("registers all 10 tools without anthropic/alwaysLoad and with expected hints", () =>
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
       const byName = new Map(server.tools.map(({ tool }) => [tool.name, tool]));
       expect([...byName.keys()].toSorted()).toEqual([
         "personal_heartbeat_stats",
+        "personal_lesson_update",
         "personal_memory_note",
         "personal_memory_search",
         "personal_reflect_now",
@@ -612,12 +613,138 @@ describe("personalMcp", () => {
 
       for (const tool of byName.values()) {
         expect(tool._meta?.["anthropic/alwaysLoad"]).toBeUndefined();
-        expect(tool.annotations?.destructiveHint).toBe(false);
+        expect(tool.annotations?.destructiveHint).toBe(tool.name === "personal_lesson_update");
       }
       expect(byName.get("personal_memory_search")?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get("personal_tasks_list")?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get("personal_heartbeat_stats")?.annotations?.readOnlyHint).toBe(true);
     }).pipe(Effect.provide(makeUnavailablePersonalTestLayer())),
+  );
+
+  it.effect(
+    "personal_memory_note (lesson) and personal_lesson_update support structured CRUD and respect opt-out",
+    () =>
+      Effect.gen(function* () {
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+
+        const createdCall = yield* callTool("personal_memory_note", {
+          target: "lesson",
+          scope: "t3code",
+          title: "SQLite WAL checkpoints",
+          keywords: ["sqlite", "wal", "checkpoint"],
+          content: "Always close test SQLite connections before removing temp directories.",
+        });
+        expect(createdCall.result.isError).not.toBe(true);
+        const createdPayload = createdCall.payload as {
+          readonly lessonId: string | null;
+          readonly workingId: string | null;
+          readonly target: string;
+        };
+        expect(createdPayload.target).toBe("lesson");
+        expect(createdPayload.workingId).toBeNull();
+        expect(createdPayload.lessonId).toBeTruthy();
+
+        const lessonId = createdPayload.lessonId!;
+        const stored = yield* memory.getLesson(lessonId);
+        expect(stored?.title).toBe("SQLite WAL checkpoints");
+        expect(stored?.keywords).toEqual(["sqlite", "wal", "checkpoint"]);
+        expect(stored?.status).toBe("active");
+        expect(stored?.source).toBe("agent");
+        expect(stored?.sourceThreadIds).toEqual([callerThreadId]);
+
+        // Also create a user-sourced lesson without callerThreadId and verify personal_lesson_update appends callerThreadId
+        const seededUserLesson = yield* memory.upsertLesson({
+          scope: "t3code",
+          title: "Seeded user lesson",
+          body: "Initial body",
+          source: "user",
+          sourceThreadIds: ["t-origin"],
+        });
+        const seededUpdate = yield* callTool("personal_lesson_update", {
+          id: seededUserLesson.lesson.id,
+          action: "update",
+          body: "Updated by agent tool",
+        });
+        expect(seededUpdate.result.isError).not.toBe(true);
+        expect((yield* memory.getLesson(seededUserLesson.lesson.id))?.sourceThreadIds).toEqual([
+          "t-origin",
+          callerThreadId,
+        ]);
+
+        const updatedCall = yield* callTool("personal_lesson_update", {
+          id: lessonId,
+          action: "update",
+          title: "SQLite WAL cleanup",
+          body: "Close SQLite handles before rmSync in Vitest teardown.",
+          keywords: ["sqlite", "vitest"],
+        });
+        expect(updatedCall.result.isError).not.toBe(true);
+        expect(updatedCall.payload).toMatchObject({
+          found: true,
+          action: "update",
+          deleted: false,
+          lesson: {
+            id: lessonId,
+            title: "SQLite WAL cleanup",
+            keywords: ["sqlite", "vitest"],
+          },
+        });
+
+        const archivedCall = yield* callTool("personal_lesson_update", {
+          id: lessonId,
+          action: "archive",
+        });
+        expect(archivedCall.result.isError).not.toBe(true);
+        expect(archivedCall.payload).toMatchObject({
+          found: true,
+          action: "archive",
+          lesson: { id: lessonId, status: "archived" },
+        });
+
+        const restoredCall = yield* callTool("personal_lesson_update", {
+          id: lessonId,
+          action: "restore",
+        });
+        expect(restoredCall.result.isError).not.toBe(true);
+        expect(restoredCall.payload).toMatchObject({
+          found: true,
+          action: "restore",
+          lesson: { id: lessonId, status: "active" },
+        });
+
+        const missingCall = yield* callTool("personal_lesson_update", {
+          id: "l-does-not-exist",
+          action: "archive",
+        });
+        expect(missingCall.result.isError).not.toBe(true);
+        expect(missingCall.payload).toMatchObject({
+          found: false,
+          action: "archive",
+          lesson: null,
+        });
+
+        // Opt-out privacy blocks personal_lesson_update
+        yield* memory.setThreadOptOut(callerThreadId, true);
+        const blockedCall = yield* callTool("personal_lesson_update", {
+          id: lessonId,
+          action: "archive",
+        });
+        expect(blockedCall.result.isError).toBe(true);
+        yield* memory.setThreadOptOut(callerThreadId, false);
+
+        const deletedCall = yield* callTool("personal_lesson_update", {
+          id: lessonId,
+          action: "delete",
+        });
+        expect(deletedCall.result.isError).not.toBe(true);
+        expect(deletedCall.payload).toMatchObject({
+          found: true,
+          action: "delete",
+          deleted: true,
+          lesson: null,
+        });
+        expect(yield* memory.getLesson(lessonId)).toBeNull();
+      }).pipe(Effect.provide(makePersonalTestLayer())),
   );
 
   it.effect(

@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  createPersonalLesson,
+  deletePersonalLesson,
   fetchPersonalActivities,
+  fetchPersonalLessons,
   fetchPersonalTasks,
   requestPersonalApiJson,
+  updatePersonalLesson,
 } from "./personalApiClient";
 
 function installTestBrowser(url = "http://127.0.0.1:3773/") {
@@ -124,5 +128,68 @@ describe("personalApiClient query string encoding", () => {
     expect(parsed.pathname).toBe("/api/personal/activity");
     expect(parsed.searchParams.get("includeNoop")).toBe("false");
     expect(parsed.searchParams.get("scope")).toBe("my repo");
+  });
+
+  it("calls structured lessons endpoints (list, create, update, delete) with proper methods and paths", async () => {
+    const sampleLesson = {
+      id: "l-abc-1",
+      scope: "t3code",
+      title: "SQLite WAL",
+      body: "Close handles before cleanup.",
+      keywords: ["sqlite"],
+      source: "user" as const,
+      status: "active" as const,
+      hitCount: 0,
+      lastHitAt: null,
+      sourceThreadIds: [],
+      createdAt: "2026-11-26T10:00:00.000Z",
+      updatedAt: "2026-11-26T10:00:00.000Z",
+    };
+
+    fetchMock
+      .mockResolvedValueOnce(makeOkJsonResponse({ enabled: true, lessons: [sampleLesson] }))
+      .mockResolvedValueOnce(
+        makeOkJsonResponse({
+          lesson: sampleLesson,
+          created: true,
+          deduplicated: false,
+          redactedCount: 0,
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeOkJsonResponse({
+          lesson: { ...sampleLesson, status: "archived" },
+          redactedCount: 0,
+        }),
+      )
+      .mockResolvedValueOnce(makeOkJsonResponse({ deleted: true, id: sampleLesson.id }));
+
+    const listed = await fetchPersonalLessons({ scope: "t3code", status: "active" });
+    expect(listed.lessons).toHaveLength(1);
+    const listUrl = new URL(String(fetchMock.mock.calls[0]?.[0]));
+    expect(listUrl.pathname).toBe("/api/personal/lessons");
+    expect(listUrl.searchParams.get("scope")).toBe("t3code");
+    expect(listUrl.searchParams.get("status")).toBe("active");
+
+    await createPersonalLesson({
+      scope: "t3code",
+      title: "SQLite WAL",
+      body: "Close handles before cleanup.",
+      keywords: ["sqlite"],
+    });
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe("http://127.0.0.1:3773/api/personal/lessons");
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe("POST");
+
+    await updatePersonalLesson("l-abc-1", { status: "archived" });
+    expect(String(fetchMock.mock.calls[2]?.[0])).toBe(
+      "http://127.0.0.1:3773/api/personal/lessons/l-abc-1",
+    );
+    expect(fetchMock.mock.calls[2]?.[1]?.method).toBe("PATCH");
+
+    await deletePersonalLesson("l-abc-1");
+    expect(String(fetchMock.mock.calls[3]?.[0])).toBe(
+      "http://127.0.0.1:3773/api/personal/lessons/l-abc-1",
+    );
+    expect(fetchMock.mock.calls[3]?.[1]?.method).toBe("DELETE");
   });
 });

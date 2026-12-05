@@ -12973,6 +12973,12 @@
   "7f5a37821edc1814": "Tillåten",
   "86a2917f997a6e61": "Tillåt",
   "7293917d0331ceb3": "Kunde inte kontrollera behörigheter. Vi försöker igen automatiskt.",
+  "fc770dfe637c83ee": "Lesson title",
+  "e12643418d4d7341": "global or project slug",
+  "26f9dc415ab36131": "Lesson scope",
+  "4d415a27b774a984": "Lesson body",
+  "f6fb4108333837d7": "e.g. sqlite, migration, prompt",
+  "5180b587c0997deb": "Lesson keywords",
   "bfac1d590931614d": "Search profile, guardrails, and lessons...",
   "d95466c5dace0ea2": "Search cognition",
   "7396d44bd1e6a2d7": "Rensa sökning",
@@ -12981,6 +12987,7 @@
   "65642ad2cd0cb713": "Add guardrail rule",
   "21a33d4b1992891a": "Add scoped lesson",
   "37aa93b8deb913f4": "Lesson scopes",
+  "0be405f129e0ebf0": "Lesson status filter",
   "fc36a21e5cc53b73": "Never",
   "bab3a9262b7d3abd": "Active pause rules",
   "fdb82f7c03ea0b5b": "Pause rules (expired)",
@@ -12995,6 +13002,23 @@
   "2543655df54b5176": "Active",
   "cc56385c4822c684": "Expired",
   "3925cc202977c5f3": "Custom rules",
+  "3ac8ed47fe50bd34": "Title",
+  "5932e39f562fbbdf": "Scope",
+  "b057ae16f512220b": "Content",
+  "8a864c3a74a7a8e4": "Keywords (comma-separated)",
+  "9e0e71048f2e77ca": "Archived",
+  "240428dfb92f1d56": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " hits"
+  ],
+  "f5b66c481aa3e4df": "Redigera",
+  "c6e1d4f94545dc5a": "Archive",
+  "4fc630d6b2bf647f": "Restore",
+  "6d9005cd66f9fbf1": "Confirm delete",
+  "aba29e77e52bca46": "Delete",
   "7b8b4e17932cde19": "Loading cognition...",
   "06ff3d38c38449cc": "Cognition snapshot unavailable",
   "2e56476da69652f1": "Personal Agent memory could not be loaded right now. Try reloading to fetch the latest profile, guardrails, and lessons.",
@@ -13037,6 +13061,32 @@
   "17c058e97f989f02": "Current focus and personal preferences",
   "2aff0a520e45b8ce": "Hard boundaries and pause rules",
   "c065b0e034e652aa": "Only pause rules are currently configured (shown above).",
+  "99293f2d8937e43e": [
+    "No matches in ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "6aa039c2b56bb30d": [
+    "View ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " archived matches"
+  ],
+  "e1a3dd2d18d962d2": [
+    "View ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " active matches"
+  ],
+  "391db05148d94c56": "No archived lessons in this scope.",
+  "bdf9819b8f85c098": "No active lessons in this scope.",
   "c5f124b029bb1c51": [
     "No matches in ",
     {
@@ -13164,6 +13214,12 @@
   "243cefd37ffb1812": "Feedback recorded",
   "c1041ce2e8156abb": "Personal Agent cognition has been updated.",
   "77adff800b2c06a8": "Failed to record feedback",
+  "46e5eb5c0326b5bb": "Lesson archived",
+  "91aef8d5622d46ca": "Lesson restored",
+  "7bb9c6576c832ef4": "Lesson updated",
+  "b93366ca8c6fcc9f": "Failed to update lesson",
+  "abc5d17a0fdfe738": "Lesson deleted",
+  "a3c64de3a1c02f6c": "Failed to delete lesson",
   "fb0aef82ee5fd16d": "Task analysis completed",
   "07acb9795fc6fbf4": "Task analysis started",
   "d17b1e729873d4be": "Task analysis failed",
@@ -13182,9 +13238,10 @@
   "4fe1786b9285363a": "Dismiss task",
   "52583457fc8242be": "Memory target",
   "d290cf921347d28d": "Scope",
-  "e12643418d4d7341": "global or project slug",
+  "beec731f475c3817": "Short heading for quick recall",
   "77f3e6ece84df9f0": "e.g. Never auto-close Slack alerts mentioning production incidents; always flag them for me.",
   "a47be9c54bc4d7f6": "Guidance content",
+  "ac3e9ff2c82daf29": "e.g. sqlite, migration, deploy",
   "5f59e60e666133d7": "Why you are adding this rule",
   "147624ebfa1d262d": "Context reason",
   "304abd2a50560786": "Personal Agent",
@@ -13275,9 +13332,10 @@
   ],
   "b95f9dd9306ef8e5": "Write 1–2 sentences of guidance. Personal Agent stores this in its cognition and records a memory activity entry immediately.",
   "9a3418943fa54189": "Target",
-  "5932e39f562fbbdf": "Scope",
   "bc2264ca587a71af": "Guardrails and Profile are always global.",
+  "d3f299150f9ea6cd": "Title (optional)",
   "2205ac1f0f848883": "Guidance",
+  "ebc568e530cd806b": "Keywords (optional, comma-separated)",
   "9bd81231a255f3a3": "Context / reason (optional)",
   "459c19b9b2ed4288": "Save guidance",
   "e53f909310ebfa07": [
@@ -16919,7 +16977,6 @@
   "28ae40441a7b3ab3": [["platform"], " tillgänglig på vissa"],
   "d12a179efc5bf053": [["platform"], " inte tillgänglig"],
   "66d57dda38bd60f6": "Inte konfigurerad på den här datorn.",
-  "f5b66c481aa3e4df": "Redigera",
   "3b20ef0670ae4b0b": "Dator via SSH",
   "121ccffacb6b8c6d": "Expo-simulatorer",
   "130b55a1410a8030": "Simlock-pool (alfa)",

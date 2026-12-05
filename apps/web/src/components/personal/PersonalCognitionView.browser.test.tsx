@@ -379,4 +379,240 @@ describe("PersonalCognitionView", () => {
       .toHaveValue("Redis");
     await expect.element(screen.getByText("Redis local reset")).toBeVisible();
   });
+
+  it("renders structured lessonItems with active/archived toggle, hit badges, keyword chips, inline edit, archive/restore, and 2-step delete", async () => {
+    const onUpdateLesson = vi.fn().mockResolvedValue(undefined);
+    const onDeleteLesson = vi.fn().mockResolvedValue(undefined);
+
+    const memory = makeMemory({
+      lessonItems: [
+        {
+          id: "l-global-1",
+          scope: "global",
+          title: "SQLite WAL cleanup",
+          body: "Always close SQLite handles before deleting temp folders.",
+          keywords: ["sqlite", "wal"],
+          source: "user",
+          status: "active",
+          hitCount: 3,
+          lastHitAt: "2026-12-04T12:00:00.000Z",
+          sourceThreadIds: [],
+          createdAt: "2026-11-28T10:00:00.000Z",
+          updatedAt: "2026-12-01T10:00:00.000Z",
+        },
+        {
+          id: "l-global-arch",
+          scope: "global",
+          title: "Archived old rule",
+          body: "No longer relevant rule.",
+          keywords: ["legacy"],
+          source: "reflection",
+          status: "archived",
+          hitCount: 0,
+          lastHitAt: null,
+          sourceThreadIds: [],
+          createdAt: "2026-09-01T10:00:00.000Z",
+          updatedAt: "2026-09-02T10:00:00.000Z",
+        },
+        {
+          id: "l-ct-1",
+          scope: "ct-studio",
+          title: "BigQuery WBR",
+          body: "Prefer query-dw for analytics.",
+          keywords: ["bigquery"],
+          source: "agent",
+          status: "active",
+          hitCount: 0,
+          lastHitAt: null,
+          sourceThreadIds: [],
+          createdAt: "2026-12-01T10:00:00.000Z",
+          updatedAt: "2026-12-02T10:00:00.000Z",
+        },
+      ],
+    });
+
+    await using screen = await render(
+      <PersonalCognitionView
+        memory={memory}
+        timestampFormat="24-hour"
+        onAddFeedback={vi.fn()}
+        onUpdateLesson={onUpdateLesson}
+        onDeleteLesson={onDeleteLesson}
+        now={FIXED_NOW}
+      />,
+    );
+
+    // Structured active lesson renders title, body, hit count, and keyword chips
+    await expect.element(screen.getByText("SQLite WAL cleanup")).toBeVisible();
+    await expect.element(screen.getByText("sqlite")).toBeVisible();
+    await expect.element(screen.getByText("wal")).toBeVisible();
+    expect(screen.container.textContent).toContain("3 hits");
+    expect(screen.container.textContent).not.toContain("Archived old rule");
+
+    // Inline Edit saves updated fields via onUpdateLesson
+    await screen.getByRole("button", { name: "Edit" }).click();
+    await screen.getByLabelText("Lesson title").fill("SQLite WAL cleanup v2");
+    await screen.getByLabelText("Lesson keywords").fill("sqlite, wal, vitest");
+    await screen.getByRole("button", { name: "Save" }).click();
+    expect(onUpdateLesson).toHaveBeenCalledWith("l-global-1", {
+      title: "SQLite WAL cleanup v2",
+      body: "Always close SQLite handles before deleting temp folders.",
+      scope: "global",
+      keywords: ["sqlite", "wal", "vitest"],
+    });
+
+    // Archive button triggers status update
+    await screen.getByRole("button", { name: "Archive" }).click();
+    expect(onUpdateLesson).toHaveBeenCalledWith("l-global-1", { status: "archived" });
+
+    // Switch status toggle to Archived and restore + 2-step delete
+    await screen.getByRole("button", { name: /Archived.*1/ }).click();
+    await expect.element(screen.getByText("Archived old rule")).toBeVisible();
+    await expect.element(screen.getByText("legacy")).toBeVisible();
+
+    await screen.getByRole("button", { name: "Restore" }).click();
+    expect(onUpdateLesson).toHaveBeenCalledWith("l-global-arch", { status: "active" });
+
+    await screen.getByRole("button", { name: "Delete" }).click();
+    expect(onDeleteLesson).not.toHaveBeenCalled();
+    await screen.getByRole("button", { name: "Confirm delete" }).click();
+    expect(onDeleteLesson).toHaveBeenCalledWith("l-global-arch");
+  });
+
+  it("shows raw lesson scope count and falls back to an available raw scope when switching to Markdown from an archived-only scope", async () => {
+    const memory = makeMemory({
+      lessons: [
+        {
+          scope: "global",
+          content: "# Global\n\n- **Active global rule**: Always check raw view.\n",
+        },
+      ],
+      lessonItems: [
+        {
+          id: "l-global-active",
+          scope: "global",
+          title: "Active global rule",
+          body: "Always check raw view.",
+          keywords: ["global"],
+          source: "user",
+          status: "active",
+          hitCount: 0,
+          lastHitAt: null,
+          sourceThreadIds: [],
+          createdAt: "2026-12-01T10:00:00.000Z",
+          updatedAt: "2026-12-01T10:00:00.000Z",
+        },
+        {
+          id: "l-arch-only",
+          scope: "archived-repo",
+          title: "Only archived rule",
+          body: "No active mirror file exists for this scope.",
+          keywords: ["old"],
+          source: "reflection",
+          status: "archived",
+          hitCount: 0,
+          lastHitAt: null,
+          sourceThreadIds: [],
+          createdAt: "2026-10-01T10:00:00.000Z",
+          updatedAt: "2026-10-01T10:00:00.000Z",
+        },
+      ],
+    });
+
+    await using screen = await render(
+      <PersonalCognitionView
+        memory={memory}
+        timestampFormat="24-hour"
+        onAddFeedback={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    // Select the archived-only scope in Reader view
+    await screen.getByRole("tab", { name: /archived-repo/ }).click();
+
+    // Switch to Raw Markdown view: badge count reflects raw scopes (1), and content falls back to global raw markdown
+    await screen.getByRole("button", { name: "Markdown" }).click();
+    const rawView = screen.container.querySelector('[data-slot="cognition-raw-view"]');
+    expect(rawView).not.toBeNull();
+    expect(rawView?.textContent).toContain("Active global rule");
+    expect(rawView?.textContent).toContain("Lessons by scope1");
+    expect(rawView?.textContent).not.toContain("archived-repo");
+  });
+
+  it("handles rejected onUpdateLesson and onDeleteLesson promises cleanly while preserving edit draft state", async () => {
+    const onUpdateLesson = vi.fn().mockRejectedValue(new Error("Network failure"));
+    let rejectDelete: ((reason?: unknown) => void) | undefined;
+    const onDeleteLesson = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectDelete = reject;
+        }),
+    );
+    const unhandledRejections: Array<unknown> = [];
+    const onUnhandled = (event: PromiseRejectionEvent) => {
+      unhandledRejections.push(event.reason);
+    };
+    window.addEventListener("unhandledrejection", onUnhandled);
+
+    try {
+      const memory = makeMemory({
+        lessonItems: [
+          {
+            id: "l-err-1",
+            scope: "global",
+            title: "Original title",
+            body: "Original body",
+            keywords: ["orig"],
+            source: "user",
+            status: "active",
+            hitCount: 0,
+            lastHitAt: null,
+            sourceThreadIds: [],
+            createdAt: "2026-12-01T10:00:00.000Z",
+            updatedAt: "2026-12-01T10:00:00.000Z",
+          },
+        ],
+      });
+
+      await using screen = await render(
+        <PersonalCognitionView
+          memory={memory}
+          timestampFormat="24-hour"
+          onAddFeedback={vi.fn()}
+          onUpdateLesson={onUpdateLesson}
+          onDeleteLesson={onDeleteLesson}
+          now={FIXED_NOW}
+        />,
+      );
+
+      await screen.getByRole("button", { name: "Edit" }).click();
+      await screen.getByLabelText("Lesson title").fill("Draft title kept on error");
+      await screen.getByRole("button", { name: "Save" }).click();
+
+      // Draft input stays open with user's edits after failed save
+      await expect
+        .element(screen.getByLabelText("Lesson title"))
+        .toHaveValue("Draft title kept on error");
+
+      // Cancel edit and verify rejected Archive & Delete do not throw unhandled rejections
+      await screen.getByRole("button", { name: "Cancel" }).click();
+      await screen.getByRole("button", { name: "Archive" }).click();
+      await vi.waitFor(() => {
+        expect(onUpdateLesson).toHaveBeenCalledTimes(2);
+      });
+      await expect.element(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
+      await screen.getByRole("button", { name: "Delete" }).click();
+      await screen.getByRole("button", { name: "Confirm delete" }).click();
+
+      await expect.element(screen.getByRole("button", { name: /Confirm delete/ })).toBeDisabled();
+      rejectDelete?.(new Error("Delete failed"));
+      await expect.element(screen.getByRole("button", { name: "Confirm delete" })).toBeEnabled();
+
+      expect(onDeleteLesson).toHaveBeenCalledTimes(1);
+      expect(unhandledRejections).toHaveLength(0);
+    } finally {
+      window.removeEventListener("unhandledrejection", onUnhandled);
+    }
+  });
 });

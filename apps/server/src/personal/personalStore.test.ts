@@ -17,7 +17,9 @@ import { derivePersonalPaths, toProjectSlug } from "./personalPaths.ts";
 import { REDACTED_VALUE } from "./personalSanitizer.ts";
 import {
   createPersonalStore,
+  parseLessonMarkdownBullets,
   parseWorkingMarkdown,
+  renderLessonMarkdownMirror,
   selectDueReminders,
   serializeWorkingMarkdown,
   sha256Text,
@@ -1094,5 +1096,231 @@ describe("personalStore", () => {
           );
         }),
       ),
+  );
+
+  it.effect(
+    "migrates legacy lessons/*.md idempotently with backup, syncs read-only mirrors, skips git commits on hits, and ranks active > archived in search",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-personal-lessons-" });
+        const paths = derivePersonalPaths(baseDir, path);
+        yield* fs.makeDirectory(paths.lessonsDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(paths.lessonsDir, "global.md"),
+          [
+            "# 全局经验与教训 (Global Lessons)",
+            "",
+            "- **SQLite WAL 模式**：测试清理临时目录前必须先关闭 SQLite 连接。 [2026-10-05]",
+            "- 排查 prod 数据前先确认 VPN 与 Docker 就绪 [2026-10-06]",
+          ].join("\n") + "\n",
+        );
+        yield* fs.writeFileString(
+          path.join(paths.lessonsDir, "t3code.md"),
+          [
+            "# 项目经验：t3code",
+            "",
+            "- **CORS 限制**：桌面端仅放行 GET, POST, OPTIONS。 [2026-10-07]",
+          ].join("\n") + "\n",
+        );
+
+        // First open triggers one-time migration + backup
+        const store1 = createPersonalStore({ paths, fs, path, spawner });
+        yield* store1.ensureInitialized();
+
+        const migratedLessons = yield* store1.listLessons();
+        assert.strictEqual(migratedLessons.length, 3);
+        assert.isTrue(migratedLessons.every((l) => l.source === "migrated_md"));
+        assert.isTrue(migratedLessons.every((l) => l.status === "active"));
+
+        const sqliteLesson = migratedLessons.find((l) => l.title.includes("SQLite WAL"));
+        assert.isDefined(sqliteLesson);
+        assert.strictEqual(sqliteLesson?.scope, "global");
+        assert.isTrue(sqliteLesson!.createdAt.startsWith("2026-10-05"));
+        assert.notInclude(sqliteLesson!.body, "[2026-10-05]");
+        assert.isAbove(sqliteLesson!.keywords.length, 0);
+
+        // Backup directory preserves original markdown files and is gitignored
+        const backupGlobalExists = yield* fs.exists(
+          path.join(paths.personalDir, "lessons.migrated.bak", "global.md"),
+        );
+        const backupRepoExists = yield* fs.exists(
+          path.join(paths.personalDir, "lessons.migrated.bak", "t3code.md"),
+        );
+        assert.isTrue(backupGlobalExists);
+        assert.isTrue(backupRepoExists);
+        const gitignore = yield* fs.readFileString(path.join(paths.personalDir, ".gitignore"));
+        assert.include(gitignore, "lessons.migrated.bak/");
+
+        // Re-opening store is strictly idempotent (no duplicate rows)
+        store1.close();
+        const store2 = createPersonalStore({ paths, fs, path, spawner });
+        yield* Effect.addFinalizer(() => Effect.sync(() => store2.close()));
+        yield* store2.ensureInitialized();
+        assert.strictEqual((yield* store2.listLessons()).length, 3);
+
+        // Near-duplicate guard on upsertLesson without id returns existing lesson
+        const dupCheck = yield* store2.upsertLesson({
+          scope: "global",
+          title: "SQLite WAL 模式",
+          body: "测试清理临时目录前必须先关闭 SQLite 连接。",
+        });
+        assert.isTrue(dupCheck.deduplicated);
+        assert.isFalse(dupCheck.created);
+        assert.strictEqual((yield* store2.listLessons()).length, 3);
+
+        // recordLessonHits updates SQLite ONLY without creating git commits
+        const commitsBefore = yield* runGitSubjects(paths.personalDir);
+        const hitRows = yield* store2.recordLessonHits(
+          [sqliteLesson!.id],
+          "2026-11-26T10:00:00.000Z",
+        );
+        assert.strictEqual(hitRows, 1);
+        const commitsAfter = yield* runGitSubjects(paths.personalDir);
+        assert.strictEqual(commitsAfter.length, commitsBefore.length);
+        assert.strictEqual((yield* store2.getLesson(sqliteLesson!.id))?.hitCount, 1);
+
+        // Archiving the sole lesson in non-global scope removes lessons/t3code.md mirror
+        const corsLesson = migratedLessons.find((l) => l.scope === "t3code")!;
+        yield* store2.archiveLesson(corsLesson.id, "outdated");
+        assert.isFalse(yield* fs.exists(path.join(paths.lessonsDir, "t3code.md")));
+
+        // searchMemory ranks active lessons ahead of archived lessons and tags archived matches
+        const activeCors = yield* store2.upsertLesson({
+          scope: "t3code",
+          title: "CORS 新规",
+          body: "现在统一使用 CORS 预检白名单。",
+          keywords: ["cors"],
+        });
+        assert.isTrue(yield* fs.exists(path.join(paths.lessonsDir, "t3code.md")));
+
+        const searchResults = yield* store2.searchMemory({ query: "CORS", limit: 10 });
+        const lessonHits = searchResults.filter((hit) => hit.source.startsWith("lessons/"));
+        assert.isAtLeast(lessonHits.length, 2);
+        assert.include(lessonHits[0]!.snippet, activeCors.lesson.title);
+        assert.notInclude(lessonHits[0]!.snippet, "[archived]");
+        const archivedHit = lessonHits.find((hit) => hit.snippet.includes("[archived]"));
+        assert.isDefined(archivedHit);
+        assert.include(archivedHit!.snippet, "CORS 限制");
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "preserves indented sub-bullets, fenced code blocks with comments/blank lines, multi-line mirror round-trips, non-bullet prose migration, and existing backup files",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+        // 1. parseLessonMarkdownBullets keeps indented sub-bullets and fenced code blocks attached
+        const complexMd = [
+          "# 项目经验：t3code",
+          "",
+          "- **复杂规则**：主说明。",
+          "  - 子要点 A",
+          "  - 子要点 B",
+          "  ```bash",
+          "# shell comment inside fence must not terminate bullet",
+          "",
+          "echo unindented-line-inside-fence",
+          "  ``` [2026-08-01]",
+          "- **第二条规则**：独立的新条目。 [2026-08-02]",
+        ].join("\n");
+
+        const parsed = parseLessonMarkdownBullets(complexMd, "2026-11-26T00:00:00.000Z");
+        assert.strictEqual(parsed.length, 2);
+        assert.strictEqual(parsed[0]!.title, "复杂规则");
+        assert.strictEqual(parsed[0]!.createdAt, "2026-08-01T00:00:00.000Z");
+        assert.include(parsed[0]!.body, "- 子要点 A");
+        assert.include(parsed[0]!.body, "- 子要点 B");
+        assert.include(parsed[0]!.body, "# shell comment inside fence must not terminate bullet");
+        assert.include(parsed[0]!.body, "echo unindented-line-inside-fence");
+        assert.notInclude(parsed[0]!.body, "[2026-08-01]");
+        assert.strictEqual(parsed[1]!.title, "第二条规则");
+        assert.strictEqual(parsed[1]!.createdAt, "2026-08-02T00:00:00.000Z");
+
+        // 2. renderLessonMarkdownMirror appends [YYYY-MM-DD] to the last line for clean multi-line round-trip
+        const rendered = renderLessonMarkdownMirror("t3code", [
+          {
+            id: "l-multiline",
+            scope: "t3code",
+            title: "多行规则",
+            body: "第一行说明。\n  - 子项一\n  - 子项二",
+            keywords: ["multiline"],
+            source: "user",
+            status: "active",
+            hitCount: 0,
+            lastHitAt: null,
+            sourceThreadIds: [],
+            createdAt: "2026-09-10T00:00:00.000Z",
+            updatedAt: "2026-09-10T00:00:00.000Z",
+          },
+        ]);
+        const renderedLines = rendered.trim().split("\n");
+        assert.isFalse(
+          renderedLines.find((l) => l.startsWith("- **多行规则**"))?.includes("[2026-09-10]"),
+        );
+        assert.isTrue(renderedLines[renderedLines.length - 1]!.endsWith("[2026-09-10]"));
+
+        const roundTripped = parseLessonMarkdownBullets(rendered, "2026-11-26T00:00:00.000Z");
+        assert.strictEqual(roundTripped.length, 1);
+        assert.strictEqual(roundTripped[0]!.title, "多行规则");
+        assert.strictEqual(roundTripped[0]!.body, "第一行说明。\n  - 子项一\n  - 子项二");
+        assert.strictEqual(roundTripped[0]!.createdAt, "2026-09-10T00:00:00.000Z");
+        assert.notInclude(roundTripped[0]!.body, "[2026-09-10]");
+
+        // 3. Non-bullet prose migration + backup preservation (never overwrite existing backup)
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-prose-migrate-" });
+        const paths = derivePersonalPaths(baseDir, path);
+        yield* fs.makeDirectory(paths.lessonsDir, { recursive: true });
+        yield* fs.makeDirectory(path.join(paths.personalDir, "lessons.migrated.bak"), {
+          recursive: true,
+        });
+        yield* fs.writeFileString(
+          path.join(paths.personalDir, "lessons.migrated.bak", "notes.md"),
+          "PREEXISTING BACKUP CONTENT\n",
+        );
+        yield* fs.writeFileString(
+          path.join(paths.lessonsDir, "notes.md"),
+          [
+            "# 项目经验：notes",
+            "",
+            "这是一段没有使用列表符号的自由段落经验，不应该在迁移时被静默丢弃。",
+          ].join("\n") + "\n",
+        );
+
+        const store = createPersonalStore({ paths, fs, path, spawner });
+        yield* Effect.addFinalizer(() => Effect.sync(() => store.close()));
+        yield* store.ensureInitialized();
+
+        const migrated = yield* store.listLessons({ scope: "notes" });
+        assert.strictEqual(migrated.length, 1);
+        assert.include(migrated[0]!.body, "不应该在迁移时被静默丢弃");
+        assert.strictEqual(migrated[0]!.source, "migrated_md");
+
+        // Preexisting backup file must NOT be overwritten
+        const backupAfter = yield* fs.readFileString(
+          path.join(paths.personalDir, "lessons.migrated.bak", "notes.md"),
+        );
+        assert.strictEqual(backupAfter, "PREEXISTING BACKUP CONTENT\n");
+
+        // 4. applyReflectionUpdates propagates reflectedThreadIds to lessonUpdates
+        yield* store.applyReflectionUpdates({
+          reason: "verify lessonUpdates sourceThreadIds provenance",
+          lessonUpdates: [
+            {
+              id: migrated[0]!.id,
+              title: "精炼后的自由段落经验",
+              body: "更新后的正文。",
+            },
+          ],
+          reflectedThreadIds: ["t-reflect-42"],
+        });
+        const updatedLesson = yield* store.getLesson(migrated[0]!.id);
+        assert.deepStrictEqual(updatedLesson?.sourceThreadIds, ["t-reflect-42"]);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

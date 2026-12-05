@@ -941,4 +941,260 @@ describe("personalHttp", () => {
         }).pipe(Effect.provide(NodeServices.layer)),
       ),
   );
+
+  it.live(
+    "supports GET/POST/PATCH/DELETE /api/personal/lessons and includes lessonItems in /overview",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "personal-http-lessons-",
+          });
+
+          const { webHandler } = yield* acquireTestWebHandler({
+            baseDir,
+            enablePersonalAgent: true,
+          });
+
+          // POST /api/personal/lessons
+          const createRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/lessons", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  scope: "t3code",
+                  title: "SQLite WAL",
+                  body: "Close SQLite handles before temp dir removal.",
+                  keywords: ["sqlite", "wal"],
+                }),
+              }),
+            ),
+          );
+          expect(createRes.status).toBe(200);
+          const createdJson = (yield* Effect.promise(() => createRes.json())) as {
+            readonly lesson: {
+              readonly id: string;
+              readonly scope: string;
+              readonly title: string;
+              readonly keywords: ReadonlyArray<string>;
+              readonly status: string;
+            };
+          };
+          const lessonId = createdJson.lesson.id;
+          expect(createdJson.lesson.scope).toBe("t3code");
+          expect(createdJson.lesson.title).toBe("SQLite WAL");
+          expect(createdJson.lesson.keywords).toEqual(["sqlite", "wal"]);
+
+          // GET /api/personal/lessons?scope=t3code&status=active
+          const listRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/lessons?scope=t3code&status=active"),
+            ),
+          );
+          expect(listRes.status).toBe(200);
+          const listed = (yield* Effect.promise(() => listRes.json())) as {
+            readonly lessons: ReadonlyArray<{ readonly id: string }>;
+          };
+          expect(listed.lessons.map((i) => i.id)).toEqual([lessonId]);
+
+          // GET /api/personal/overview includes memory.lessonItems
+          const overviewRes = yield* Effect.promise(() =>
+            webHandler.handler(new Request("http://127.0.0.1:3773/api/personal/overview")),
+          );
+          expect(overviewRes.status).toBe(200);
+          const overviewJson = (yield* Effect.promise(() => overviewRes.json())) as {
+            readonly memory: { readonly lessonItems: ReadonlyArray<{ readonly id: string }> };
+          };
+          expect(overviewJson.memory.lessonItems.some((i) => i.id === lessonId)).toBe(true);
+
+          // PATCH /api/personal/lessons/:id (update + archive)
+          const patchRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(`http://127.0.0.1:3773/api/personal/lessons/${lessonId}`, {
+                method: "PATCH",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  title: "SQLite WAL updated",
+                  status: "archived",
+                }),
+              }),
+            ),
+          );
+          expect(patchRes.status).toBe(200);
+          const patched = (yield* Effect.promise(() => patchRes.json())) as {
+            readonly lesson: { readonly title: string; readonly status: string };
+            readonly updatedFiles: ReadonlyArray<string>;
+          };
+          expect(patched.lesson.title).toBe("SQLite WAL updated");
+          expect(patched.lesson.status).toBe("archived");
+          expect(patched.updatedFiles).toHaveLength(1);
+          expect(patched.updatedFiles[0]).toMatch(/lessons[\\/]t3code\.md$/);
+
+          // GET active returns empty, GET archived returns it
+          const activeList = (yield* Effect.promise(async () =>
+            (
+              await webHandler.handler(
+                new Request("http://127.0.0.1:3773/api/personal/lessons?status=active"),
+              )
+            ).json(),
+          )) as { readonly lessons: ReadonlyArray<{ readonly id: string }> };
+          expect(activeList.lessons).toHaveLength(0);
+
+          const archivedList = (yield* Effect.promise(async () =>
+            (
+              await webHandler.handler(
+                new Request("http://127.0.0.1:3773/api/personal/lessons?status=archived"),
+              )
+            ).json(),
+          )) as { readonly lessons: ReadonlyArray<{ readonly id: string }> };
+          expect(archivedList.lessons.map((i) => i.id)).toEqual([lessonId]);
+
+          // DELETE /api/personal/lessons/:id
+          const delRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(`http://127.0.0.1:3773/api/personal/lessons/${lessonId}`, {
+                method: "DELETE",
+              }),
+            ),
+          );
+          expect(delRes.status).toBe(200);
+          const delJson = (yield* Effect.promise(() => delRes.json())) as {
+            readonly deleted: boolean;
+            readonly id: string;
+            readonly updatedFiles: ReadonlyArray<string>;
+          };
+          expect(delJson.deleted).toBe(true);
+          expect(delJson.id).toBe(lessonId);
+          expect(delJson.updatedFiles).toHaveLength(1);
+          expect(delJson.updatedFiles[0]).toMatch(/lessons[\\/]t3code\.md$/);
+
+          // 404 on second DELETE
+          const del404 = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(`http://127.0.0.1:3773/api/personal/lessons/${lessonId}`, {
+                method: "DELETE",
+              }),
+            ),
+          );
+          expect(del404.status).toBe(404);
+        }).pipe(Effect.provide(NodeServices.layer)),
+      ),
+  );
+
+  it.live(
+    "returns 409 personal_agent_disabled on lesson write routes when personal agent is disabled",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "personal-http-lessons-disabled-",
+          });
+          const { webHandler } = yield* acquireTestWebHandler({
+            baseDir,
+            enablePersonalAgent: false,
+          });
+
+          const postRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/lessons", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ scope: "global", body: "Rule" }),
+              }),
+            ),
+          );
+          expect(postRes.status).toBe(409);
+          expect(yield* Effect.promise(() => postRes.json())).toMatchObject({
+            code: "personal_agent_disabled",
+          });
+
+          const patchRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/lessons/l-1", {
+                method: "PATCH",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ status: "archived" }),
+              }),
+            ),
+          );
+          expect(patchRes.status).toBe(409);
+          expect(yield* Effect.promise(() => patchRes.json())).toMatchObject({
+            code: "personal_agent_disabled",
+          });
+
+          const delRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/lessons/l-1", {
+                method: "DELETE",
+              }),
+            ),
+          );
+          expect(delRes.status).toBe(409);
+          expect(yield* Effect.promise(() => delRes.json())).toMatchObject({
+            code: "personal_agent_disabled",
+          });
+        }).pipe(Effect.provide(NodeServices.layer)),
+      ),
+  );
+
+  it.live(
+    "PersonalMemoryService.buildTurnContext records hitCount for matched lessons and skips hit recording on unrelated prompts or opt-out threads",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "personal-memory-hits-",
+          });
+          const { memoryLayer } = yield* acquireTestWebHandler({
+            baseDir,
+            enablePersonalAgent: true,
+          });
+
+          yield* Effect.gen(function* () {
+            const memory = yield* PersonalMemoryService.PersonalMemoryService;
+            const created = yield* memory.upsertLesson({
+              scope: "t3code",
+              title: "SQLite WAL",
+              body: "Close SQLite handles before cleaning temporary directories.",
+              keywords: ["sqlite", "wal"],
+            });
+
+            // Relevant prompt matches lesson and increments hitCount
+            const matchedCtx = yield* memory.buildTurnContext({
+              threadId: "t-hit-1",
+              projectSlug: "t3code",
+              userPrompt: "SQLite WAL temp directory EBUSY error",
+              nowIso: "2026-11-26T10:00:00.000Z",
+            });
+            expect(matchedCtx).toContain(created.lesson.id);
+            expect((yield* memory.getLesson(created.lesson.id))?.hitCount).toBe(1);
+
+            // Unrelated prompt injects 0 lessons and leaves hitCount at 1
+            const unrelatedCtx = yield* memory.buildTurnContext({
+              threadId: "t-hit-2",
+              projectSlug: "t3code",
+              userPrompt: "Kafka consumer rebalance protocol in Go",
+              nowIso: "2026-11-26T10:05:00.000Z",
+            });
+            expect(unrelatedCtx).not.toContain(created.lesson.id);
+            expect((yield* memory.getLesson(created.lesson.id))?.hitCount).toBe(1);
+
+            // Opt-out (incognito) thread injects empty context and does NOT increment hitCount
+            yield* memory.setThreadOptOut("t-incognito", true);
+            const incognitoCtx = yield* memory.buildTurnContext({
+              threadId: "t-incognito",
+              projectSlug: "t3code",
+              userPrompt: "SQLite WAL temp directory EBUSY error",
+              nowIso: "2026-11-26T10:10:00.000Z",
+            });
+            expect(incognitoCtx).toBe("");
+            expect((yield* memory.getLesson(created.lesson.id))?.hitCount).toBe(1);
+          }).pipe(Effect.provide(memoryLayer));
+        }).pipe(Effect.provide(NodeServices.layer)),
+      ),
+  );
 });

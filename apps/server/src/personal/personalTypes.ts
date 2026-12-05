@@ -193,10 +193,62 @@ export interface PersonalActivityListResult {
   readonly nextBeforeId: number | null;
 }
 
+export const PersonalLessonStatus = Schema.Literals(["active", "archived"]);
+export type PersonalLessonStatus = typeof PersonalLessonStatus.Type;
+
+export const PersonalLessonSource = Schema.Literals(["user", "agent", "reflection", "migrated_md"]);
+export type PersonalLessonSource = typeof PersonalLessonSource.Type;
+
+export const PersonalLesson = Schema.Struct({
+  id: Schema.String,
+  scope: Schema.String,
+  title: Schema.String,
+  body: Schema.String,
+  keywords: Schema.Array(Schema.String),
+  source: PersonalLessonSource,
+  status: PersonalLessonStatus,
+  hitCount: Schema.Number,
+  lastHitAt: Schema.NullOr(Schema.String),
+  sourceThreadIds: Schema.Array(Schema.String),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+export type PersonalLesson = typeof PersonalLesson.Type;
+
+export interface PersonalLessonListFilter {
+  readonly scope?: string | null | undefined;
+  readonly status?: PersonalLessonStatus | "all" | ReadonlyArray<PersonalLessonStatus> | undefined;
+  readonly limit?: number | undefined;
+}
+
+export interface PersonalLessonUpsertInput {
+  readonly id?: string | undefined;
+  readonly scope?: string | null | undefined;
+  readonly title?: string | undefined;
+  readonly body: string;
+  readonly keywords?: ReadonlyArray<string> | undefined;
+  readonly source?: PersonalLessonSource | undefined;
+  readonly status?: PersonalLessonStatus | undefined;
+  readonly sourceThreadIds?: ReadonlyArray<string> | undefined;
+  readonly createdAt?: string | undefined;
+  readonly updatedAt?: string | undefined;
+}
+
+export interface PersonalLessonPatchInput {
+  readonly scope?: string | null | undefined;
+  readonly title?: string | undefined;
+  readonly body?: string | undefined;
+  readonly keywords?: ReadonlyArray<string> | undefined;
+  readonly source?: PersonalLessonSource | undefined;
+  readonly status?: PersonalLessonStatus | undefined;
+  readonly sourceThreadIds?: ReadonlyArray<string> | undefined;
+}
+
 export interface PersonalMemoryOverview {
   readonly guardrails: string;
   readonly profile: string;
   readonly lessons: ReadonlyArray<{ readonly scope: string; readonly content: string }>;
+  readonly lessonItems: ReadonlyArray<PersonalLesson>;
   readonly state: PersonalState;
 }
 
@@ -272,6 +324,9 @@ export interface AddNoteInput {
   readonly target: PersonalNoteTarget;
   readonly content: string;
   readonly scope?: string | null | undefined;
+  readonly title?: string | undefined;
+  readonly keywords?: ReadonlyArray<string> | undefined;
+  readonly source?: PersonalLessonSource | undefined;
   readonly priority?: WorkingPriority | undefined;
   readonly expiresAt?: string | null | undefined;
   readonly remindAt?: string | null | undefined;
@@ -285,6 +340,7 @@ export interface AddNoteResult {
   readonly scope: string;
   readonly redactedCount: number;
   readonly workingItem?: WorkingItem | undefined;
+  readonly lessonId?: string | undefined;
 }
 
 export interface WorkingItemUpsertInput {
@@ -314,11 +370,34 @@ export interface ReflectionExpectedBaseHashes {
   readonly lessons?: Readonly<Record<string, string>> | undefined;
 }
 
+export interface ReflectionLessonAddInput {
+  readonly scope?: string | null | undefined;
+  readonly title?: string | undefined;
+  readonly body: string;
+  readonly keywords?: ReadonlyArray<string> | undefined;
+  readonly sourceThreadIds?: ReadonlyArray<string> | undefined;
+}
+
+export interface ReflectionLessonUpdateInput {
+  readonly id: string;
+  readonly scope?: string | null | undefined;
+  readonly title?: string | undefined;
+  readonly body?: string | undefined;
+  readonly keywords?: ReadonlyArray<string> | undefined;
+  readonly sourceThreadIds?: ReadonlyArray<string> | undefined;
+}
+
+export interface ReflectionLessonArchiveInput {
+  readonly id: string;
+  readonly reason?: string | undefined;
+}
+
 export interface ReflectionSnapshot {
   readonly guardrails: string;
   readonly profile: string;
   readonly workingItems: ReadonlyArray<WorkingItem>;
   readonly lessons: Readonly<Record<string, string>>;
+  readonly lessonItems?: ReadonlyArray<PersonalLesson> | undefined;
   readonly state: PersonalState;
   readonly contentHashes?: ReflectionContentHashes | undefined;
 }
@@ -329,6 +408,9 @@ export interface ReflectionUpdatesInput {
   readonly guardrailsAppend?: ReadonlyArray<string> | undefined;
   readonly lessonsReplace?: Readonly<Record<string, string>> | undefined;
   readonly lessonsAppend?: Readonly<Record<string, ReadonlyArray<string>>> | undefined;
+  readonly lessonAdds?: ReadonlyArray<ReflectionLessonAddInput> | undefined;
+  readonly lessonUpdates?: ReadonlyArray<ReflectionLessonUpdateInput> | undefined;
+  readonly lessonArchives?: ReadonlyArray<ReflectionLessonArchiveInput> | undefined;
   readonly workingItemsReplace?: ReadonlyArray<WorkingItem> | undefined;
   readonly workingItemsUpsert?: ReadonlyArray<WorkingItemUpsertInput> | undefined;
   readonly workingClosures?: ReadonlyArray<WorkingClosureInput> | undefined;

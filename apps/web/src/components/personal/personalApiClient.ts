@@ -69,10 +69,72 @@ export interface PersonalMemoryLesson {
   readonly content: string;
 }
 
+export type PersonalLessonStatus = "active" | "archived";
+export type PersonalLessonSource = "user" | "agent" | "reflection" | "migrated_md";
+
+export interface PersonalLesson {
+  readonly id: string;
+  readonly scope: string;
+  readonly title: string;
+  readonly body: string;
+  readonly keywords: ReadonlyArray<string>;
+  readonly source: PersonalLessonSource;
+  readonly status: PersonalLessonStatus;
+  readonly hitCount: number;
+  readonly lastHitAt: string | null;
+  readonly sourceThreadIds: ReadonlyArray<string>;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface PersonalLessonListFilter {
+  readonly scope?: string;
+  readonly status?: PersonalLessonStatus | "all";
+}
+
+export interface PersonalLessonListResponse {
+  readonly enabled: boolean;
+  readonly lessons: ReadonlyArray<PersonalLesson>;
+}
+
+export interface CreatePersonalLessonInput {
+  readonly scope?: string;
+  readonly title?: string;
+  readonly body: string;
+  readonly keywords?: ReadonlyArray<string>;
+}
+
+export interface CreatePersonalLessonResponse {
+  readonly lesson: PersonalLesson;
+  readonly path: string;
+  readonly redactedCount: number;
+}
+
+export interface PersonalLessonPatchInput {
+  readonly title?: string;
+  readonly body?: string;
+  readonly scope?: string;
+  readonly keywords?: ReadonlyArray<string>;
+  readonly status?: PersonalLessonStatus;
+}
+
+export interface UpdatePersonalLessonResponse {
+  readonly lesson: PersonalLesson;
+  readonly updatedFiles: ReadonlyArray<string>;
+  readonly redactedCount: number;
+}
+
+export interface DeletePersonalLessonResponse {
+  readonly deleted: boolean;
+  readonly id: string;
+  readonly updatedFiles: ReadonlyArray<string>;
+}
+
 export interface PersonalOverviewMemory {
   readonly guardrails: string;
   readonly profile: string;
   readonly lessons: ReadonlyArray<PersonalMemoryLesson>;
+  readonly lessonItems?: ReadonlyArray<PersonalLesson>;
   readonly lastIncrementalAt: string | null;
   readonly lastDailyCompactAt: string | null;
   readonly optOutThreadCount: number;
@@ -196,6 +258,8 @@ export type PersonalNoteTarget = "lesson" | "guardrails" | "profile" | "working"
 export interface AddPersonalNoteInput {
   readonly target?: PersonalNoteTarget;
   readonly scope?: string;
+  readonly title?: string;
+  readonly keywords?: ReadonlyArray<string>;
   readonly content: string;
   readonly reason?: string;
 }
@@ -203,9 +267,11 @@ export interface AddPersonalNoteInput {
 export interface AddPersonalNoteResult {
   readonly target: PersonalNoteTarget;
   readonly scope: string;
-  readonly filePath: string;
+  readonly filePath?: string;
+  readonly path?: string;
   readonly redactedCount: number;
   readonly workingItemId?: string;
+  readonly lessonId?: string;
 }
 
 export interface AddPersonalNoteResponse {
@@ -329,7 +395,7 @@ async function resolvePersonalRequestAuth(): Promise<{
 export async function requestPersonalApiJson<T>(
   path: string,
   init: {
-    readonly method?: "GET" | "POST" | "PATCH";
+    readonly method?: "GET" | "POST" | "PATCH" | "DELETE";
     readonly body?: unknown;
     readonly searchParams?: Record<string, string>;
     readonly errorPrefix?: string;
@@ -442,6 +508,53 @@ export function addPersonalNote(input: AddPersonalNoteInput): Promise<AddPersona
     method: "POST",
     body: input,
   });
+}
+
+export function fetchPersonalLessons(
+  filter: PersonalLessonListFilter = {},
+): Promise<PersonalLessonListResponse> {
+  const searchParams: Record<string, string> = {};
+  if (filter.scope && filter.scope.trim().length > 0) {
+    searchParams.scope = filter.scope.trim();
+  }
+  if (filter.status !== undefined) {
+    searchParams.status = filter.status;
+  }
+  return requestPersonalApiJson<PersonalLessonListResponse>(
+    "/lessons",
+    Object.keys(searchParams).length > 0 ? { searchParams } : {},
+  );
+}
+
+export function createPersonalLesson(
+  input: CreatePersonalLessonInput,
+): Promise<CreatePersonalLessonResponse> {
+  return requestPersonalApiJson<CreatePersonalLessonResponse>("/lessons", {
+    method: "POST",
+    body: input,
+  });
+}
+
+export function updatePersonalLesson(
+  id: string,
+  patch: PersonalLessonPatchInput,
+): Promise<UpdatePersonalLessonResponse> {
+  return requestPersonalApiJson<UpdatePersonalLessonResponse>(
+    `/lessons/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body: patch,
+    },
+  );
+}
+
+export function deletePersonalLesson(id: string): Promise<DeletePersonalLessonResponse> {
+  return requestPersonalApiJson<DeletePersonalLessonResponse>(
+    `/lessons/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+    },
+  );
 }
 
 export function fetchPersonalTasks(

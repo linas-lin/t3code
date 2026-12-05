@@ -24,18 +24,23 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { PersonalMemoryService } from "./PersonalMemoryService.ts";
-import { normalizeMemoryScope, toProjectSlug } from "./personalPaths.ts";
+import { toProjectSlug } from "./personalPaths.ts";
 import {
   PersonalReflectionError,
+  STALE_ZERO_HIT_LESSON_DAYS,
   buildDailyCompactPrompt,
   buildIncrementalReflectionPrompt,
+  buildScopeLessonCompactPrompt,
+  chunkLessonsForCompaction,
   extractNewMessagesForReflection,
   formatMessageForReflection,
   hasSubstantiveMemoryForCompact,
+  hasSubstantiveProfileOrWorkingForCompact,
   isMalformedReflectionOutput,
   isReflectableThreadMessages,
   parseReflectionOutput,
   pruneExpiredWorkingItems,
+  shouldCompactScopeLessons,
   toIsoTimestamp,
   type ParsedReflectionOutput,
   type ReflectNowInput,
@@ -47,7 +52,11 @@ import {
 import { sanitizePersonalText } from "./personalSanitizer.ts";
 import type {
   PersonalActivityOutcome,
+  PersonalLesson,
   PersonalState,
+  ReflectionLessonAddInput,
+  ReflectionLessonArchiveInput,
+  ReflectionLessonUpdateInput,
   ReflectionSnapshot,
   ReflectionUpdatesInput,
   ThreadReflectionCursor,
@@ -124,9 +133,8 @@ const filterTruncatedReplacements = Effect.fn(
   readonly mode: ReflectionMode;
   readonly parsed: ParsedReflectionOutput;
   readonly truncatedProfile: boolean;
-  readonly truncatedLessonScopes: ReadonlySet<string>;
 }) {
-  const { mode, parsed, truncatedProfile, truncatedLessonScopes } = params;
+  const { mode, parsed, truncatedProfile } = params;
 
   let profile = parsed.profile;
   if (profile !== undefined && truncatedProfile) {
@@ -137,26 +145,7 @@ const filterTruncatedReplacements = Effect.fn(
     profile = undefined;
   }
 
-  let lessonsReplace: Readonly<Record<string, string>> | undefined;
-  if (parsed.lessonsReplace !== undefined) {
-    const kept: Record<string, string> = {};
-    for (const [scope, content] of Object.entries(parsed.lessonsReplace)) {
-      const normalizedScope = normalizeMemoryScope(scope);
-      if (truncatedLessonScopes.has(normalizedScope) || truncatedLessonScopes.has(scope)) {
-        yield* Effect.logWarning(
-          "Rejecting lesson_replace from reflection output because lesson file was truncated or omitted in prompt.",
-          { mode, scope: normalizedScope },
-        );
-        continue;
-      }
-      kept[normalizedScope] = content;
-    }
-    if (Object.keys(kept).length > 0) {
-      lessonsReplace = kept;
-    }
-  }
-
-  return { profile, lessonsReplace };
+  return { profile };
 });
 
 const isPersonalReflectionError = Schema.is(PersonalReflectionError);
@@ -585,7 +574,6 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
       mode: "incremental",
       parsed,
       truncatedProfile: promptResult.truncatedProfile,
-      truncatedLessonScopes: promptResult.truncatedLessonScopes,
     });
 
     const updates: ReflectionUpdatesInput = {
@@ -593,9 +581,9 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
         ? `incremental reflection (lookback ${lookbackDays}d, ${reflectedThreadIds.length} threads)`
         : `incremental reflection (${reflectedThreadIds.length} threads)`,
       ...(safeReplacements.profile !== undefined ? { profile: safeReplacements.profile } : {}),
-      ...(safeReplacements.lessonsReplace !== undefined
-        ? { lessonsReplace: safeReplacements.lessonsReplace }
-        : {}),
+      ...(parsed.lessonAdds !== undefined ? { lessonAdds: parsed.lessonAdds } : {}),
+      ...(parsed.lessonUpdates !== undefined ? { lessonUpdates: parsed.lessonUpdates } : {}),
+      ...(parsed.lessonArchives !== undefined ? { lessonArchives: parsed.lessonArchives } : {}),
       ...(parsed.lessonsAppend !== undefined ? { lessonsAppend: parsed.lessonsAppend } : {}),
       ...(parsed.workingClosures.length > 0 ? { workingClosures: parsed.workingClosures } : {}),
       ...(parsed.workingItemsUpsert !== undefined
@@ -680,16 +668,81 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
   });
 
   const runDailyCompact = Effect.fn("PersonalReflectionService.runDailyCompact")(function* (
-    snapshot: ReflectionSnapshot,
+    initialSnapshot: ReflectionSnapshot,
+    now: DateTime.Utc,
     nowIso: string,
     startedMs: number,
   ): Effect.fn.Return<ReflectionRunResult, PersonalReflectionError> {
+    // Step 1 (deterministic, 0 tokens): auto-archive stale zero-hit active lessons (> 45 days).
+    const staleCutoffMs = DateTime.toEpochMillis(now) - STALE_ZERO_HIT_LESSON_DAYS * DAY_MS;
+    const staleCutoffIso = DateTime.formatIso(DateTime.makeUnsafe(staleCutoffMs));
+    const staleArchivedIds = yield* memory
+      .archiveStaleZeroHitLessons(staleCutoffIso, nowIso)
+      .pipe(
+        Effect.mapError(
+          reflectionError(
+            "archiveStaleZeroHitLessons",
+            "Failed to archive stale zero-hit lessons during daily compact.",
+          ),
+        ),
+      );
+    const staleArchivedIdSet = new Set(staleArchivedIds);
+    const staleUpdatedFiles = [
+      ...new Set(
+        (initialSnapshot.lessonItems ?? [])
+          .filter((lesson) => staleArchivedIdSet.has(lesson.id))
+          .map((lesson) => `lessons/${lesson.scope}.md`),
+      ),
+    ];
+
+    const snapshot =
+      staleArchivedIds.length > 0
+        ? yield* memory
+            .readSnapshotForReflection()
+            .pipe(
+              Effect.mapError(
+                reflectionError(
+                  "readSnapshotAfterStaleArchive",
+                  "Failed to refresh memory snapshot after stale lesson archival.",
+                ),
+              ),
+            )
+        : initialSnapshot;
+
     const pruned = pruneExpiredWorkingItems(snapshot.workingItems, nowIso);
     const effectiveSnapshot: ReflectionSnapshot = pruned.changed
       ? { ...snapshot, workingItems: pruned.items }
       : snapshot;
 
-    if (!hasSubstantiveMemoryForCompact(effectiveSnapshot)) {
+    // Group active structured lessons by scope for per-scope compaction.
+    const activeLessonsByScope = new Map<string, Array<PersonalLesson>>();
+    for (const lesson of effectiveSnapshot.lessonItems ?? []) {
+      if (lesson.status !== "active") {
+        continue;
+      }
+      const list = activeLessonsByScope.get(lesson.scope) ?? [];
+      list.push(lesson);
+      activeLessonsByScope.set(lesson.scope, list);
+    }
+    const sortedLessonScopes = [...activeLessonsByScope.keys()].toSorted((a, b) => {
+      if (a === "global") return -1;
+      if (b === "global") return 1;
+      return a.localeCompare(b);
+    });
+    const eligibleLessonScopes: Array<{
+      readonly scope: string;
+      readonly lessons: ReadonlyArray<PersonalLesson>;
+    }> = [];
+    for (const scope of sortedLessonScopes) {
+      const scopeLessons = activeLessonsByScope.get(scope) ?? [];
+      if (shouldCompactScopeLessons(scopeLessons)) {
+        eligibleLessonScopes.push({ scope, lessons: scopeLessons });
+      }
+    }
+
+    const hasProfileOrWorking = hasSubstantiveProfileOrWorkingForCompact(effectiveSnapshot);
+
+    if (!hasSubstantiveMemoryForCompact(effectiveSnapshot) && staleArchivedIds.length === 0) {
       let updatedFiles: ReadonlyArray<string> = [];
       let redactedCount = 0;
       if (pruned.changed) {
@@ -727,6 +780,8 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
                 scannedThreads: 0,
                 reflectedThreads: 0,
                 updatedFiles: changedFiles,
+                staleArchivedCount: 0,
+                compactedScopes: [],
               }),
               refsJson: null,
               model: null,
@@ -748,28 +803,249 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
       };
     }
 
+    // If neither profile/working nor any lesson scope needs LLM compaction, finish deterministically.
+    if (!hasProfileOrWorking && eligibleLessonScopes.length === 0) {
+      const appliedState = yield* memory
+        .applyReflectionUpdates({
+          reason:
+            staleArchivedIds.length > 0
+              ? `daily compact deterministic archival (${staleArchivedIds.length} stale lessons)`
+              : "daily compact noop check",
+          ...(pruned.changed ? { pruneExpiredNowIso: nowIso } : {}),
+          statePatch: { lastDailyCompactAt: nowIso },
+        })
+        .pipe(
+          Effect.mapError(
+            reflectionError(
+              "applyDailyCompactDeterministic",
+              "Failed to persist daily compact state after deterministic maintenance.",
+            ),
+          ),
+        );
+      const allUpdatedFiles = [...new Set([...staleUpdatedFiles, ...appliedState.updatedFiles])];
+      const changedFiles = allUpdatedFiles
+        .filter((filePath) => path.basename(filePath) !== "state.json")
+        .map((filePath) => path.basename(filePath));
+      const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedMs);
+      const activityOutcome: PersonalActivityOutcome =
+        staleArchivedIds.length > 0 || changedFiles.length > 0 ? "acted" : "noop";
+      yield* memory
+        .recordActivity({
+          kind: "reflection",
+          outcome: activityOutcome,
+          title:
+            staleArchivedIds.length > 0
+              ? `每日记忆整理：自动归档 ${staleArchivedIds.length} 条长期未命中经验`
+              : activityOutcome === "acted"
+                ? `每日记忆整理：清理 ${changedFiles.length} 个文件`
+                : "每日记忆整理：当前记忆已精炼",
+          summary:
+            staleArchivedIds.length > 0
+              ? `已自动归档 ${staleArchivedIds.length} 条超过 ${STALE_ZERO_HIT_LESSON_DAYS} 天零命中的经验，其余作用域条目数未超过整理阈值。`
+              : "已检查长期记忆与待办，无需调用模型压缩。",
+          reason: "执行每日记忆去重与衰减归档",
+          scope: "global",
+          contextJson: encodeUnknownJson({
+            mode: "daily_compact",
+            scannedThreads: 0,
+            reflectedThreads: 0,
+            updatedFiles: changedFiles,
+            staleArchivedCount: staleArchivedIds.length,
+            compactedScopes: [],
+          }),
+          refsJson: null,
+          model: null,
+          inputTokens: 0,
+          outputTokens: 0,
+          durationMs,
+        })
+        .pipe(Effect.ignore);
+
+      return {
+        mode: "daily_compact",
+        skipped: false,
+        scannedThreads: 0,
+        reflectedThreads: 0,
+        updatedFiles: allUpdatedFiles,
+        redactedCount: appliedState.redactedCount,
+      };
+    }
+
     const modelSelection = yield* resolveReflectionModelSelection(snapshot.state);
     const modelUsed = formatModelUsed(modelSelection);
-    const promptResult = buildDailyCompactPrompt({ snapshot: effectiveSnapshot, nowIso });
-    const finalPromptSanitized = sanitizePersonalText(promptResult.prompt);
-    const promptRedactedCount = promptResult.redactedCount + finalPromptSanitized.redactedCount;
-    const inputTokens = estimateTokens(finalPromptSanitized.text);
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    let totalPromptRedactedCount = 0;
+    let attemptedLlmCalls = 0;
+    let malformedLlmCalls = 0;
+    let failedLlmCalls = 0;
+    let lastLlmError: PersonalReflectionError | null = null;
 
-    const generated = yield* invokeReflectionModel(
-      "generateDailyCompact",
-      finalPromptSanitized.text,
-      modelSelection,
-    );
-    const outputTokens = estimateTokens(generated.transcription);
+    let mergedProfile: string | undefined;
+    const mergedLessonAdds: Array<ReflectionLessonAddInput> = [];
+    const mergedLessonUpdatesById = new Map<string, ReflectionLessonUpdateInput>();
+    const mergedLessonArchivesById = new Map<string, ReflectionLessonArchiveInput>();
+    const mergedLessonsAppendMap = new Map<string, Array<string>>();
+    const mergedWorkingClosuresById = new Map<string, "done" | "dismissed">();
+    const mergedWorkingUpserts: Array<
+      NonNullable<ReflectionUpdatesInput["workingItemsUpsert"]>[number]
+    > = [];
+    const summaries: Array<string> = [];
+    const reasons: Array<string> = [];
+    const compactedScopes: Array<string> = [];
 
-    const parsed = parseReflectionOutput(generated.transcription, nowIso);
-    if (isMalformedReflectionOutput(generated.transcription, parsed)) {
+    const mergeParsedDirectives = (parsed: ParsedReflectionOutput) => {
+      if (parsed.summary) summaries.push(parsed.summary);
+      if (parsed.reason) reasons.push(parsed.reason);
+      if (parsed.lessonAdds) {
+        for (const item of parsed.lessonAdds) {
+          mergedLessonAdds.push(item);
+        }
+      }
+      if (parsed.lessonUpdates) {
+        for (const item of parsed.lessonUpdates) {
+          mergedLessonUpdatesById.set(item.id, item);
+        }
+      }
+      if (parsed.lessonArchives) {
+        for (const item of parsed.lessonArchives) {
+          mergedLessonArchivesById.set(item.id, item);
+        }
+      }
+      if (parsed.lessonsAppend) {
+        for (const [scope, bullets] of Object.entries(parsed.lessonsAppend)) {
+          const existing = mergedLessonsAppendMap.get(scope) ?? [];
+          for (const bullet of bullets) {
+            if (!existing.includes(bullet)) {
+              existing.push(bullet);
+            }
+          }
+          mergedLessonsAppendMap.set(scope, existing);
+        }
+      }
+      for (const closure of parsed.workingClosures) {
+        mergedWorkingClosuresById.set(closure.id, closure.status);
+      }
+      if (parsed.workingItemsUpsert) {
+        for (const item of parsed.workingItemsUpsert) {
+          mergedWorkingUpserts.push(item);
+        }
+      }
+    };
+
+    // Step 2a: Compact profile & open working items.
+    if (hasProfileOrWorking) {
+      attemptedLlmCalls += 1;
+      const promptResult = buildDailyCompactPrompt({ snapshot: effectiveSnapshot, nowIso });
+      const finalPromptSanitized = sanitizePersonalText(promptResult.prompt);
+      totalPromptRedactedCount += promptResult.redactedCount + finalPromptSanitized.redactedCount;
+      totalInputTokens += estimateTokens(finalPromptSanitized.text);
+
+      const generated = yield* invokeReflectionModel(
+        "generateDailyCompact",
+        finalPromptSanitized.text,
+        modelSelection,
+      );
+      totalOutputTokens += estimateTokens(generated.transcription);
+
+      const parsed = parseReflectionOutput(generated.transcription, nowIso);
+      if (isMalformedReflectionOutput(generated.transcription, parsed)) {
+        malformedLlmCalls += 1;
+        yield* Effect.logWarning(
+          "Personal daily compact (profile/working) returned malformed XML tags; skipping that pass.",
+          { modelUsed },
+        );
+      } else {
+        const safeReplacements = yield* filterTruncatedReplacements({
+          mode: "daily_compact",
+          parsed,
+          truncatedProfile: promptResult.truncatedProfile,
+        });
+        if (safeReplacements.profile !== undefined) {
+          mergedProfile = safeReplacements.profile;
+        }
+        mergeParsedDirectives(parsed);
+      }
+    }
+
+    // Step 2b: Per-scope batched lesson compaction using ID-scoped directives.
+    for (const { scope, lessons } of eligibleLessonScopes) {
+      const batches = chunkLessonsForCompaction(lessons);
+      compactedScopes.push(scope);
+      for (let batchIndex = 0; batchIndex < batches.length; batchIndex += 1) {
+        const batch = batches[batchIndex];
+        if (!batch || batch.length === 0) {
+          continue;
+        }
+        attemptedLlmCalls += 1;
+        const scopePrompt = buildScopeLessonCompactPrompt({
+          scope,
+          lessons: batch,
+          nowIso,
+          batchIndex,
+          batchTotal: batches.length,
+        });
+        const sanitizedPrompt = sanitizePersonalText(scopePrompt.prompt);
+        totalPromptRedactedCount += scopePrompt.redactedCount + sanitizedPrompt.redactedCount;
+        totalInputTokens += estimateTokens(sanitizedPrompt.text);
+
+        const generated = yield* invokeReflectionModel(
+          "generateDailyCompactScopeLessons",
+          sanitizedPrompt.text,
+          modelSelection,
+        ).pipe(
+          Effect.catch((error) => {
+            failedLlmCalls += 1;
+            lastLlmError = error;
+            return Effect.logWarning(
+              "Personal daily compact (scope lessons) LLM call failed; continuing with remaining batches.",
+              {
+                modelUsed,
+                scope,
+                batchIndex,
+                totalBatches: batches.length,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            ).pipe(Effect.as(null));
+          }),
+        );
+        if (generated === null) {
+          continue;
+        }
+        totalOutputTokens += estimateTokens(generated.transcription);
+
+        const parsed = parseReflectionOutput(generated.transcription, nowIso);
+        if (isMalformedReflectionOutput(generated.transcription, parsed)) {
+          malformedLlmCalls += 1;
+          yield* Effect.logWarning(
+            "Personal daily compact (scope lessons) returned malformed XML tags; skipping batch safely.",
+            { modelUsed, scope, batchIndex, totalBatches: batches.length },
+          );
+          continue;
+        }
+        mergeParsedDirectives(parsed);
+      }
+    }
+
+    if (
+      attemptedLlmCalls > 0 &&
+      failedLlmCalls === attemptedLlmCalls &&
+      staleArchivedIds.length === 0 &&
+      !pruned.changed &&
+      lastLlmError !== null
+    ) {
+      return yield* Effect.fail(lastLlmError);
+    }
+
+    if (
+      attemptedLlmCalls > 0 &&
+      malformedLlmCalls > 0 &&
+      malformedLlmCalls + failedLlmCalls === attemptedLlmCalls &&
+      staleArchivedIds.length === 0 &&
+      !pruned.changed
+    ) {
       const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedMs);
       const errMsg = "Malformed XML tags in daily compact reflection output.";
-      yield* Effect.logWarning(
-        "Personal daily compact returned malformed XML tags; skipping persistence.",
-        { modelUsed },
-      );
       yield* memory
         .recordActivity({
           kind: "reflection",
@@ -783,11 +1059,13 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
             scannedThreads: 0,
             reflectedThreads: 0,
             updatedFiles: [],
+            staleArchivedCount: 0,
+            compactedScopes,
           }),
           refsJson: null,
           model: modelUsed,
-          inputTokens,
-          outputTokens,
+          inputTokens: totalInputTokens,
+          outputTokens: totalOutputTokens,
           durationMs,
           error: errMsg,
         })
@@ -799,30 +1077,32 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
         scannedThreads: 0,
         reflectedThreads: 0,
         updatedFiles: [],
-        redactedCount: promptRedactedCount,
+        redactedCount: totalPromptRedactedCount,
         modelUsed,
       };
     }
 
-    const safeReplacements = yield* filterTruncatedReplacements({
-      mode: "daily_compact",
-      parsed,
-      truncatedProfile: promptResult.truncatedProfile,
-      truncatedLessonScopes: promptResult.truncatedLessonScopes,
-    });
+    const mergedLessonUpdates = [...mergedLessonUpdatesById.values()];
+    const mergedLessonArchives = [...mergedLessonArchivesById.values()];
+    const mergedLessonsAppend =
+      mergedLessonsAppendMap.size > 0
+        ? Object.fromEntries(mergedLessonsAppendMap.entries())
+        : undefined;
+    const mergedWorkingClosures = [...mergedWorkingClosuresById.entries()].map(([id, status]) => ({
+      id,
+      status,
+    }));
 
     const updates: ReflectionUpdatesInput = {
       reason: "daily compact",
-      ...(safeReplacements.profile !== undefined ? { profile: safeReplacements.profile } : {}),
-      ...(safeReplacements.lessonsReplace !== undefined
-        ? { lessonsReplace: safeReplacements.lessonsReplace }
-        : {}),
-      ...(parsed.lessonsAppend !== undefined ? { lessonsAppend: parsed.lessonsAppend } : {}),
+      ...(mergedProfile !== undefined ? { profile: mergedProfile } : {}),
+      ...(mergedLessonAdds.length > 0 ? { lessonAdds: mergedLessonAdds } : {}),
+      ...(mergedLessonUpdates.length > 0 ? { lessonUpdates: mergedLessonUpdates } : {}),
+      ...(mergedLessonArchives.length > 0 ? { lessonArchives: mergedLessonArchives } : {}),
+      ...(mergedLessonsAppend !== undefined ? { lessonsAppend: mergedLessonsAppend } : {}),
       pruneExpiredNowIso: nowIso,
-      ...(parsed.workingClosures.length > 0 ? { workingClosures: parsed.workingClosures } : {}),
-      ...(parsed.workingItemsUpsert !== undefined
-        ? { workingItemsUpsert: parsed.workingItemsUpsert }
-        : {}),
+      ...(mergedWorkingClosures.length > 0 ? { workingClosures: mergedWorkingClosures } : {}),
+      ...(mergedWorkingUpserts.length > 0 ? { workingItemsUpsert: mergedWorkingUpserts } : {}),
       ...(snapshot.contentHashes !== undefined
         ? {
             expectedBaseHashes: {
@@ -847,36 +1127,50 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
         ),
       );
 
+    const allUpdatedFiles = [...new Set([...staleUpdatedFiles, ...applied.updatedFiles])];
     const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedMs);
-    const changedFiles = applied.updatedFiles
+    const changedFiles = allUpdatedFiles
       .filter((filePath) => path.basename(filePath) !== "state.json")
       .map((filePath) => path.basename(filePath));
-    const activityOutcome: PersonalActivityOutcome = changedFiles.length > 0 ? "acted" : "noop";
+    const activityOutcome: PersonalActivityOutcome =
+      changedFiles.length > 0 || staleArchivedIds.length > 0 ? "acted" : "noop";
+    const summaryText =
+      summaries.length > 0
+        ? summaries.join("；")
+        : activityOutcome === "acted"
+          ? [
+              staleArchivedIds.length > 0
+                ? `自动归档 ${staleArchivedIds.length} 条长期未命中经验`
+                : null,
+              changedFiles.length > 0 ? `更新了 ${changedFiles.join("、")}` : null,
+            ]
+              .filter((part): part is string => part !== null)
+              .join("，") + "。"
+          : "已审查当前长期记忆与待办，结构清晰无需调整。";
+
     yield* memory
       .recordActivity({
         kind: "reflection",
         outcome: activityOutcome,
         title:
           activityOutcome === "acted"
-            ? `每日记忆整理：优化 ${changedFiles.length} 个文件`
+            ? `每日记忆整理：优化 ${Math.max(changedFiles.length, staleArchivedIds.length > 0 ? 1 : 0)} 项记忆`
             : "每日记忆整理：当前记忆已精炼",
-        summary:
-          parsed.summary ??
-          (activityOutcome === "acted"
-            ? `已完成每日记忆去重与瘦身，更新了 ${changedFiles.join("、")}。`
-            : "已审查当前长期记忆与待办，结构清晰无需调整。"),
-        reason: parsed.reason ?? "执行每日记忆去重与瘦身",
+        summary: summaryText,
+        reason: reasons[0] ?? "执行每日记忆去重与瘦身",
         scope: "global",
         contextJson: encodeUnknownJson({
           mode: "daily_compact",
           scannedThreads: 0,
           reflectedThreads: 0,
           updatedFiles: changedFiles,
+          staleArchivedCount: staleArchivedIds.length,
+          compactedScopes,
         }),
         refsJson: null,
         model: modelUsed,
-        inputTokens,
-        outputTokens,
+        inputTokens: totalInputTokens,
+        outputTokens: totalOutputTokens,
         durationMs,
       })
       .pipe(Effect.ignore);
@@ -886,8 +1180,8 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
       skipped: false,
       scannedThreads: 0,
       reflectedThreads: 0,
-      updatedFiles: applied.updatedFiles,
-      redactedCount: promptRedactedCount + applied.redactedCount,
+      updatedFiles: allUpdatedFiles,
+      redactedCount: totalPromptRedactedCount + applied.redactedCount,
       modelUsed,
     };
   });
@@ -930,7 +1224,7 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
         );
 
       if (mode === "daily_compact") {
-        return yield* runDailyCompact(snapshot, nowIso, startedMs);
+        return yield* runDailyCompact(snapshot, now, nowIso, startedMs);
       }
       return yield* runIncremental(snapshot, now, nowIso, startedMs, input?.lookbackDays);
     });

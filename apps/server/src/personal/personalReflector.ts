@@ -16,6 +16,10 @@ import {
   pruneExpiredWorkingItems,
 } from "./personalStore.ts";
 import type {
+  PersonalLesson,
+  ReflectionLessonAddInput,
+  ReflectionLessonArchiveInput,
+  ReflectionLessonUpdateInput,
   ReflectionSnapshot,
   ReflectionUpdatesInput,
   WorkingClosureInput,
@@ -152,7 +156,18 @@ export interface DailyCompactPromptResult {
   readonly redactedCount: number;
 }
 
+export interface ScopeLessonCompactPromptResult {
+  readonly prompt: string;
+  readonly scope: string;
+  readonly lessonCount: number;
+  readonly redactedCount: number;
+}
+
 export const MAX_REFLECTION_SLICES_CHARS = 16_000;
+export const STALE_ZERO_HIT_LESSON_DAYS = 45;
+const DAILY_COMPACT_SCOPE_LESSON_THRESHOLD = 8;
+const DAILY_COMPACT_MAX_SCOPE_LESSONS_SINGLE_CALL = 50;
+const DAILY_COMPACT_LESSON_CHUNK_SIZE = 40;
 const MAX_CODE_BLOCK_CHARS = 400;
 const MAX_USER_MESSAGE_CHARS = 1200;
 const MAX_ASSISTANT_MESSAGE_CHARS = 800;
@@ -163,12 +178,14 @@ const MAX_PROMPT_INCREMENTAL_LESSON_CHARS = 2400;
 const MAX_PROMPT_TOTAL_LESSONS_CHARS = 12_000;
 const MAX_PROMPT_PROFILE_CHARS = 3000;
 const MAX_PROMPT_GUARDRAILS_CHARS = 2000;
+const MAX_STRUCTURED_LESSON_SNIPPET_CHARS = 220;
+const MAX_STRUCTURED_COMPACT_BODY_CHARS = 480;
 const CODE_BLOCK_OMITTED = "[code block omitted]";
 
 const FENCE_OPEN_PATTERN = /^[ \t]*(`{3,}|~{3,})[^\n]*$/;
 const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const REFLECTION_XML_TAG_PATTERN =
-  /<(?:profile_replace|lesson|lesson_replace|working_upsert|working_close)\b/i;
+  /<(?:profile_replace|lesson|lesson_add|lesson_update|lesson_archive|working_upsert|working_close)\b/i;
 const PLACEHOLDER_WORKING_IDS = new Set(["optional", "new", "auto", "none", "tbd", "null"]);
 
 function foldLargeFencedCodeBlocks(text: string, maxChars: number): string {
@@ -562,6 +579,107 @@ function renderWorkingItemsForPrompt(items: ReadonlyArray<WorkingItem>): {
   };
 }
 
+function renderStructuredLessonsForPrompt(
+  lessonItems: ReadonlyArray<PersonalLesson>,
+  touchedScopes: ReadonlySet<string>,
+  maxBodyChars = MAX_STRUCTURED_LESSON_SNIPPET_CHARS,
+): {
+  readonly text: string;
+  readonly redactedCount: number;
+} {
+  let redactedCount = 0;
+  const active = lessonItems
+    .filter(
+      (lesson) =>
+        lesson.status === "active" &&
+        (touchedScopes.size === 0 || touchedScopes.has(normalizeMemoryScope(lesson.scope))),
+    )
+    .toSorted((left, right) => {
+      if (left.scope === GLOBAL_MEMORY_SCOPE && right.scope !== GLOBAL_MEMORY_SCOPE) return -1;
+      if (right.scope === GLOBAL_MEMORY_SCOPE && left.scope !== GLOBAL_MEMORY_SCOPE) return 1;
+      const scopeCmp = left.scope.localeCompare(right.scope);
+      if (scopeCmp !== 0) return scopeCmp;
+      if (right.hitCount !== left.hitCount) return right.hitCount - left.hitCount;
+      return right.updatedAt.localeCompare(left.updatedAt);
+    });
+
+  if (active.length === 0) {
+    return { text: "(none)", redactedCount: 0 };
+  }
+
+  const lines: Array<string> = [];
+  for (const lesson of active) {
+    const sanitizedTitle = sanitizePersonalText(lesson.title.replace(/\s+/g, " ").trim());
+    const sanitizedBody = sanitizePersonalText(lesson.body.replace(/\s+/g, " ").trim());
+    redactedCount += sanitizedTitle.redactedCount + sanitizedBody.redactedCount;
+    const updatedDate = lesson.updatedAt.slice(0, 10);
+    const snippet = truncateChars(sanitizedBody.text, maxBodyChars);
+    const kwSuffix =
+      lesson.keywords.length > 0 ? ` | keywords=${lesson.keywords.slice(0, 8).join(",")}` : "";
+    lines.push(
+      `- id=${lesson.id} | scope=${lesson.scope} | hits=${lesson.hitCount} | updated=${updatedDate}${kwSuffix} | ${sanitizedTitle.text} :: ${snippet}`,
+    );
+  }
+
+  return {
+    text: lines.join("\n"),
+    redactedCount,
+  };
+}
+
+/**
+ * Determines whether a scope's active lessons warrant an LLM compaction pass during `daily_compact`.
+ * Triggers when active count >= threshold (default 8) or when duplicate/similar titles exist.
+ */
+export function shouldCompactScopeLessons(
+  lessons: ReadonlyArray<PersonalLesson>,
+  threshold = DAILY_COMPACT_SCOPE_LESSON_THRESHOLD,
+): boolean {
+  const active = lessons.filter((item) => item.status === "active");
+  if (active.length === 0) {
+    return false;
+  }
+  if (active.length >= threshold) {
+    return true;
+  }
+  const seenNormalizedTitles = new Set<string>();
+  for (const item of active) {
+    const normalized = item.title
+      .toLowerCase()
+      .replace(/[^a-z0-9\u3400-\u9fff]+/g, "")
+      .trim();
+    if (normalized.length >= 4) {
+      if (seenNormalizedTitles.has(normalized)) {
+        return true;
+      }
+      seenNormalizedTitles.add(normalized);
+    }
+  }
+  return false;
+}
+
+/**
+ * Splits a scope's active lessons into safe batches so no single compaction prompt ever truncates.
+ */
+export function chunkLessonsForCompaction(
+  lessons: ReadonlyArray<PersonalLesson>,
+  maxSingleCall = DAILY_COMPACT_MAX_SCOPE_LESSONS_SINGLE_CALL,
+  chunkSize = DAILY_COMPACT_LESSON_CHUNK_SIZE,
+): ReadonlyArray<ReadonlyArray<PersonalLesson>> {
+  if (lessons.length === 0) {
+    return [];
+  }
+  if (lessons.length <= maxSingleCall) {
+    return [lessons];
+  }
+  const safeChunkSize = Math.max(1, chunkSize);
+  const chunks: Array<ReadonlyArray<PersonalLesson>> = [];
+  for (let i = 0; i < lessons.length; i += safeChunkSize) {
+    chunks.push(lessons.slice(i, i + safeChunkSize));
+  }
+  return chunks;
+}
+
 function renderLessonsForPrompt(
   lessons: Readonly<Record<string, string>>,
   includeFullContent: boolean,
@@ -738,7 +856,21 @@ export function buildIncrementalReflectionPrompt(params: {
 
   const openWorking = snapshot.workingItems.filter((item) => item.status === "open");
   const renderedWorking = renderWorkingItemsForPrompt(openWorking);
-  const renderedLessons = renderLessonsForPrompt(snapshot.lessons, false);
+  const touchedScopes = new Set<string>([GLOBAL_MEMORY_SCOPE]);
+  for (const slice of slices) {
+    touchedScopes.add(normalizeMemoryScope(slice.projectSlug));
+  }
+  const hasStructuredLessons = snapshot.lessonItems !== undefined;
+  const renderedStructuredLessons = hasStructuredLessons
+    ? renderStructuredLessonsForPrompt(snapshot.lessonItems!, touchedScopes)
+    : null;
+  const renderedLegacyLessons = hasStructuredLessons
+    ? null
+    : renderLessonsForPrompt(snapshot.lessons, false);
+  const lessonsSnapshotText =
+    renderedStructuredLessons?.text ?? renderedLegacyLessons?.text ?? "(none)";
+  const lessonsRedactedCount =
+    renderedStructuredLessons?.redactedCount ?? renderedLegacyLessons?.redactedCount ?? 0;
   const renderedSlices = renderConversationSlicesBounded(slices, MAX_REFLECTION_SLICES_CHARS);
 
   const prompt = `你是一个克制、严谨的个人工程协作记忆整理助手（Personal Agent Reflector）。
@@ -751,17 +883,19 @@ export function buildIncrementalReflectionPrompt(params: {
 2. 在 \`transcription\` 字符串内部，使用下列 XML 标签分节表达更新；若无任何值得记录的变化，输出 \`{"transcription": ""}\`。
 3. 叙述统一使用中文，业务专有名词、产品名称、技术框架、代码标识符与配置名保留英文原词。
 4. **绝对禁止**写入任何密码、Token、API Key、Cookie、私钥或敏感业务凭据。
-5. 宁缺毋滥（记忆不是工作日志）：重点抓**用户的否定、打断、推翻与二选一取舍**、**当前重心/暂缓项变化**、跨会话暗坑根因与硬未闭环动作；不记录一次性闲聊、单次执行流水账、查代码立即可见的常量/实现细节，或已存在的重复内容。
-6. **冲突对账（Reconcile）**：若新对话推翻或更新了已有偏好/经验/重心，优先直接替换修正旧条目（使用 \`<profile_replace>\` 或对未截断 scope 使用 \`<lesson_replace>\`），不要保留相互矛盾的新旧版本。
+5. 宁缺毋滥（记忆不是工作日志）：只提炼真正可跨会话复用的暗坑根因、架构约束、艰难调试结论与操作规则，以及用户的否定/推翻/取舍与当前重心变化；**严禁**记录一次性任务流水账、单次 PR/commit hash、或属于仓库 \`AGENTS.md\` 的静态代码库事实。
+6. **冲突对账（Reconcile）**：若新对话修正/扩展了已有经验，优先输出 \`<lesson_update id="...">\` 就地更新而非重复新建；若已有经验明显过时或被推翻，输出 \`<lesson_archive id="..." reason="..." />\` 归档它。
 
 ## 支持的 XML 标签（写在 transcription 字段内）
 - \`<profile_replace>...</profile_replace>\`
   - 仅当对话中出现**当前主线重心/暂缓项变化、明确的取舍原则（否定/推翻/二选一）或新的长期稳定习惯**时输出；输出更新后的完整 \`profile.md\` Markdown（**总计控制在 600 字以内**以保证每轮完整注入不截断）。
   - 推荐按此结构置顶高价值信息：\`## 当前重心\`（≤ 3 条：正在攻的主线 + 明确暂缓/不做的事）→ \`## 取舍原则\`（写成 \`A vs B → 优先 A，除非 C\`，保留血泪反例）→ \`## 习惯与协作\`（跨项目/跨模型偏好，不重复单仓 \`AGENTS.md\` 已有规范）；必要时可在文末保留 \`## 近期校准\`（最多 2 条，过期即删）。无变化时请完全省略此标签。
-- \`<lesson scope="global|project-slug">...</lesson>\`
-  - 可输出多条；仅记录真正有跨会话复用价值的个人环境暗坑、根因定位与架构反例，**不要记录查代码几秒就能看到的具体常量或普通实现细节**。每条必须为单行精炼陈述（1~2 句，禁止以 \`#\` 开头嵌套标题），**首句先给出清晰主题词**，末尾可附 \`[YYYY-MM-DD]\` 日期；跨项目通用用 \`scope="global"\`，项目专属用对应 \`project-slug\`。
-- \`<lesson_replace scope="global|project-slug">...</lesson_replace>\`
-  - 仅当新对话明确推翻或更新了对应 scope 已有经验（且该 scope 在快照中未被截断）时使用，输出对账去重后的完整 Markdown（保留标题）。无冲突无需使用。
+- \`<lesson_add scope="global|project-slug" title="简短主题标题" keywords="kw1,kw2,kw3">...</lesson_add>\`
+  - 可输出多条；仅记录真正有跨会话复用价值的暗坑根因、架构约束与排障结论。\`title\` 精炼概括主题（≤ 30 字），\`keywords\` 提供 2~6 个便于检索的英文/中文关键词，正文 1~2 句精炼说明结论与边界；跨项目通用用 \`scope="global"\`，项目专属用对应 \`project-slug\`。
+- \`<lesson_update id="l-xxx" title="更新后的主题标题" keywords="kw1,kw2">...</lesson_update>\`
+  - 当新对话修正、补充或合并了下方已有经验时，按 \`id\` 就地更新，避免同主题重复累积。
+- \`<lesson_archive id="l-xxx" reason="简短原因" />\`
+  - 当下方某条已有经验已被明确推翻、过时或已迁入仓库 \`AGENTS.md\` 不再需要单独记忆时，按 \`id\` 归档它（不会物理丢失，仍可检索）。
 - \`<working_upsert id="optional" priority="high|medium|low" scope="global|project-slug" expires="YYYY-MM-DD|none" threads="id1,id2">...</working_upsert>\`
   - **严格收紧建项门槛**：严禁把常规讨论或阶段进展写成流水账！仅在满足以下之一时才新建或更新：① 用户明确要求“帮我盯着/记一下/提醒我”；② 明确的硬未收口动作（如待发外部评论、待清理测试数据、已打包待实测、未 push/未提 PR 的分支）。更新已有项时务必复用下方已有 \`id\` 避免重复建项；新建时省略 \`id\` 或填 \`optional\`；\`expires\` 默认 7 天后（${defaultExpiry}），非长期挂起项不要填 \`none\`。
   - **严格控制 \`priority="high"\`**：\`priority="high"\`（以及带 \`remindAt\` 的定时提醒）会持续显示在界面顶部提醒横幅直到用户手动处理，仅限紧急/必达提醒或用户明确要求强烈提醒的事项；常规待跟进统一使用 \`medium\`（次要参考用 \`low\`）。
@@ -786,7 +920,7 @@ ${renderedWorking.text}
 </current_open_working>
 
 <current_lessons_summary>
-${renderedLessons.text}
+${lessonsSnapshotText}
 </current_lessons_summary>
 
 ## 待反思的新增对话切片
@@ -799,22 +933,22 @@ ${renderedSlices.text}
   return {
     prompt,
     truncatedProfile,
-    truncatedLessonScopes: renderedLessons.truncatedScopes,
+    truncatedLessonScopes: renderedLegacyLessons?.truncatedScopes ?? new Set<string>(),
     includedEndIndexByThread: renderedSlices.includedEndIndexByThread,
     fullyIncludedThreadIds: renderedSlices.fullyIncludedThreadIds,
     redactedCount:
       sanitizedGuardrails.redactedCount +
       sanitizedProfile.redactedCount +
       renderedWorking.redactedCount +
-      renderedLessons.redactedCount +
+      lessonsRedactedCount +
       renderedSlices.redactedCount,
   };
 }
 
 /**
- * Builds the daily compaction & deduplication prompt.
- * Sanitizes all snapshot fields and returns truncation metadata to prevent full-file overwrites
- * when a memory file exceeded the prompt budget.
+ * Builds the daily compaction prompt for `profile.md` and `working` items.
+ * Lessons are compacted separately per-scope via `buildScopeLessonCompactPrompt` using ID-scoped directives
+ * so large lesson collections never suffer whole-file truncation deadlocks.
  */
 export function buildDailyCompactPrompt(params: {
   readonly snapshot: ReflectionSnapshot;
@@ -824,14 +958,13 @@ export function buildDailyCompactPrompt(params: {
   const profileBudget = MAX_PROMPT_PROFILE_CHARS * 2;
   const sanitizedProfile = sanitizePersonalText(snapshot.profile.trim());
   const truncatedProfile = sanitizedProfile.text.length > profileBudget;
-  const renderedLessons = renderLessonsForPrompt(snapshot.lessons, true);
   const openWorking = snapshot.workingItems.filter((item) => item.status === "open");
   const renderedWorking = renderWorkingItemsForPrompt(openWorking);
 
   const prompt = `你是一个克制、严谨的个人记忆整理与瘦身助手（Personal Agent Daily Compactor）。
 当前时间（UTC ISO）：${nowIso}
 
-请审查当前已保存的个人记忆快照，执行去重、合并与瘦身，保持长期记忆高信噪比、结构清晰、不膨胀。
+请审查当前已保存的个人画像（profile）与活跃待办（working），执行去重、合并与瘦身，保持高信噪比、结构清晰、不膨胀。（Scoped Lessons 会按 scope 独立整理，此处无需处理 lessons。）
 
 ## 严格输出协议（必须遵守）
 1. **只能输出一个合法的 JSON 对象**：\`{"transcription": "<你的标签化内容>"}\`。不要输出 Markdown 代码块（如 \`\`\`json）、不要输出任何 JSON 以外的前后缀说明。
@@ -842,8 +975,6 @@ export function buildDailyCompactPrompt(params: {
 ## 支持的 XML 标签（写在 transcription 字段内）
 - \`<profile_replace>...</profile_replace>\`
   - 当 \`profile.md\` 存在重复条目、冗长表述、与单仓 \`AGENTS.md\` 重叠的琐碎规则或超过 600 字时，输出压缩整理后的完整 \`profile.md\`（**<= 600 字**以保证每轮完整注入不截断）。优先保持 \`## 当前重心\`（≤ 3 条，含明确暂缓/不做项）→ \`## 取舍原则\` → \`## 习惯与协作\` 结构；同步梳理 \`## 近期校准\`（已沉淀为长期偏好或取舍的并入正文，过时的清理）。无需调整则省略。
-- \`<lesson_replace scope="global|project-slug">...</lesson_replace>\`
-  - 可输出多个（按 scope）；当某个 scope 的 lessons 存在重复、碎片化、相互冲突、纯代码常量/实现细节或异常格式（如 \`- # \` 嵌套标题）时，输出整理后的完整 Markdown（保留标题；每条单行且首句带清晰主题词，有日期标记的尽量保留）。无需调整的 scope 必须省略。
 - \`<working_close id="W-xxx" status="done|dismissed" />\`
   - 对明显已过期、重复、仅是常规进展流水账或已闭环的 \`open\` working 项输出关闭标签（已完成用 \`done\`，过期或冗余用 \`dismissed\`）。
 - \`<summary>...</summary>\`（可选）
@@ -856,10 +987,6 @@ export function buildDailyCompactPrompt(params: {
 ${truncateChars(sanitizedProfile.text, profileBudget)}
 </current_profile>
 
-<current_lessons>
-${renderedLessons.text}
-</current_lessons>
-
 <current_working_items>
 ${renderedWorking.text}
 </current_working_items>
@@ -869,11 +996,67 @@ ${renderedWorking.text}
   return {
     prompt,
     truncatedProfile,
-    truncatedLessonScopes: renderedLessons.truncatedScopes,
-    redactedCount:
-      sanitizedProfile.redactedCount +
-      renderedLessons.redactedCount +
-      renderedWorking.redactedCount,
+    truncatedLessonScopes: new Set<string>(),
+    redactedCount: sanitizedProfile.redactedCount + renderedWorking.redactedCount,
+  };
+}
+
+/**
+ * Builds an ID-based compaction prompt for a single scope's lessons (or a chunk of up to 40 lessons).
+ * Because every directive targets explicit lesson IDs, unseen lessons can never be wiped.
+ */
+export function buildScopeLessonCompactPrompt(params: {
+  readonly scope: string;
+  readonly lessons: ReadonlyArray<PersonalLesson>;
+  readonly nowIso: string;
+  readonly batchIndex?: number | undefined;
+  readonly batchTotal?: number | undefined;
+}): ScopeLessonCompactPromptResult {
+  const normalizedScope = normalizeMemoryScope(params.scope);
+  const rendered = renderStructuredLessonsForPrompt(
+    params.lessons,
+    new Set<string>(),
+    MAX_STRUCTURED_COMPACT_BODY_CHARS,
+  );
+  const batchNote =
+    params.batchTotal !== undefined && params.batchTotal > 1 && params.batchIndex !== undefined
+      ? `（第 ${params.batchIndex + 1}/${params.batchTotal} 批）`
+      : "";
+
+  const prompt = `你是一个克制、严谨的个人经验库整理助手（Scoped Lessons Compactor）。
+当前时间（UTC ISO）：${params.nowIso}
+整理作用域：${normalizedScope}${batchNote}
+
+请审查下方作用域 \`${normalizedScope}\` 内的结构化经验条目，通过**基于 ID 的精确指令**完成去重合并、标题与关键词提炼、以及过时/低价值条目归档。未提及的 ID 会自动保持不变，绝不会丢失。
+
+## 严格输出协议（必须遵守）
+1. **只能输出一个合法的 JSON 对象**：\`{"transcription": "<你的标签化内容>"}\`。不要输出 Markdown 代码块（如 \`\`\`json）、不要输出 JSON 以外的任何说明。
+2. 若当前条目已经清晰精炼、无重复也无过时噪音，输出 \`{"transcription": ""}\`。
+3. 叙述统一使用中文，业务专有名词、技术框架与代码标识符保留英文原词；严禁写入任何敏感凭据。
+4. 保留有真实跨会话复用价值的暗坑、架构约束和排障规则（尤其是 \`hits > 0\` 的高频条目）；果断归档一次性流水账、单次 PR/commit 备忘、已过期结论或重复冗余条目。
+
+## 支持的 XML 标签（写在 transcription 字段内）
+- \`<lesson_update id="l-xxx" title="精炼主题标题" keywords="kw1,kw2,kw3">优化后的简洁正文</lesson_update>\`
+  - 当某条经验表述冗长、标题不清晰、缺少精准 \`keywords\`，或将多条重复经验合并到其中一条保留的 ID 上时使用。
+- \`<lesson_archive id="l-xxx" reason="简短归档原因" />\`
+  - 归档重复项（合并后归档多余 ID）、过时/已被推翻的结论、一次性流水账或低价值噪音条目。
+- \`<lesson_add scope="${normalizedScope}" title="精炼主题标题" keywords="kw1,kw2">合并后的正文</lesson_add>\`
+  - 仅在确实需要新建一条整合条目（并同时归档被合并的旧 ID）时使用；通常直接 \`<lesson_update>\` 保留主 ID 更佳。
+- \`<summary>...</summary>\`（可选）
+- \`<reason>...</reason>\`（可选）
+
+## 当前作用域经验列表（scope=${normalizedScope}）
+<scope_lessons>
+${rendered.text}
+</scope_lessons>
+
+请严格返回 JSON 对象 \`{"transcription": "..."}\`。`;
+
+  return {
+    prompt,
+    scope: normalizedScope,
+    lessonCount: params.lessons.length,
+    redactedCount: rendered.redactedCount,
   };
 }
 
@@ -934,6 +1117,25 @@ function unwrapRawReflectionText(rawText: string): string {
   return unwrapRawReflectionEnvelope(rawText).content;
 }
 
+function decodeXmlEntities(value: string): string {
+  return value.replace(/&(quot|apos|lt|gt|amp);/g, (match, entity: string) => {
+    switch (entity) {
+      case "quot":
+        return '"';
+      case "apos":
+        return "'";
+      case "lt":
+        return "<";
+      case "gt":
+        return ">";
+      case "amp":
+        return "&";
+      default:
+        return match;
+    }
+  });
+}
+
 function parseTagAttributes(rawAttributes: string): Readonly<Record<string, string>> {
   const attrs: Record<string, string> = {};
   const attrPattern = /([a-zA-Z_][a-zA-Z0-9_-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))/g;
@@ -942,7 +1144,7 @@ function parseTagAttributes(rawAttributes: string): Readonly<Record<string, stri
     const key = (match[1] ?? "").toLowerCase();
     const value = match[2] ?? match[3] ?? match[4] ?? "";
     if (key.length > 0) {
-      attrs[key] = value.trim();
+      attrs[key] = decodeXmlEntities(value).trim();
     }
     match = attrPattern.exec(rawAttributes);
   }
@@ -990,6 +1192,33 @@ function parseThreadIdsAttribute(raw: string | undefined): ReadonlyArray<string>
     .map((part) => part.trim())
     .filter((part) => part.length > 0 && part.toLowerCase() !== "none");
   return dedupeStrings(parts);
+}
+
+function parseKeywordsAttribute(raw: string | undefined): ReadonlyArray<string> | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  const parts = trimmed
+    .split(/[,，;；]+/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  const deduped = dedupeStrings(parts);
+  return deduped.length > 0 ? deduped : undefined;
+}
+
+function parseLessonIdAttribute(raw: string | undefined): string | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || PLACEHOLDER_WORKING_IDS.has(trimmed.toLowerCase())) {
+    return undefined;
+  }
+  return trimmed;
 }
 
 /**
@@ -1042,8 +1271,92 @@ export function parseReflectionOutput(rawText: string, nowIso: string): ParsedRe
     profileMatch = profilePattern.exec(content);
   }
 
+  const lessonAdds: Array<ReflectionLessonAddInput> = [];
+  const lessonAddSeenKeys = new Set<string>();
+  const lessonAddPattern = /<lesson_add\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/lesson_add>/gi;
+  let lessonAddMatch = lessonAddPattern.exec(content);
+  while (lessonAddMatch !== null) {
+    const attrs = parseTagAttributes(lessonAddMatch[1] ?? "");
+    const body = dedentBlock(lessonAddMatch[2] ?? "");
+    const title = attrs["title"]?.trim();
+    const keywords = parseKeywordsAttribute(attrs["keywords"]);
+    if (body.length > 0) {
+      const scope = normalizeMemoryScope(attrs["scope"]);
+      const dedupeKey = `${scope}::${title ?? ""}::${body}`;
+      if (!lessonAddSeenKeys.has(dedupeKey)) {
+        lessonAddSeenKeys.add(dedupeKey);
+        lessonAdds.push({
+          scope,
+          ...(title !== undefined && title.length > 0 ? { title } : {}),
+          body,
+          ...(keywords !== undefined ? { keywords } : {}),
+        });
+      }
+    }
+    lessonAddMatch = lessonAddPattern.exec(content);
+  }
+
+  const lessonUpdatesById = new Map<string, ReflectionLessonUpdateInput>();
+  const lessonUpdatePattern =
+    /<lesson_update\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/lesson_update>/gi;
+  let lessonUpdateMatch = lessonUpdatePattern.exec(content);
+  while (lessonUpdateMatch !== null) {
+    const attrs = parseTagAttributes(lessonUpdateMatch[1] ?? "");
+    const id = parseLessonIdAttribute(attrs["id"]);
+    if (id !== undefined) {
+      const body = dedentBlock(lessonUpdateMatch[2] ?? "");
+      const title = attrs["title"]?.trim();
+      const keywords = parseKeywordsAttribute(attrs["keywords"]);
+      const scope =
+        attrs["scope"] !== undefined && attrs["scope"].trim().length > 0
+          ? normalizeMemoryScope(attrs["scope"])
+          : undefined;
+      if (
+        body.length > 0 ||
+        (title !== undefined && title.length > 0) ||
+        keywords !== undefined ||
+        scope !== undefined
+      ) {
+        lessonUpdatesById.set(id, {
+          id,
+          ...(title !== undefined && title.length > 0 ? { title } : {}),
+          ...(body.length > 0 ? { body } : {}),
+          ...(keywords !== undefined ? { keywords } : {}),
+          ...(scope !== undefined ? { scope } : {}),
+        });
+      }
+    }
+    lessonUpdateMatch = lessonUpdatePattern.exec(content);
+  }
+  const lessonUpdates = [...lessonUpdatesById.values()];
+
+  const lessonArchivesById = new Map<string, ReflectionLessonArchiveInput>();
+  const lessonArchivePattern =
+    /<lesson_archive\b((?:[^>"']|"[^"]*"|'[^']*')*?)(?:\/>|>([\s\S]*?)<\/lesson_archive>)/gi;
+  let lessonArchiveMatch = lessonArchivePattern.exec(content);
+  while (lessonArchiveMatch !== null) {
+    const attrs = parseTagAttributes(lessonArchiveMatch[1] ?? "");
+    const id = parseLessonIdAttribute(attrs["id"]);
+    if (id !== undefined) {
+      const attrReason = attrs["reason"]?.trim();
+      const bodyReason = dedentBlock(lessonArchiveMatch[2] ?? "");
+      const archiveReason =
+        attrReason !== undefined && attrReason.length > 0
+          ? attrReason
+          : bodyReason.length > 0
+            ? bodyReason
+            : undefined;
+      lessonArchivesById.set(id, {
+        id,
+        ...(archiveReason !== undefined ? { reason: archiveReason } : {}),
+      });
+    }
+    lessonArchiveMatch = lessonArchivePattern.exec(content);
+  }
+  const lessonArchives = [...lessonArchivesById.values()];
+
   const lessonsAppendMap = new Map<string, Array<string>>();
-  const lessonPattern = /<lesson\b([^>]*)>([\s\S]*?)<\/lesson>/gi;
+  const lessonPattern = /<lesson\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/lesson>/gi;
   let lessonMatch = lessonPattern.exec(content);
   while (lessonMatch !== null) {
     const attrs = parseTagAttributes(lessonMatch[1] ?? "");
@@ -1057,19 +1370,6 @@ export function parseReflectionOutput(rawText: string, nowIso: string): ParsedRe
       }
     }
     lessonMatch = lessonPattern.exec(content);
-  }
-
-  const lessonsReplaceMap = new Map<string, string>();
-  const lessonReplacePattern = /<lesson_replace\b([^>]*)>([\s\S]*?)<\/lesson_replace>/gi;
-  let lessonReplaceMatch = lessonReplacePattern.exec(content);
-  while (lessonReplaceMatch !== null) {
-    const attrs = parseTagAttributes(lessonReplaceMatch[1] ?? "");
-    const body = dedentBlock(lessonReplaceMatch[2] ?? "");
-    if (body.length > 0) {
-      const scope = normalizeMemoryScope(attrs["scope"]);
-      lessonsReplaceMap.set(scope, `${body}\n`);
-    }
-    lessonReplaceMatch = lessonReplacePattern.exec(content);
   }
 
   const workingItemsUpsert: Array<WorkingItemUpsertInput> = [];
@@ -1114,13 +1414,13 @@ export function parseReflectionOutput(rawText: string, nowIso: string): ParsedRe
 
   const lessonsAppend: Readonly<Record<string, ReadonlyArray<string>>> | undefined =
     lessonsAppendMap.size > 0 ? Object.fromEntries(lessonsAppendMap.entries()) : undefined;
-  const lessonsReplace: Readonly<Record<string, string>> | undefined =
-    lessonsReplaceMap.size > 0 ? Object.fromEntries(lessonsReplaceMap.entries()) : undefined;
 
   const hasContentChanges =
     profile !== undefined ||
+    lessonAdds.length > 0 ||
+    lessonUpdates.length > 0 ||
+    lessonArchives.length > 0 ||
     lessonsAppend !== undefined ||
-    lessonsReplace !== undefined ||
     workingItemsUpsert.length > 0 ||
     workingClosures.length > 0;
 
@@ -1128,8 +1428,10 @@ export function parseReflectionOutput(rawText: string, nowIso: string): ParsedRe
     ...(summary !== undefined ? { summary } : {}),
     ...(reason !== undefined ? { reason } : {}),
     ...(profile !== undefined ? { profile } : {}),
+    ...(lessonAdds.length > 0 ? { lessonAdds } : {}),
+    ...(lessonUpdates.length > 0 ? { lessonUpdates } : {}),
+    ...(lessonArchives.length > 0 ? { lessonArchives } : {}),
     ...(lessonsAppend !== undefined ? { lessonsAppend } : {}),
-    ...(lessonsReplace !== undefined ? { lessonsReplace } : {}),
     ...(workingItemsUpsert.length > 0 ? { workingItemsUpsert } : {}),
     workingClosures,
     hasContentChanges,
@@ -1152,13 +1454,30 @@ export function isMalformedReflectionOutput(
   return unwrapped.length > 0 && REFLECTION_XML_TAG_PATTERN.test(unwrapped);
 }
 
+export function hasSubstantiveProfileOrWorkingForCompact(snapshot: ReflectionSnapshot): boolean {
+  const profileTrimmed = snapshot.profile.trim();
+  if (profileTrimmed.length > 0 && profileTrimmed !== DEFAULT_PROFILE_TEMPLATE.trim()) {
+    return true;
+  }
+  if (snapshot.workingItems.some((item) => item.status === "open")) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Returns true if the memory snapshot contains substantive user content beyond initial
  * default templates (used to skip LLM calls during `daily_compact` on empty memory).
  */
 export function hasSubstantiveMemoryForCompact(snapshot: ReflectionSnapshot): boolean {
-  const profileTrimmed = snapshot.profile.trim();
-  if (profileTrimmed.length > 0 && profileTrimmed !== DEFAULT_PROFILE_TEMPLATE.trim()) {
+  if (hasSubstantiveProfileOrWorkingForCompact(snapshot)) {
+    return true;
+  }
+
+  if (
+    snapshot.lessonItems !== undefined &&
+    snapshot.lessonItems.some((l) => l.status === "active")
+  ) {
     return true;
   }
 
@@ -1173,10 +1492,6 @@ export function hasSubstantiveMemoryForCompact(snapshot: ReflectionSnapshot): bo
     if (trimmed !== DEFAULT_GLOBAL_LESSONS_TEMPLATE.trim()) {
       return true;
     }
-  }
-
-  if (snapshot.workingItems.some((item) => item.status === "open")) {
-    return true;
   }
 
   return false;

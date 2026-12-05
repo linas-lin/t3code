@@ -24,6 +24,8 @@ import {
 import { sanitizePersonalText } from "./personalSanitizer.ts";
 import {
   createPersonalTaskDb,
+  deriveLessonTitleAndBody,
+  extractLessonKeywords,
   personalTaskToWorkingItem,
   workingItemToTaskUpsert,
   type PersonalTaskDb,
@@ -43,6 +45,11 @@ import {
   type PersonalActivityListFilter,
   type PersonalActivityListResult,
   type PersonalActivityRecord,
+  type PersonalLesson,
+  type PersonalLessonListFilter,
+  type PersonalLessonPatchInput,
+  type PersonalLessonSource,
+  type PersonalLessonUpsertInput,
   type PersonalMemoryOverview,
   type PersonalTask,
   type PersonalTaskListFilter,
@@ -68,6 +75,8 @@ const MAX_SNIPPET_CHARS = 240;
 const CLOSED_WORKING_RETENTION_DAYS = 1;
 const WORKING_MD_MIGRATED_KV_KEY = "migrated_working_md";
 const WORKING_MD_BACKUP_FILENAME = "working.md.migrated.bak";
+const LESSONS_MD_MIGRATED_KV_KEY = "migrated_lessons_md";
+const LESSONS_MD_BACKUP_DIRNAME = "lessons.migrated.bak";
 const PERSONAL_GITIGNORE_ENTRIES = [
   "state.json",
   ".tmp-*",
@@ -76,6 +85,7 @@ const PERSONAL_GITIGNORE_ENTRIES = [
   "personal.db-shm",
   "briefs/",
   WORKING_MD_BACKUP_FILENAME,
+  `${LESSONS_MD_BACKUP_DIRNAME}/`,
 ] as const;
 
 export function sha256Text(text: string): string {
@@ -370,6 +380,283 @@ export const DEFAULT_GLOBAL_LESSONS_TEMPLATE = `# 全局经验与教训 (Global 
 
 > 记录跨项目可复用的踩坑经验、排查套路与实践结论。
 `;
+
+const LESSON_BULLET_LINE_RE = /^(?:[-*+]\s+|\d+\.\s+)(.+)$/;
+const LESSON_TRAILING_DATE_RE = /\s*\[(\d{4}-\d{2}-\d{2})\]\s*$/;
+
+export interface ParsedLegacyLessonBullet {
+  readonly title: string;
+  readonly body: string;
+  readonly keywords: ReadonlyArray<string>;
+  readonly createdAt: string;
+}
+
+function stripContinuationIndent(rawLine: string): string {
+  if (rawLine.startsWith("\t")) {
+    return rawLine.slice(1);
+  }
+  if (rawLine.startsWith("  ")) {
+    return rawLine.slice(2);
+  }
+  if (rawLine.startsWith(" ")) {
+    return rawLine.slice(1);
+  }
+  return rawLine;
+}
+
+function matchOpeningFence(
+  rawLine: string,
+): { readonly char: "`" | "~"; readonly length: number } | null {
+  const match = /^\s*(`{3,}|~{3,})(.*)$/.exec(rawLine);
+  if (!match?.[1]) {
+    return null;
+  }
+  const marker = match[1];
+  const info = match[2] ?? "";
+  const char = marker[0] as "`" | "~";
+  // CommonMark: backtick fence info strings cannot contain backticks.
+  if (char === "`" && info.includes("`")) {
+    return null;
+  }
+  return { char, length: marker.length };
+}
+
+function isClosingFence(
+  rawLine: string,
+  fence: { readonly char: "`" | "~"; readonly length: number },
+): boolean {
+  // Strip an optional trailing `[YYYY-MM-DD]` mirror tag so multi-line bullets
+  // ending in a fenced code block still close cleanly on round-trip.
+  const withoutTrailingDate = rawLine.replace(LESSON_TRAILING_DATE_RE, "");
+  const trimmed = withoutTrailingDate.trim();
+  if (trimmed.length < fence.length) {
+    return false;
+  }
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed[i] !== fence.char) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function parseSingleLessonEntry(
+  rawText: string,
+  fallbackCreatedAt: string,
+): ParsedLegacyLessonBullet | null {
+  let text = rawText.trim();
+  if (text.length === 0 || /^（待.*）$/.test(text)) {
+    return null;
+  }
+  let createdAt = fallbackCreatedAt;
+  const dateMatch = LESSON_TRAILING_DATE_RE.exec(text);
+  if (dateMatch?.[1] !== undefined) {
+    const candidateIso = `${dateMatch[1]}T00:00:00.000Z`;
+    if (parseTimestampMillis(candidateIso) !== null) {
+      createdAt = candidateIso;
+    }
+    text = text.slice(0, dateMatch.index).trim();
+  }
+  if (text.length === 0) {
+    return null;
+  }
+  const derived = deriveLessonTitleAndBody({ body: text });
+  const cleanedBody = derived.body.replace(LESSON_TRAILING_DATE_RE, "").trim() || derived.title;
+  const keywords = extractLessonKeywords(derived.title, cleanedBody);
+  return {
+    title: derived.title,
+    body: cleanedBody,
+    keywords,
+    createdAt,
+  };
+}
+
+function extractNonHeadingLessonProse(markdown: string): string {
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const kept: Array<string> = [];
+  let activeFence: { readonly char: "`" | "~"; readonly length: number } | null = null;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (activeFence !== null) {
+      kept.push(rawLine);
+      if (isClosingFence(rawLine, activeFence)) {
+        activeFence = null;
+      }
+      continue;
+    }
+
+    const opened = matchOpeningFence(rawLine);
+    if (opened !== null) {
+      activeFence = opened;
+      kept.push(rawLine);
+      continue;
+    }
+
+    if (trimmed.length === 0) {
+      if (kept.length > 0 && kept[kept.length - 1] !== "") {
+        kept.push("");
+      }
+      continue;
+    }
+
+    if (
+      trimmed.startsWith("#") ||
+      trimmed.startsWith(">") ||
+      /^<!--.*-->$/.test(trimmed) ||
+      /^（待.*）$/.test(trimmed)
+    ) {
+      continue;
+    }
+
+    kept.push(rawLine);
+  }
+
+  return kept.join("\n").trim();
+}
+
+/**
+ * Parses legacy markdown bullets from `lessons/<scope>.md` into structured lesson payloads
+ * for one-time migration into `personal_lessons`.
+ */
+export function parseLessonMarkdownBullets(
+  markdown: string,
+  fallbackCreatedAt: string,
+): ReadonlyArray<ParsedLegacyLessonBullet> {
+  const rawBullets: Array<string> = [];
+  let current: Array<string> | null = null;
+  let activeFence: { readonly char: "`" | "~"; readonly length: number } | null = null;
+
+  const flush = () => {
+    if (current === null) return;
+    const joined = current.join("\n").trim();
+    if (joined.length > 0 && !/^（待.*）$/.test(joined)) {
+      rawBullets.push(joined);
+    }
+    current = null;
+  };
+
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const rawLine = lines[idx] ?? "";
+    const trimmed = rawLine.trim();
+
+    if (activeFence !== null) {
+      if (current !== null) {
+        current.push(stripContinuationIndent(rawLine));
+      }
+      if (isClosingFence(rawLine, activeFence)) {
+        activeFence = null;
+      }
+      continue;
+    }
+
+    if (trimmed.length === 0) {
+      if (current !== null) {
+        let nextNonEmptyIdx = idx + 1;
+        while (
+          nextNonEmptyIdx < lines.length &&
+          (lines[nextNonEmptyIdx] ?? "").trim().length === 0
+        ) {
+          nextNonEmptyIdx += 1;
+        }
+        const nextLine = lines[nextNonEmptyIdx];
+        if (nextLine !== undefined && /^\s+/.test(nextLine)) {
+          current.push("");
+          continue;
+        }
+      }
+      flush();
+      continue;
+    }
+
+    const openedFence = matchOpeningFence(rawLine);
+    if (openedFence !== null) {
+      activeFence = openedFence;
+      if (current !== null) {
+        current.push(stripContinuationIndent(rawLine));
+      }
+      continue;
+    }
+
+    const isIndented = /^\s/.test(rawLine);
+    if (!isIndented) {
+      if (trimmed.startsWith("#") || trimmed.startsWith(">") || /^<!--.*-->$/.test(trimmed)) {
+        flush();
+        continue;
+      }
+      const bulletMatch = LESSON_BULLET_LINE_RE.exec(trimmed);
+      if (bulletMatch?.[1] !== undefined) {
+        flush();
+        current = [bulletMatch[1].trim()];
+        continue;
+      }
+      flush();
+      continue;
+    }
+
+    if (current !== null) {
+      current.push(stripContinuationIndent(rawLine));
+      continue;
+    }
+    flush();
+  }
+  flush();
+
+  const parsed: Array<ParsedLegacyLessonBullet> = [];
+  for (const rawBullet of rawBullets) {
+    const entry = parseSingleLessonEntry(rawBullet, fallbackCreatedAt);
+    if (entry !== null) {
+      parsed.push(entry);
+    }
+  }
+  return parsed;
+}
+
+/**
+ * Renders the read-only Markdown mirror for a single scope from active `PersonalLesson` rows.
+ */
+export function renderLessonMarkdownMirror(
+  scope: string,
+  activeLessons: ReadonlyArray<PersonalLesson>,
+): string {
+  const normalizedScope = normalizeMemoryScope(scope);
+  const header =
+    normalizedScope === GLOBAL_MEMORY_SCOPE
+      ? `${DEFAULT_GLOBAL_LESSONS_TEMPLATE.trimEnd()}\n\n<!-- Read-only mirror synced from personal.db -->`
+      : `# 项目经验：${normalizedScope}\n\n<!-- Read-only mirror synced from personal.db -->`;
+
+  if (activeLessons.length === 0) {
+    return `${header}\n`;
+  }
+
+  const lines = activeLessons.map((lesson) => {
+    const dateTag = (lesson.updatedAt || lesson.createdAt).slice(0, 10);
+    const dateSuffix = /^\d{4}-\d{2}-\d{2}$/.test(dateTag) ? ` [${dateTag}]` : "";
+    const title = lesson.title.replace(/\s+/g, " ").trim();
+    const rawBody = lesson.body.replace(/\r\n/g, "\n").trim();
+    if (rawBody.length === 0 || rawBody === title) {
+      return `- **${title}**${dateSuffix}`;
+    }
+    const bodyLines = rawBody.split("\n");
+    if (bodyLines.length === 1) {
+      return `- **${title}**: ${bodyLines[0]}${dateSuffix}`;
+    }
+    const indentedRest = bodyLines
+      .slice(1)
+      .map((line, index, arr) => {
+        const suffix = index === arr.length - 1 ? dateSuffix : "";
+        if (line.trim().length === 0) {
+          return suffix.length > 0 ? `  ${suffix.trimStart()}` : "";
+        }
+        return `  ${line}${suffix}`;
+      })
+      .join("\n");
+    return `- **${title}**: ${bodyLines[0]}\n${indentedRest}`;
+  });
+
+  return `${header}\n\n${lines.join("\n")}\n`;
+}
 
 const decodePersonalStateJson = Schema.decodeUnknownEffect(Schema.fromJsonString(PersonalState));
 const encodePersonalStateJson = Schema.encodeEffect(fromJsonStringPretty(PersonalState));
@@ -754,14 +1041,82 @@ export interface PersonalStore {
     rule: string,
     reason?: string,
   ) => Effect.Effect<{ readonly redactedCount: number }, PersonalStoreError>;
-  readonly listLessons: () => Effect.Effect<ReadonlyArray<string>, PersonalStoreError>;
+  readonly listLessonScopes: () => Effect.Effect<ReadonlyArray<string>, PersonalStoreError>;
+  readonly listLessons: (
+    filter?: PersonalLessonListFilter,
+  ) => Effect.Effect<ReadonlyArray<PersonalLesson>, PersonalStoreError>;
+  readonly getLesson: (id: string) => Effect.Effect<PersonalLesson | null, PersonalStoreError>;
+  readonly upsertLesson: (
+    input: PersonalLessonUpsertInput,
+    reason?: string,
+  ) => Effect.Effect<
+    {
+      readonly lesson: PersonalLesson;
+      readonly path: string;
+      readonly redactedCount: number;
+      readonly created: boolean;
+      readonly deduplicated: boolean;
+    },
+    PersonalStoreError
+  >;
+  readonly updateLesson: (
+    id: string,
+    patch: PersonalLessonPatchInput,
+    reason?: string,
+  ) => Effect.Effect<
+    {
+      readonly lesson: PersonalLesson;
+      readonly path: string;
+      readonly updatedFiles: ReadonlyArray<string>;
+      readonly redactedCount: number;
+    } | null,
+    PersonalStoreError
+  >;
+  readonly archiveLesson: (
+    id: string,
+    reason?: string,
+  ) => Effect.Effect<PersonalLesson | null, PersonalStoreError>;
+  readonly restoreLesson: (
+    id: string,
+    reason?: string,
+  ) => Effect.Effect<PersonalLesson | null, PersonalStoreError>;
+  readonly deleteLesson: (
+    id: string,
+    reason?: string,
+  ) => Effect.Effect<
+    {
+      readonly deleted: boolean;
+      readonly updatedFiles: ReadonlyArray<string>;
+    },
+    PersonalStoreError
+  >;
+  readonly recordLessonHits: (
+    ids: ReadonlyArray<string>,
+    nowIso?: string,
+  ) => Effect.Effect<number, PersonalStoreError>;
+  readonly archiveStaleZeroHitLessons: (
+    cutoffIso: string,
+    nowIso?: string,
+  ) => Effect.Effect<ReadonlyArray<string>, PersonalStoreError>;
   readonly readLesson: (scope: string) => Effect.Effect<string, PersonalStoreError>;
   readonly appendLesson: (
     scope: string,
     content: string,
     reason?: string,
+    options?: {
+      readonly title?: string | undefined;
+      readonly keywords?: ReadonlyArray<string> | undefined;
+      readonly source?: PersonalLessonSource | undefined;
+      readonly sourceThreadIds?: ReadonlyArray<string> | undefined;
+    },
   ) => Effect.Effect<
-    { readonly path: string; readonly scope: string; readonly redactedCount: number },
+    {
+      readonly path: string;
+      readonly scope: string;
+      readonly redactedCount: number;
+      readonly lessonId: string;
+      readonly lesson: PersonalLesson;
+    },
     PersonalStoreError
   >;
   readonly writeLesson: (
@@ -906,6 +1261,9 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
       env: {
         GIT_TERMINAL_PROMPT: "0",
         GIT_CEILING_DIRECTORIES: path.dirname(paths.personalDir),
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "gc.auto",
+        GIT_CONFIG_VALUE_0: "0",
       },
       stdin: "ignore",
       stdout: "pipe",
@@ -1176,6 +1534,127 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     },
   );
 
+  const syncLessonMarkdownMirrorRaw = Effect.fn("personalStore.syncLessonMarkdownMirrorRaw")(
+    function* (scope: string) {
+      const normalizedScope = normalizeMemoryScope(scope);
+      const targetPath = lessonFilePath(paths, normalizedScope, path);
+      const activeLessons = yield* withTaskDb("listActiveLessonsForMirror", (db) =>
+        db.listLessons({ scope: normalizedScope, status: "active" }),
+      );
+      if (activeLessons.length === 0 && normalizedScope !== GLOBAL_MEMORY_SCOPE) {
+        yield* fs.remove(targetPath, { force: true }).pipe(Effect.ignore);
+        return { path: targetPath, removed: true };
+      }
+      const rendered = renderLessonMarkdownMirror(normalizedScope, activeLessons);
+      yield* writeSanitizedFile(targetPath, rendered, "syncLessonMarkdownMirror");
+      return { path: targetPath, removed: false };
+    },
+  );
+
+  const migrateLegacyLessonsMdIfNeeded = Effect.fn("personalStore.migrateLegacyLessonsMdIfNeeded")(
+    function* () {
+      const alreadyMigrated = yield* withTaskDb("checkLessonsMigration", (db) =>
+        db.getKv(LESSONS_MD_MIGRATED_KV_KEY),
+      );
+      if (alreadyMigrated === "1") {
+        return;
+      }
+
+      const nowIso = yield* nowIsoString();
+      const entries = yield* fs
+        .readDirectory(paths.lessonsDir)
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+      const mdFiles = entries.filter((name) => name.endsWith(".md")).sort();
+
+      const nonEmptyFiles: Array<{
+        readonly fileName: string;
+        readonly filePath: string;
+        readonly scope: string;
+        readonly rawContent: string;
+        readonly bullets: ReadonlyArray<ParsedLegacyLessonBullet>;
+      }> = [];
+
+      for (const fileName of mdFiles) {
+        const scope = normalizeMemoryScope(fileName.slice(0, -3));
+        const filePath = path.join(paths.lessonsDir, fileName);
+        const rawContent = yield* fs.readFileString(filePath).pipe(Effect.orElseSucceed(() => ""));
+        if (rawContent.trim().length === 0) {
+          continue;
+        }
+        const statInfo = yield* fs.stat(filePath).pipe(Effect.option);
+        const fallbackCreatedAt =
+          Option.isSome(statInfo) && Option.isSome(statInfo.value.mtime)
+            ? statInfo.value.mtime.value.toISOString()
+            : nowIso;
+        let bullets = parseLessonMarkdownBullets(rawContent, fallbackCreatedAt);
+        if (bullets.length === 0) {
+          const prose = extractNonHeadingLessonProse(rawContent);
+          const proseLesson = parseSingleLessonEntry(prose, fallbackCreatedAt);
+          if (proseLesson !== null) {
+            bullets = [proseLesson];
+          }
+        }
+        nonEmptyFiles.push({
+          fileName,
+          filePath,
+          scope,
+          rawContent,
+          bullets,
+        });
+      }
+
+      if (nonEmptyFiles.length > 0) {
+        const backupDir = path.join(paths.personalDir, LESSONS_MD_BACKUP_DIRNAME);
+        yield* fs
+          .makeDirectory(backupDir, { recursive: true })
+          .pipe(Effect.mapError(storeError("mkdirLessonsBackup", backupDir)));
+        for (const file of nonEmptyFiles) {
+          const backupFile = path.join(backupDir, file.fileName);
+          const backupExists = yield* fs.exists(backupFile).pipe(Effect.orElseSucceed(() => false));
+          if (!backupExists) {
+            yield* writeFileAtomic(backupFile, file.rawContent, "backupLegacyLessonMd");
+          }
+        }
+
+        const filesWithLessons = nonEmptyFiles.filter((file) => file.bullets.length > 0);
+        yield* withTaskDb("migrateLessonsMd", (db) => {
+          db.runInTransaction(() => {
+            for (const file of filesWithLessons) {
+              for (const bullet of file.bullets) {
+                db.upsertLessonDetailed(
+                  {
+                    scope: file.scope,
+                    title: bullet.title,
+                    body: bullet.body,
+                    keywords: bullet.keywords,
+                    source: "migrated_md",
+                    status: "active",
+                    createdAt: bullet.createdAt,
+                    // Give migrated legacy lessons a full grace period from migration time
+                    // before stale zero-hit auto-archival can retire them.
+                    updatedAt: nowIso,
+                  },
+                  nowIso,
+                );
+              }
+            }
+            db.setKv(LESSONS_MD_MIGRATED_KV_KEY, "1", nowIso);
+          });
+        });
+
+        const migratedScopes = new Set(filesWithLessons.map((file) => file.scope));
+        for (const scope of migratedScopes) {
+          yield* syncLessonMarkdownMirrorRaw(scope);
+        }
+        return;
+      }
+
+      yield* withTaskDb("markLessonsMigrationDone", (db) => {
+        db.setKv(LESSONS_MD_MIGRATED_KV_KEY, "1", nowIso);
+      });
+    },
+  );
+
   const ensureInitialized = Effect.fn("personalStore.ensureInitialized")(function* () {
     yield* fs
       .makeDirectory(paths.personalDir, { recursive: true })
@@ -1197,10 +1676,6 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
 
     yield* ensureFileIfMissing(paths.guardrailsPath, DEFAULT_GUARDRAILS_TEMPLATE);
     yield* ensureFileIfMissing(paths.profilePath, DEFAULT_PROFILE_TEMPLATE);
-    yield* ensureFileIfMissing(
-      lessonFilePath(paths, GLOBAL_MEMORY_SCOPE, path),
-      DEFAULT_GLOBAL_LESSONS_TEMPLATE,
-    );
 
     const hasState = yield* fs.exists(paths.statePath).pipe(Effect.orElseSucceed(() => false));
     if (!hasState) {
@@ -1208,6 +1683,11 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     }
 
     yield* migrateLegacyWorkingMdIfNeeded();
+    yield* migrateLegacyLessonsMdIfNeeded();
+    yield* ensureFileIfMissing(
+      lessonFilePath(paths, GLOBAL_MEMORY_SCOPE, path),
+      DEFAULT_GLOBAL_LESSONS_TEMPLATE,
+    );
     yield* ensureGitInitialized(gitignoreChanged);
   });
 
@@ -1284,11 +1764,11 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     );
   });
 
-  const listLessons = Effect.fn("personalStore.listLessons")(function* () {
+  const listLessonScopes = Effect.fn("personalStore.listLessonScopes")(function* () {
     yield* ensureInitialized();
     const entries = yield* fs
       .readDirectory(paths.lessonsDir)
-      .pipe(Effect.mapError(storeError("listLessons", paths.lessonsDir)));
+      .pipe(Effect.mapError(storeError("listLessonScopes", paths.lessonsDir)));
 
     const scopes = entries
       .filter((name) => name.endsWith(".md"))
@@ -1300,6 +1780,170 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
       });
     return scopes;
   });
+
+  const listLessons = Effect.fn("personalStore.listLessons")(function* (
+    filter?: PersonalLessonListFilter,
+  ) {
+    yield* ensureInitialized();
+    return yield* withTaskDb("listLessons", (db) => db.listLessons(filter));
+  });
+
+  const getLesson = Effect.fn("personalStore.getLesson")(function* (id: string) {
+    yield* ensureInitialized();
+    return yield* withTaskDb("getLesson", (db) => db.getLesson(id));
+  });
+
+  const upsertLesson = Effect.fn("personalStore.upsertLesson")(function* (
+    input: PersonalLessonUpsertInput,
+    reason?: string,
+  ) {
+    const normalizedScope = normalizeMemoryScope(input.scope);
+    return yield* withGitSnapshot(
+      reason ?? `upsert lesson (${normalizedScope})`,
+      Effect.gen(function* () {
+        const nowIso = yield* nowIsoString();
+        const result = yield* withTaskDb("upsertLesson", (db) =>
+          db.upsertLessonDetailed({ ...input, scope: normalizedScope }, nowIso),
+        );
+        const mirror = yield* syncLessonMarkdownMirrorRaw(result.lesson.scope);
+        return {
+          lesson: result.lesson,
+          path: mirror.path,
+          redactedCount: result.redactedCount,
+          created: result.created,
+          deduplicated: result.deduplicated,
+        };
+      }),
+    );
+  });
+
+  const updateLesson = Effect.fn("personalStore.updateLesson")(function* (
+    id: string,
+    patch: PersonalLessonPatchInput,
+    reason?: string,
+  ) {
+    yield* ensureInitialized();
+    const existing = yield* withTaskDb("getLessonForUpdate", (db) => db.getLesson(id));
+    if (existing === null) {
+      return null;
+    }
+    return yield* withGitSnapshot(
+      reason ?? `update lesson (${id})`,
+      Effect.gen(function* () {
+        const nowIso = yield* nowIsoString();
+        const updated = yield* withTaskDb("updateLesson", (db) =>
+          db.updateLessonDetailed(id, patch, nowIso),
+        );
+        if (updated === null) {
+          return null;
+        }
+        const mirror = yield* syncLessonMarkdownMirrorRaw(updated.lesson.scope);
+        const updatedFiles: Array<string> = [mirror.path];
+        if (updated.previousScope !== updated.lesson.scope) {
+          const previousMirror = yield* syncLessonMarkdownMirrorRaw(updated.previousScope);
+          if (!updatedFiles.includes(previousMirror.path)) {
+            updatedFiles.push(previousMirror.path);
+          }
+        }
+        return {
+          lesson: updated.lesson,
+          path: mirror.path,
+          updatedFiles,
+          redactedCount: updated.redactedCount,
+        };
+      }),
+    );
+  });
+
+  const archiveLesson = Effect.fn("personalStore.archiveLesson")(function* (
+    id: string,
+    reason?: string,
+  ) {
+    const result = yield* updateLesson(
+      id,
+      { status: "archived" },
+      reason ?? `archive lesson (${id})`,
+    );
+    return result?.lesson ?? null;
+  });
+
+  const restoreLesson = Effect.fn("personalStore.restoreLesson")(function* (
+    id: string,
+    reason?: string,
+  ) {
+    const result = yield* updateLesson(
+      id,
+      { status: "active" },
+      reason ?? `restore lesson (${id})`,
+    );
+    return result?.lesson ?? null;
+  });
+
+  const deleteLesson = Effect.fn("personalStore.deleteLesson")(function* (
+    id: string,
+    reason?: string,
+  ) {
+    yield* ensureInitialized();
+    const existing = yield* withTaskDb("getLessonForDelete", (db) => db.getLesson(id));
+    if (existing === null) {
+      return { deleted: false, updatedFiles: [] as ReadonlyArray<string> };
+    }
+    return yield* withGitSnapshot(
+      reason ?? `delete lesson (${id})`,
+      Effect.gen(function* () {
+        const deleted = yield* withTaskDb("deleteLesson", (db) => db.deleteLesson(id));
+        const updatedFiles: Array<string> = [];
+        if (deleted) {
+          const mirror = yield* syncLessonMarkdownMirrorRaw(existing.scope);
+          updatedFiles.push(mirror.path);
+        }
+        return { deleted, updatedFiles };
+      }),
+    );
+  });
+
+  const recordLessonHits = Effect.fn("personalStore.recordLessonHits")(function* (
+    ids: ReadonlyArray<string>,
+    nowIso?: string,
+  ) {
+    if (ids.length === 0) {
+      return 0;
+    }
+    yield* ensureInitialized();
+    const resolvedNowIso = nowIso ?? (yield* nowIsoString());
+    // Strictly SQLite-only: never rewrite markdown mirrors or create git commits on turn hits.
+    return yield* withTaskDb("recordLessonHits", (db) => db.recordLessonHits(ids, resolvedNowIso));
+  });
+
+  const archiveStaleZeroHitLessons = Effect.fn("personalStore.archiveStaleZeroHitLessons")(
+    function* (cutoffIso: string, nowIso?: string) {
+      yield* ensureInitialized();
+      const resolvedNowIso = nowIso ?? (yield* nowIsoString());
+      const affectedLessons = yield* withTaskDb("listCandidateStaleLessons", (db) =>
+        db
+          .listLessons({ status: "active" })
+          .filter((lesson) => lesson.hitCount === 0 && lesson.updatedAt < cutoffIso),
+      );
+      if (affectedLessons.length === 0) {
+        return [] as ReadonlyArray<string>;
+      }
+      const affectedScopes = new Set(affectedLessons.map((lesson) => lesson.scope));
+      return yield* withGitSnapshot(
+        `archive stale zero-hit lessons (${affectedLessons.length})`,
+        Effect.gen(function* () {
+          const archivedIds = yield* withTaskDb("archiveStaleZeroHitLessons", (db) =>
+            db.archiveStaleZeroHitLessons(cutoffIso, resolvedNowIso),
+          );
+          if (archivedIds.length > 0) {
+            for (const scope of affectedScopes) {
+              yield* syncLessonMarkdownMirrorRaw(scope);
+            }
+          }
+          return archivedIds;
+        }),
+      );
+    },
+  );
 
   const readLesson = Effect.fn("personalStore.readLesson")(function* (scope: string) {
     yield* ensureInitialized();
@@ -1316,37 +1960,34 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     const targetPath = lessonFilePath(paths, normalizedScope, path);
     return yield* withGitSnapshot(
       reason ?? `update lesson (${normalizedScope})`,
-      writeSanitizedFile(targetPath, content, "writeLesson").pipe(
-        Effect.map((sanitized) => ({
-          path: targetPath,
-          scope: normalizedScope,
-          redactedCount: sanitized.redactedCount,
-        })),
-      ),
-    );
-  });
-
-  const appendLesson = Effect.fn("personalStore.appendLesson")(function* (
-    scope: string,
-    content: string,
-    reason?: string,
-  ) {
-    const normalizedScope = normalizeMemoryScope(scope);
-    const targetPath = lessonFilePath(paths, normalizedScope, path);
-    return yield* withGitSnapshot(
-      reason ?? `append lesson (${normalizedScope})`,
       Effect.gen(function* () {
+        const nowIso = yield* nowIsoString();
         const sanitized = sanitizePersonalText(content);
-        const bullet = formatBulletNote(sanitized.text);
-        const existing = yield* readTextFileIfExists(targetPath, "readLesson");
-        const base =
-          existing.trim().length > 0
-            ? existing
-            : normalizedScope === GLOBAL_MEMORY_SCOPE
-              ? DEFAULT_GLOBAL_LESSONS_TEMPLATE
-              : `# 项目经验：${normalizedScope}\n`;
-        const next = bullet.length > 0 ? appendSectionContent(base, bullet) : base;
-        yield* writeSanitizedFile(targetPath, next, "appendLesson");
+        const parsedBullets = parseLessonMarkdownBullets(sanitized.text, nowIso);
+        yield* withTaskDb("replaceScopeLessons", (db) => {
+          db.runInTransaction(() => {
+            const existing = db.listLessons({ scope: normalizedScope, status: "active" });
+            for (const item of existing) {
+              db.deleteLesson(item.id);
+            }
+            for (const bullet of parsedBullets) {
+              db.upsertLessonDetailed(
+                {
+                  scope: normalizedScope,
+                  title: bullet.title,
+                  body: bullet.body,
+                  keywords: bullet.keywords,
+                  source: "user",
+                  status: "active",
+                  createdAt: bullet.createdAt,
+                  updatedAt: nowIso,
+                },
+                nowIso,
+              );
+            }
+          });
+        });
+        yield* syncLessonMarkdownMirrorRaw(normalizedScope);
         return {
           path: targetPath,
           scope: normalizedScope,
@@ -1354,6 +1995,40 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
         };
       }),
     );
+  });
+
+  const appendLesson = Effect.fn("personalStore.appendLesson")(function* (
+    scope: string,
+    content: string,
+    reason?: string,
+    options?: {
+      readonly title?: string | undefined;
+      readonly keywords?: ReadonlyArray<string> | undefined;
+      readonly source?: PersonalLessonSource | undefined;
+      readonly sourceThreadIds?: ReadonlyArray<string> | undefined;
+    },
+  ) {
+    const normalizedScope = normalizeMemoryScope(scope);
+    const result = yield* upsertLesson(
+      {
+        scope: normalizedScope,
+        body: content,
+        ...(options?.title !== undefined ? { title: options.title } : {}),
+        ...(options?.keywords !== undefined ? { keywords: options.keywords } : {}),
+        source: options?.source ?? "user",
+        ...(options?.sourceThreadIds !== undefined
+          ? { sourceThreadIds: options.sourceThreadIds }
+          : {}),
+      },
+      reason ?? `append lesson (${normalizedScope})`,
+    );
+    return {
+      path: result.path,
+      scope: result.lesson.scope,
+      redactedCount: result.redactedCount,
+      lessonId: result.lesson.id,
+      lesson: result.lesson,
+    };
   });
 
   const readWorkingItemsRaw = Effect.fn("personalStore.readWorkingItemsRaw")(function* () {
@@ -1701,12 +2376,13 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
 
   const readMemoryOverview = Effect.fn("personalStore.readMemoryOverview")(function* () {
     yield* ensureInitialized();
-    const [guardrails, profile, state, lessonScopes] = yield* Effect.all(
+    const [guardrails, profile, state, lessonScopes, lessonItems] = yield* Effect.all(
       [
         readTextFileIfExists(paths.guardrailsPath, "readGuardrails"),
         readTextFileIfExists(paths.profilePath, "readProfile"),
         readStateRaw(),
-        listLessons(),
+        listLessonScopes(),
+        withTaskDb("listOverviewLessons", (db) => db.listLessons()),
       ],
       { concurrency: "unbounded" },
     );
@@ -1729,6 +2405,7 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
       guardrails,
       profile,
       lessons: sortedLessons,
+      lessonItems,
       state,
     } satisfies PersonalMemoryOverview;
   });
@@ -1867,12 +2544,12 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
       }
     };
 
-    const [guardrails, profile, tasks, lessonScopes] = yield* Effect.all(
+    const [guardrails, profile, tasks, lessonItems] = yield* Effect.all(
       [
         readTextFileIfExists(paths.guardrailsPath, "readGuardrails"),
         readTextFileIfExists(paths.profilePath, "readProfile"),
         withTaskDb("searchTasks", (db) => db.listTasksInInsertionOrder()),
-        listLessons(),
+        withTaskDb("searchLessons", (db) => db.listLessons()),
       ],
       { concurrency: "unbounded" },
     );
@@ -1918,18 +2595,63 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
       }
     }
 
-    const lessonContents = yield* Effect.forEach(
-      lessonScopes,
-      (lessonScope) =>
-        readTextFileIfExists(lessonFilePath(paths, lessonScope, path), "readLesson").pipe(
-          Effect.map((content) => ({ scope: lessonScope, content })),
-        ),
-      { concurrency: "unbounded" },
-    );
+    // Query structured personal_lessons directly (active ranked above archived; archived still searchable).
+    const perScopeIndex = new Map<string, number>();
+    for (const lesson of lessonItems) {
+      const lessonScope = normalizeMemoryScope(lesson.scope);
+      if (
+        filterScope !== null &&
+        lessonScope !== GLOBAL_MEMORY_SCOPE &&
+        lessonScope !== filterScope
+      ) {
+        continue;
+      }
+      const lineIdx = (perScopeIndex.get(lessonScope) ?? 0) + 1;
+      perScopeIndex.set(lessonScope, lineIdx);
 
-    for (const lesson of lessonContents) {
-      const boost = lesson.scope === GLOBAL_MEMORY_SCOPE ? 0.8 : 1.5;
-      scanDocument(`lessons/${lesson.scope}.md`, lesson.scope, lesson.content, boost);
+      const scopeBoost =
+        filterScope !== null && lessonScope === filterScope && filterScope !== GLOBAL_MEMORY_SCOPE
+          ? 2
+          : 0;
+      const isArchived = lesson.status === "archived";
+      const sourceBoost = isArchived
+        ? lessonScope === GLOBAL_MEMORY_SCOPE
+          ? 0.1
+          : 0.2
+        : lessonScope === GLOBAL_MEMORY_SCOPE
+          ? 1.6
+          : 2.3;
+      const combined = [
+        lesson.title,
+        lesson.body,
+        lesson.keywords.length > 0 ? lesson.keywords.join(" ") : "",
+      ]
+        .filter((part) => part.trim().length > 0)
+        .join(" | ");
+      const rawScore = scoreLine(
+        combined,
+        queryTrimmed,
+        queryLower,
+        tokens,
+        sourceBoost,
+        scopeBoost,
+      );
+      if (rawScore > 0) {
+        // Ensure active lessons always rank above archived lessons with comparable text matches.
+        const adjustedScore = isArchived ? Math.max(0.1, rawScore * 0.5) : rawScore + 3;
+        const snippetBody =
+          lesson.title && lesson.body && lesson.title !== lesson.body
+            ? `${lesson.title}: ${lesson.body}`
+            : lesson.body || lesson.title;
+        const snippet = isArchived ? `[archived] ${snippetBody}` : snippetBody;
+        matches.push({
+          source: `lessons/${lessonScope}.md`,
+          scope: lessonScope,
+          line: lineIdx,
+          snippet: truncateSnippet(snippet),
+          score: adjustedScore,
+        });
+      }
     }
 
     matches.sort((a, b) => {
@@ -1978,12 +2700,20 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
         } satisfies AddNoteResult;
       }
       case "lesson": {
-        const result = yield* appendLesson(normalizedScope, input.content, "add lesson note");
+        const result = yield* appendLesson(normalizedScope, input.content, "add lesson note", {
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.keywords !== undefined ? { keywords: input.keywords } : {}),
+          source: input.source ?? "user",
+          ...(input.sourceThreadId !== undefined && input.sourceThreadId !== null
+            ? { sourceThreadIds: [input.sourceThreadId] }
+            : {}),
+        });
         return {
           target: "lesson",
           path: result.path,
           scope: result.scope,
           redactedCount: result.redactedCount,
+          lessonId: result.lessonId,
         } satisfies AddNoteResult;
       }
       case "working": {
@@ -2014,16 +2744,18 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
   const readSnapshotForReflection = Effect.fn("personalStore.readSnapshotForReflection")(
     function* () {
       yield* ensureInitialized();
-      const [guardrails, profile, workingItems, state, lessonScopes] = yield* Effect.all(
-        [
-          readTextFileIfExists(paths.guardrailsPath, "readGuardrails"),
-          readTextFileIfExists(paths.profilePath, "readProfile"),
-          readWorkingItemsRaw(),
-          readStateRaw(),
-          listLessons(),
-        ],
-        { concurrency: "unbounded" },
-      );
+      const [guardrails, profile, workingItems, state, lessonScopes, lessonItems] =
+        yield* Effect.all(
+          [
+            readTextFileIfExists(paths.guardrailsPath, "readGuardrails"),
+            readTextFileIfExists(paths.profilePath, "readProfile"),
+            readWorkingItemsRaw(),
+            readStateRaw(),
+            listLessonScopes(),
+            withTaskDb("listReflectionLessons", (db) => db.listLessons()),
+          ],
+          { concurrency: "unbounded" },
+        );
 
       const lessonEntries = yield* Effect.forEach(
         lessonScopes,
@@ -2044,6 +2776,7 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
         profile,
         workingItems,
         lessons,
+        lessonItems,
         state,
         contentHashes: {
           profile: sha256Text(profile),
@@ -2128,73 +2861,178 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
       }
     }
 
-    if (input.lessonsReplace !== undefined) {
-      const hasExpectedLessons = input.expectedBaseHashes?.lessons !== undefined;
-      for (const [scope, content] of Object.entries(input.lessonsReplace)) {
-        const normalizedScope = normalizeMemoryScope(scope);
-        const targetPath = lessonFilePath(paths, normalizedScope, path);
-        if (hasExpectedLessons) {
-          const currentLesson = yield* readTextFileIfExists(targetPath, "readLesson");
-          const expectedHash =
-            input.expectedBaseHashes?.lessons?.[normalizedScope] ??
-            input.expectedBaseHashes?.lessons?.[scope];
-          const currentHash = sha256Text(currentLesson);
-          const conflict =
-            expectedHash !== undefined ? currentHash !== expectedHash : currentLesson.length > 0;
-          if (conflict) {
-            yield* Effect.logWarning(
-              "Skipping lesson replacement due to concurrent modification during reflection.",
+    const touchedLessonScopes = new Set<string>();
+    const hasLessonMutations =
+      (input.lessonsReplace !== undefined && Object.keys(input.lessonsReplace).length > 0) ||
+      (input.lessonsAppend !== undefined && Object.keys(input.lessonsAppend).length > 0) ||
+      (input.lessonAdds !== undefined && input.lessonAdds.length > 0) ||
+      (input.lessonUpdates !== undefined && input.lessonUpdates.length > 0) ||
+      (input.lessonArchives !== undefined && input.lessonArchives.length > 0);
+
+    if (hasLessonMutations) {
+      const lessonNowIso = input.pruneExpiredNowIso ?? (yield* nowIsoString());
+      const reflectedThreadIds = input.reflectedThreadIds ?? [];
+
+      if (input.lessonsReplace !== undefined) {
+        const hasExpectedLessons = input.expectedBaseHashes?.lessons !== undefined;
+        for (const [scope, content] of Object.entries(input.lessonsReplace)) {
+          const normalizedScope = normalizeMemoryScope(scope);
+          const targetPath = lessonFilePath(paths, normalizedScope, path);
+          if (hasExpectedLessons) {
+            const currentLesson = yield* readTextFileIfExists(targetPath, "readLesson");
+            const expectedHash =
+              input.expectedBaseHashes?.lessons?.[normalizedScope] ??
+              input.expectedBaseHashes?.lessons?.[scope];
+            const currentHash = sha256Text(currentLesson);
+            const conflict =
+              expectedHash !== undefined ? currentHash !== expectedHash : currentLesson.length > 0;
+            if (conflict) {
+              yield* Effect.logWarning(
+                "Skipping lesson replacement due to concurrent modification during reflection.",
+                {
+                  scope: normalizedScope,
+                  expectedHash: expectedHash ?? null,
+                  currentHash,
+                },
+              );
+              continue;
+            }
+          }
+          const sanitized = sanitizePersonalText(content);
+          redactedCount += sanitized.redactedCount;
+          const parsedBullets = parseLessonMarkdownBullets(sanitized.text, lessonNowIso);
+          yield* withTaskDb("reflectionReplaceLessons", (db) => {
+            db.runInTransaction(() => {
+              const existing = db.listLessons({ scope: normalizedScope, status: "active" });
+              for (const item of existing) {
+                db.deleteLesson(item.id);
+              }
+              for (const bullet of parsedBullets) {
+                db.upsertLessonDetailed(
+                  {
+                    scope: normalizedScope,
+                    title: bullet.title,
+                    body: bullet.body,
+                    keywords: bullet.keywords,
+                    source: "reflection",
+                    status: "active",
+                    sourceThreadIds: reflectedThreadIds,
+                    createdAt: bullet.createdAt,
+                    updatedAt: lessonNowIso,
+                  },
+                  lessonNowIso,
+                );
+              }
+            });
+          });
+          touchedLessonScopes.add(normalizedScope);
+        }
+      }
+
+      if (input.lessonsAppend !== undefined) {
+        for (const [scope, notes] of Object.entries(input.lessonsAppend)) {
+          if (notes.length === 0) {
+            continue;
+          }
+          const normalizedScope = normalizeMemoryScope(scope);
+          for (const note of notes) {
+            const result = yield* withTaskDb("reflectionAppendLesson", (db) =>
+              db.upsertLessonDetailed(
+                {
+                  scope: normalizedScope,
+                  body: note,
+                  source: "reflection",
+                  sourceThreadIds: reflectedThreadIds,
+                },
+                lessonNowIso,
+              ),
+            );
+            redactedCount += result.redactedCount;
+            touchedLessonScopes.add(result.lesson.scope);
+          }
+        }
+      }
+
+      if (input.lessonAdds !== undefined && input.lessonAdds.length > 0) {
+        for (const addItem of input.lessonAdds) {
+          const normalizedScope = normalizeMemoryScope(addItem.scope);
+          const result = yield* withTaskDb("reflectionAddLesson", (db) =>
+            db.upsertLessonDetailed(
               {
                 scope: normalizedScope,
-                expectedHash: expectedHash ?? null,
-                currentHash,
+                ...(addItem.title !== undefined ? { title: addItem.title } : {}),
+                body: addItem.body,
+                ...(addItem.keywords !== undefined ? { keywords: addItem.keywords } : {}),
+                source: "reflection",
+                sourceThreadIds: reflectedThreadIds,
               },
+              lessonNowIso,
+            ),
+          );
+          redactedCount += result.redactedCount;
+          touchedLessonScopes.add(result.lesson.scope);
+        }
+      }
+
+      if (input.lessonUpdates !== undefined && input.lessonUpdates.length > 0) {
+        for (const updateItem of input.lessonUpdates) {
+          const updated = yield* withTaskDb("reflectionUpdateLesson", (db) => {
+            const existing = db.getLesson(updateItem.id);
+            if (existing === null) {
+              return null;
+            }
+            return db.updateLessonDetailed(
+              updateItem.id,
+              {
+                ...(updateItem.title !== undefined ? { title: updateItem.title } : {}),
+                ...(updateItem.body !== undefined ? { body: updateItem.body } : {}),
+                ...(updateItem.keywords !== undefined ? { keywords: updateItem.keywords } : {}),
+                ...(updateItem.scope !== undefined ? { scope: updateItem.scope } : {}),
+                ...(reflectedThreadIds.length > 0 ? { sourceThreadIds: reflectedThreadIds } : {}),
+              },
+              lessonNowIso,
+            );
+          });
+          if (updated === null) {
+            yield* Effect.logWarning(
+              "Skipping reflection lesson_update because lesson ID was not found.",
+              { lessonId: updateItem.id },
             );
             continue;
           }
+          redactedCount += updated.redactedCount;
+          touchedLessonScopes.add(updated.previousScope);
+          touchedLessonScopes.add(updated.lesson.scope);
         }
-        plannedWrites.set(targetPath, {
-          filePath: targetPath,
-          content,
-          operation: "reflectionWriteLesson",
-        });
       }
-    }
 
-    if (input.lessonsAppend !== undefined) {
-      for (const [scope, notes] of Object.entries(input.lessonsAppend)) {
-        if (notes.length === 0) {
-          continue;
-        }
-        const normalizedScope = normalizeMemoryScope(scope);
-        const targetPath = lessonFilePath(paths, normalizedScope, path);
-        const planned = plannedWrites.get(targetPath);
-        const existing =
-          planned !== undefined
-            ? planned.content
-            : yield* readTextFileIfExists(targetPath, "readLesson");
-        let next =
-          existing.trim().length > 0
-            ? existing
-            : normalizedScope === GLOBAL_MEMORY_SCOPE
-              ? DEFAULT_GLOBAL_LESSONS_TEMPLATE
-              : `# 项目经验：${normalizedScope}\n`;
-        let changed = false;
-        for (const note of notes) {
-          const sanitized = sanitizePersonalText(note);
-          redactedCount += sanitized.redactedCount;
-          const bullet = formatBulletNote(sanitized.text);
-          if (bullet.length > 0 && !next.includes(bullet)) {
-            next = appendSectionContent(next, bullet);
-            changed = true;
-          }
-        }
-        if (changed) {
-          plannedWrites.set(targetPath, {
-            filePath: targetPath,
-            content: next,
-            operation: "reflectionAppendLesson",
+      if (input.lessonArchives !== undefined && input.lessonArchives.length > 0) {
+        for (const archiveItem of input.lessonArchives) {
+          const archived = yield* withTaskDb("reflectionArchiveLesson", (db) => {
+            const existing = db.getLesson(archiveItem.id);
+            if (existing === null) {
+              return null;
+            }
+            if (existing.status === "archived") {
+              return { lesson: existing, changed: false };
+            }
+            const res = db.updateLessonDetailed(
+              archiveItem.id,
+              { status: "archived" },
+              lessonNowIso,
+            );
+            return res === null ? null : { lesson: res.lesson, changed: true };
           });
+          if (archived === null) {
+            yield* Effect.logWarning(
+              "Skipping reflection lesson_archive because lesson ID was not found.",
+              { lessonId: archiveItem.id },
+            );
+            continue;
+          }
+          if (archived.changed) {
+            touchedLessonScopes.add(archived.lesson.scope);
+          }
         }
       }
     }
@@ -2206,6 +3044,9 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
       input.workingItemsUpsert !== undefined && input.workingItemsUpsert.length > 0;
 
     const updatedFiles = new Set<string>();
+    if (touchedLessonScopes.size > 0) {
+      updatedFiles.add(paths.tasksDbPath);
+    }
 
     if (hasWorkingReplace || hasPrune || hasClosures || hasUpserts) {
       const nowIso = input.pruneExpiredNowIso ?? (yield* nowIsoString());
@@ -2265,13 +3106,17 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
       }
     }
 
-    // Only create git snapshots when Markdown memory files actually change.
-    if (plannedWrites.size > 0) {
+    // Only create git snapshots when Markdown memory files (or lesson mirrors) actually change.
+    if (plannedWrites.size > 0 || touchedLessonScopes.size > 0) {
       yield* commitAllIfDirty("user: manual edit");
       for (const write of plannedWrites.values()) {
         const written = yield* writeSanitizedFile(write.filePath, write.content, write.operation);
         redactedCount += written.redactedCount;
         updatedFiles.add(write.filePath);
+      }
+      for (const scope of touchedLessonScopes) {
+        const mirror = yield* syncLessonMarkdownMirrorRaw(scope);
+        updatedFiles.add(mirror.path);
       }
       yield* commitAllIfDirty(
         `personal: ${sanitizeCommitReason(input.reason ?? "reflection update")}`,
@@ -2329,7 +3174,16 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     readProfile,
     writeProfile,
     appendGuardrail,
+    listLessonScopes,
     listLessons,
+    getLesson,
+    upsertLesson,
+    updateLesson,
+    archiveLesson,
+    restoreLesson,
+    deleteLesson,
+    recordLessonHits,
+    archiveStaleZeroHitLessons,
     readLesson,
     appendLesson,
     writeLesson,

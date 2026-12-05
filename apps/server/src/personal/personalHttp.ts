@@ -34,6 +34,8 @@ import type {
   PersonalActivityKind,
   PersonalActivityListFilter,
   PersonalActivityOutcome,
+  PersonalLessonPatchInput,
+  PersonalLessonStatus,
   PersonalNoteTarget,
   PersonalTaskActionKind,
   PersonalTaskListFilter,
@@ -86,6 +88,7 @@ const VALID_NOTE_TARGETS = new Set<PersonalNoteTarget>([
   "profile",
   "working",
 ]);
+const VALID_LESSON_STATUSES = new Set<PersonalLessonStatus>(["active", "archived"]);
 const VALID_REFLECTION_MODES = new Set<ReflectionMode>(["incremental", "daily_compact"]);
 const decodeModelSelectionOption = Schema.decodeUnknownOption(ModelSelection);
 
@@ -1165,6 +1168,7 @@ export const layer = Layer.unwrap(
                   guardrails: memoryOverview.guardrails,
                   profile: memoryOverview.profile,
                   lessons: memoryOverview.lessons,
+                  lessonItems: memoryOverview.lessonItems,
                   lastIncrementalAt: memoryOverview.state.lastIncrementalAt ?? null,
                   lastDailyCompactAt: memoryOverview.state.lastDailyCompactAt ?? null,
                   optOutThreadCount: memoryOverview.state.optOutThreadIds.length,
@@ -1380,6 +1384,31 @@ export const layer = Layer.unwrap(
           }
         }
 
+        let title: string | undefined;
+        if (body.title !== undefined && body.title !== null) {
+          if (typeof body.title !== "string") {
+            return jsonNoStore(
+              { error: 'Field "title" must be a string.', code: "invalid_request" },
+              400,
+            );
+          }
+          const trimmedTitle = body.title.trim();
+          if (trimmedTitle.length > 0) {
+            title = trimmedTitle;
+          }
+        }
+
+        let keywords: Array<string> | undefined;
+        if (body.keywords !== undefined && body.keywords !== null) {
+          if (!Array.isArray(body.keywords) || !body.keywords.every((k) => typeof k === "string")) {
+            return jsonNoStore(
+              { error: 'Field "keywords" must be an array of strings.', code: "invalid_request" },
+              400,
+            );
+          }
+          keywords = body.keywords.map((k) => k.trim()).filter((k) => k.length > 0);
+        }
+
         let reason: string | undefined;
         if (body.reason !== undefined && body.reason !== null) {
           if (typeof body.reason !== "string") {
@@ -1399,6 +1428,8 @@ export const layer = Layer.unwrap(
             target,
             scope,
             content: body.content.trim(),
+            ...(title !== undefined ? { title } : {}),
+            ...(keywords !== undefined ? { keywords } : {}),
             ...(reason !== undefined ? { reason } : {}),
           })
           .pipe(
@@ -1409,6 +1440,310 @@ export const layer = Layer.unwrap(
               ),
             ),
           );
+      }),
+    );
+
+    const listLessonsRoute = HttpRouter.add(
+      "GET",
+      `${ROUTE_PREFIX}/lessons`,
+      Effect.gen(function* () {
+        yield* requireSessionWithScope(AuthOrchestrationReadScope);
+        const enabled = yield* memory.isEnabled();
+        if (!enabled) {
+          return jsonNoStore({ enabled: false, lessons: [] });
+        }
+
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const url = new URL(request.url, "http://localhost");
+        const scopeParam = url.searchParams.get("scope")?.trim();
+        const statusParam = url.searchParams.get("status")?.trim();
+
+        let statusFilter: PersonalLessonStatus | "all" | undefined;
+        if (statusParam !== undefined && statusParam.length > 0) {
+          if (statusParam === "all") {
+            statusFilter = "all";
+          } else if (VALID_LESSON_STATUSES.has(statusParam as PersonalLessonStatus)) {
+            statusFilter = statusParam as PersonalLessonStatus;
+          } else {
+            return jsonNoStore(
+              {
+                error: 'Query parameter "status" must be "active", "archived", or "all".',
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+        }
+
+        return yield* memory
+          .listLessons({
+            ...(scopeParam !== undefined && scopeParam.length > 0 ? { scope: scopeParam } : {}),
+            ...(statusFilter !== undefined ? { status: statusFilter } : {}),
+          })
+          .pipe(
+            Effect.map((lessons) => jsonNoStore({ enabled: true, lessons })),
+            Effect.catch((error) =>
+              Effect.logWarning("Failed to list personal lessons.", { error }).pipe(
+                Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
+              ),
+            ),
+          );
+      }),
+    );
+
+    const createLessonRoute = HttpRouter.add(
+      "POST",
+      `${ROUTE_PREFIX}/lessons`,
+      Effect.gen(function* () {
+        yield* requireSessionWithScope(AuthOrchestrationOperateScope);
+        const enabled = yield* memory.isEnabled();
+        if (!enabled) {
+          return jsonNoStore(
+            { error: "Personal Agent is disabled.", code: "personal_agent_disabled" },
+            409,
+          );
+        }
+
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
+        if (!isRecord(body) || typeof body.body !== "string" || body.body.trim().length === 0) {
+          return jsonNoStore(
+            {
+              error: 'Request body must include a non-empty string "body".',
+              code: "invalid_request",
+            },
+            400,
+          );
+        }
+
+        let scope = "global";
+        if (body.scope !== undefined && body.scope !== null) {
+          if (typeof body.scope !== "string") {
+            return jsonNoStore(
+              { error: 'Field "scope" must be a string.', code: "invalid_request" },
+              400,
+            );
+          }
+          if (body.scope.trim().length > 0) {
+            scope = body.scope.trim();
+          }
+        }
+
+        let title: string | undefined;
+        if (body.title !== undefined && body.title !== null) {
+          if (typeof body.title !== "string") {
+            return jsonNoStore(
+              { error: 'Field "title" must be a string.', code: "invalid_request" },
+              400,
+            );
+          }
+          const trimmed = body.title.trim();
+          if (trimmed.length > 0) {
+            title = trimmed;
+          }
+        }
+
+        let keywords: Array<string> | undefined;
+        if (body.keywords !== undefined && body.keywords !== null) {
+          if (!Array.isArray(body.keywords) || !body.keywords.every((k) => typeof k === "string")) {
+            return jsonNoStore(
+              { error: 'Field "keywords" must be an array of strings.', code: "invalid_request" },
+              400,
+            );
+          }
+          keywords = body.keywords.map((k) => k.trim()).filter((k) => k.length > 0);
+        }
+
+        return yield* memory
+          .upsertLesson({
+            scope,
+            ...(title !== undefined ? { title } : {}),
+            body: body.body.trim(),
+            ...(keywords !== undefined ? { keywords } : {}),
+            source: "user",
+          })
+          .pipe(
+            Effect.map((result) =>
+              jsonNoStore({
+                lesson: result.lesson,
+                path: result.path,
+                redactedCount: result.redactedCount,
+              }),
+            ),
+            Effect.catch((error) =>
+              Effect.logWarning("Failed to create personal lesson.", { error }).pipe(
+                Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
+              ),
+            ),
+          );
+      }),
+    );
+
+    const patchLessonRoute = HttpRouter.add(
+      "PATCH",
+      `${ROUTE_PREFIX}/lessons/:id`,
+      Effect.gen(function* () {
+        yield* requireSessionWithScope(AuthOrchestrationOperateScope);
+        const enabled = yield* memory.isEnabled();
+        if (!enabled) {
+          return jsonNoStore(
+            { error: "Personal Agent is disabled.", code: "personal_agent_disabled" },
+            409,
+          );
+        }
+
+        const params = yield* HttpRouter.params;
+        const id = params.id?.trim() ?? "";
+        if (id.length === 0) {
+          return jsonNoStore({ error: "Missing lesson id.", code: "invalid_request" }, 400);
+        }
+
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
+        if (!isRecord(body)) {
+          return jsonNoStore(
+            { error: "Request body must be a JSON object.", code: "invalid_request" },
+            400,
+          );
+        }
+
+        let title: string | undefined;
+        if (body.title !== undefined) {
+          if (typeof body.title !== "string" || body.title.trim().length === 0) {
+            return jsonNoStore(
+              { error: 'Field "title" must be a non-empty string.', code: "invalid_request" },
+              400,
+            );
+          }
+          title = body.title.trim();
+        }
+
+        let lessonBody: string | undefined;
+        if (body.body !== undefined) {
+          if (typeof body.body !== "string" || body.body.trim().length === 0) {
+            return jsonNoStore(
+              { error: 'Field "body" must be a non-empty string.', code: "invalid_request" },
+              400,
+            );
+          }
+          lessonBody = body.body.trim();
+        }
+
+        let scope: string | undefined;
+        if (body.scope !== undefined) {
+          if (typeof body.scope !== "string" || body.scope.trim().length === 0) {
+            return jsonNoStore(
+              { error: 'Field "scope" must be a non-empty string.', code: "invalid_request" },
+              400,
+            );
+          }
+          scope = body.scope.trim();
+        }
+
+        let keywords: Array<string> | undefined;
+        if (body.keywords !== undefined) {
+          if (!Array.isArray(body.keywords) || !body.keywords.every((k) => typeof k === "string")) {
+            return jsonNoStore(
+              { error: 'Field "keywords" must be an array of strings.', code: "invalid_request" },
+              400,
+            );
+          }
+          keywords = body.keywords.map((k) => k.trim()).filter((k) => k.length > 0);
+        }
+
+        let status: PersonalLessonStatus | undefined;
+        if (body.status !== undefined) {
+          if (
+            typeof body.status !== "string" ||
+            !VALID_LESSON_STATUSES.has(body.status as PersonalLessonStatus)
+          ) {
+            return jsonNoStore(
+              { error: 'Field "status" must be "active" or "archived".', code: "invalid_request" },
+              400,
+            );
+          }
+          status = body.status as PersonalLessonStatus;
+        }
+
+        if (
+          title === undefined &&
+          lessonBody === undefined &&
+          scope === undefined &&
+          keywords === undefined &&
+          status === undefined
+        ) {
+          return jsonNoStore(
+            {
+              error:
+                'Request body must specify at least one of "title", "body", "scope", "keywords", or "status".',
+              code: "invalid_request",
+            },
+            400,
+          );
+        }
+
+        const patch: PersonalLessonPatchInput = {
+          ...(title !== undefined ? { title } : {}),
+          ...(lessonBody !== undefined ? { body: lessonBody } : {}),
+          ...(scope !== undefined ? { scope } : {}),
+          ...(keywords !== undefined ? { keywords } : {}),
+          ...(status !== undefined ? { status } : {}),
+        };
+
+        return yield* memory.updateLesson(id, patch).pipe(
+          Effect.map((result) =>
+            result === null
+              ? jsonNoStore({ error: "Lesson not found.", code: "not_found" }, 404)
+              : jsonNoStore({
+                  lesson: result.lesson,
+                  updatedFiles: result.updatedFiles,
+                  redactedCount: result.redactedCount,
+                }),
+          ),
+          Effect.catch((error) =>
+            Effect.logWarning("Failed to update personal lesson.", { id, error }).pipe(
+              Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
+            ),
+          ),
+        );
+      }),
+    );
+
+    const deleteLessonRoute = HttpRouter.add(
+      "DELETE",
+      `${ROUTE_PREFIX}/lessons/:id`,
+      Effect.gen(function* () {
+        yield* requireSessionWithScope(AuthOrchestrationOperateScope);
+        const enabled = yield* memory.isEnabled();
+        if (!enabled) {
+          return jsonNoStore(
+            { error: "Personal Agent is disabled.", code: "personal_agent_disabled" },
+            409,
+          );
+        }
+
+        const params = yield* HttpRouter.params;
+        const id = params.id?.trim() ?? "";
+        if (id.length === 0) {
+          return jsonNoStore({ error: "Missing lesson id.", code: "invalid_request" }, 400);
+        }
+
+        return yield* memory.deleteLesson(id).pipe(
+          Effect.map((result) =>
+            !result.deleted
+              ? jsonNoStore({ error: "Lesson not found.", code: "not_found" }, 404)
+              : jsonNoStore({
+                  deleted: true,
+                  id,
+                  updatedFiles: result.updatedFiles,
+                }),
+          ),
+          Effect.catch((error) =>
+            Effect.logWarning("Failed to delete personal lesson.", { id, error }).pipe(
+              Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
+            ),
+          ),
+        );
       }),
     );
 
@@ -1429,6 +1764,10 @@ export const layer = Layer.unwrap(
       patchModelRoute,
       runReflectionRoute,
       addNoteRoute,
+      listLessonsRoute,
+      createLessonRoute,
+      patchLessonRoute,
+      deleteLessonRoute,
     );
   }),
 );

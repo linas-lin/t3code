@@ -3,7 +3,10 @@ import type { Element as HastElement } from "hast";
 import type { Components } from "hast-util-to-jsx-runtime";
 import {
   AlertCircleIcon,
+  ArchiveIcon,
+  ArchiveRestoreIcon,
   BookOpenIcon,
+  CheckIcon,
   ClockIcon,
   Code2Icon,
   EyeIcon,
@@ -11,10 +14,12 @@ import {
   ImageIcon,
   LayersIcon,
   PauseCircleIcon,
+  PencilIcon,
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
   ShieldAlertIcon,
+  Trash2Icon,
   UserIcon,
   XIcon,
 } from "lucide-react";
@@ -30,15 +35,28 @@ import { createMarkdownRenderer } from "../chat/markdownRenderer";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
+import { Input } from "../ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Spinner } from "../ui/spinner";
+import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import type { PersonalNoteTarget, PersonalOverviewMemory } from "./personalApiClient";
+import type {
+  PersonalLesson,
+  PersonalLessonPatchInput,
+  PersonalLessonStatus,
+  PersonalNoteTarget,
+  PersonalOverviewMemory,
+} from "./personalApiClient";
 import {
   filterCognitionByQuery,
+  filterStructuredLessons,
+  formatLessonKeywordsInput,
+  formatShortLessonDate,
+  getScopeItemsForStatus,
   parseGuardrailsDocument,
   parseLessonDocument,
+  parseLessonKeywordsInput,
   parseProfileDocument,
   type ParsedGuardrailSection,
   type ParsedLessonItem,
@@ -59,6 +77,8 @@ export interface PersonalCognitionViewProps {
   readonly onRetry?: () => void;
   readonly timestampFormat: "locale" | "12-hour" | "24-hour";
   readonly onAddFeedback: (request: PersonalCognitionAddRequest) => void;
+  readonly onUpdateLesson?: (id: string, patch: PersonalLessonPatchInput) => Promise<void> | void;
+  readonly onDeleteLesson?: (id: string) => Promise<void> | void;
   readonly searchQuery?: string;
   readonly onSearchQueryChange?: (query: string) => void;
   readonly viewMode?: CognitionViewMode;
@@ -594,12 +614,300 @@ function LessonItemCard({
   );
 }
 
+function StructuredLessonCard({
+  lesson,
+  onUpdateLesson,
+  onDeleteLesson,
+}: {
+  readonly lesson: PersonalLesson;
+  readonly onUpdateLesson?:
+    | ((id: string, patch: PersonalLessonPatchInput) => Promise<void> | void)
+    | undefined;
+  readonly onDeleteLesson?: ((id: string) => Promise<void> | void) | undefined;
+}) {
+  const gt = useGT();
+  const [editing, setEditing] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [draftTitle, setDraftTitle] = useState(lesson.title);
+  const [draftScope, setDraftScope] = useState(lesson.scope);
+  const [draftBody, setDraftBody] = useState(lesson.body);
+  const [draftKeywords, setDraftKeywords] = useState(formatLessonKeywordsInput(lesson.keywords));
+
+  const startEdit = () => {
+    setDraftTitle(lesson.title);
+    setDraftScope(lesson.scope);
+    setDraftBody(lesson.body);
+    setDraftKeywords(formatLessonKeywordsInput(lesson.keywords));
+    setConfirmingDelete(false);
+    setEditing(true);
+  };
+
+  const handleSave = async () => {
+    if (!onUpdateLesson || busy) {
+      return;
+    }
+    const nextTitle = draftTitle.trim();
+    const nextBody = draftBody.trim();
+    const nextScope = draftScope.trim() || "global";
+    if (nextTitle.length === 0 || nextBody.length === 0) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await onUpdateLesson(lesson.id, {
+        title: nextTitle,
+        body: nextBody,
+        scope: nextScope,
+        keywords: parseLessonKeywordsInput(draftKeywords),
+      });
+      setEditing(false);
+    } catch {
+      /* toast shown by parent; preserve draft state */
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleArchive = async () => {
+    if (!onUpdateLesson || busy) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await onUpdateLesson(lesson.id, {
+        status: lesson.status === "active" ? "archived" : "active",
+      });
+    } catch {
+      /* toast shown by parent; preserve draft state */
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!onDeleteLesson || busy) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await onDeleteLesson(lesson.id);
+      setConfirmingDelete(false);
+    } catch {
+      /* toast shown by parent; preserve draft state */
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const shortDate = formatShortLessonDate(lesson.updatedAt);
+
+  if (editing) {
+    return (
+      <article
+        data-slot="structured-lesson-card"
+        data-lesson-id={lesson.id}
+        className="space-y-2.5 rounded-lg border border-primary/40 bg-background/70 px-3.5 py-3"
+      >
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="space-y-1">
+            <label className="text-2xs font-medium text-muted-foreground">
+              <T>Title</T>
+            </label>
+            <Input
+              size="sm"
+              value={draftTitle}
+              onChange={(event) => setDraftTitle(event.target.value)}
+              aria-label={gt`Lesson title`}
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-2xs font-medium text-muted-foreground">
+              <T>Scope</T>
+            </label>
+            <Input
+              size="sm"
+              value={draftScope}
+              onChange={(event) => setDraftScope(event.target.value)}
+              placeholder={gt`global or project slug`}
+              aria-label={gt`Lesson scope`}
+            />
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <label className="text-2xs font-medium text-muted-foreground">
+            <T>Content</T>
+          </label>
+          <Textarea
+            rows={3}
+            value={draftBody}
+            onChange={(event) => setDraftBody(event.target.value)}
+            aria-label={gt`Lesson body`}
+          />
+        </div>
+
+        <div className="space-y-1">
+          <label className="text-2xs font-medium text-muted-foreground">
+            <T>Keywords (comma-separated)</T>
+          </label>
+          <Input
+            size="sm"
+            value={draftKeywords}
+            onChange={(event) => setDraftKeywords(event.target.value)}
+            placeholder={gt`e.g. sqlite, migration, prompt`}
+            aria-label={gt`Lesson keywords`}
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
+          <Button size="xs" variant="ghost" disabled={busy} onClick={() => setEditing(false)}>
+            <T>Cancel</T>
+          </Button>
+          <Button
+            size="xs"
+            disabled={busy || draftTitle.trim().length === 0 || draftBody.trim().length === 0}
+            onClick={() => void handleSave()}
+          >
+            {busy ? <Spinner className="size-3" /> : <CheckIcon className="size-3" />}
+            <T>Save</T>
+          </Button>
+        </div>
+      </article>
+    );
+  }
+
+  return (
+    <article
+      data-slot="structured-lesson-card"
+      data-lesson-id={lesson.id}
+      className={cn(
+        "rounded-lg border px-3.5 py-3",
+        lesson.status === "archived"
+          ? "border-border/40 bg-muted/25 opacity-90"
+          : "border-border/50 bg-background/50",
+      )}
+    >
+      <div className="mb-1.5 flex flex-wrap items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <h4 className="text-xs font-semibold text-foreground">{lesson.title}</h4>
+          {lesson.status === "archived" ? (
+            <Badge variant="secondary" size="sm">
+              <T>Archived</T>
+            </Badge>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <Badge variant={lesson.hitCount > 0 ? "secondary" : "outline"} size="sm">
+            <span
+              className={cn(
+                "tabular-nums",
+                lesson.hitCount === 0 && "text-muted-foreground opacity-80",
+              )}
+            >
+              <T>
+                <Var>{lesson.hitCount}</Var> hits
+              </T>
+            </span>
+          </Badge>
+          {shortDate ? (
+            <Badge variant="outline" size="sm">
+              <span className="font-mono tabular-nums text-muted-foreground">{shortDate}</span>
+            </Badge>
+          ) : null}
+        </div>
+      </div>
+
+      <CognitionMarkdown text={lesson.body} />
+
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
+          {lesson.keywords.map((keyword) => (
+            <span
+              key={keyword}
+              className="rounded-md border border-border/50 bg-muted/40 px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
+            >
+              {keyword}
+            </span>
+          ))}
+        </div>
+
+        {onUpdateLesson || onDeleteLesson ? (
+          <div className="flex shrink-0 flex-wrap items-center gap-1">
+            {onUpdateLesson ? (
+              <Button size="xs" variant="ghost" disabled={busy} onClick={startEdit}>
+                <PencilIcon className="size-3" />
+                <T>Edit</T>
+              </Button>
+            ) : null}
+            {onUpdateLesson ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => void handleToggleArchive()}
+              >
+                {lesson.status === "active" ? (
+                  <>
+                    <ArchiveIcon className="size-3" />
+                    <T>Archive</T>
+                  </>
+                ) : (
+                  <>
+                    <ArchiveRestoreIcon className="size-3" />
+                    <T>Restore</T>
+                  </>
+                )}
+              </Button>
+            ) : null}
+            {onDeleteLesson ? (
+              confirmingDelete ? (
+                <div className="flex items-center gap-1">
+                  <Button
+                    size="xs"
+                    variant="destructive"
+                    disabled={busy}
+                    onClick={() => void handleDelete()}
+                  >
+                    {busy ? <Spinner className="size-3" /> : <Trash2Icon className="size-3" />}
+                    <T>Confirm delete</T>
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => setConfirmingDelete(false)}
+                  >
+                    <T>Cancel</T>
+                  </Button>
+                </div>
+              ) : (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => setConfirmingDelete(true)}
+                >
+                  <Trash2Icon className="size-3" />
+                  <T>Delete</T>
+                </Button>
+              )
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </article>
+  );
+}
+
 export function PersonalCognitionView({
   memory,
   loading = false,
   onRetry,
   timestampFormat,
   onAddFeedback,
+  onUpdateLesson,
+  onDeleteLesson,
   searchQuery: controlledSearchQuery,
   onSearchQueryChange,
   viewMode: controlledViewMode,
@@ -612,6 +920,7 @@ export function PersonalCognitionView({
   const [internalSearchQuery, setInternalSearchQuery] = useState("");
   const [internalViewMode, setInternalViewMode] = useState<CognitionViewMode>("reader");
   const [internalSelectedScope, setInternalSelectedScope] = useState<string>("global");
+  const [lessonStatusFilter, setLessonStatusFilter] = useState<PersonalLessonStatus>("active");
 
   const searchQuery = controlledSearchQuery ?? internalSearchQuery;
   const setSearchQuery = onSearchQueryChange ?? setInternalSearchQuery;
@@ -668,8 +977,16 @@ export function PersonalCognitionView({
   };
 
   const filtered = filterCognitionByQuery(parsedSnapshot, searchQuery);
+  const hasStructuredLessons =
+    memory.lessonItems !== undefined &&
+    (memory.lessonItems.length > 0 || parsedSnapshot.lessons.every((doc) => doc.isEmpty));
+  const structuredLessons = hasStructuredLessons
+    ? filterStructuredLessons(memory.lessonItems ?? [], searchQuery)
+    : null;
 
-  const availableScopes = memory.lessons.map((lesson) => lesson.scope);
+  const availableScopes = hasStructuredLessons
+    ? (structuredLessons?.scopes.map((group) => group.scope) ?? [])
+    : memory.lessons.map((lesson) => lesson.scope);
 
   const activeScope =
     availableScopes.length === 0
@@ -683,17 +1000,54 @@ export function PersonalCognitionView({
   const activeFilteredLesson =
     filtered.lessons.find((entry) => entry.document.scope === activeScope) ?? null;
 
-  const activeRawLesson = memory.lessons.find((lesson) => lesson.scope === activeScope) ?? null;
+  const activeStructuredScopeGroup =
+    structuredLessons?.scopes.find((group) => group.scope === activeScope) ?? null;
+  const activeStructuredItems = activeStructuredScopeGroup
+    ? getScopeItemsForStatus(activeStructuredScopeGroup, lessonStatusFilter)
+    : [];
+  const otherMatchingStructuredScopes =
+    structuredLessons?.scopes.filter((group) => {
+      if (group.scope === activeScope) {
+        return false;
+      }
+      return lessonStatusFilter === "archived"
+        ? group.archivedMatchCount > 0
+        : group.activeMatchCount > 0;
+    }) ?? [];
+  const oppositeLessonStatus: PersonalLessonStatus =
+    lessonStatusFilter === "active" ? "archived" : "active";
+  const oppositeStatusMatchCount =
+    structuredLessons === null
+      ? 0
+      : oppositeLessonStatus === "archived"
+        ? structuredLessons.archivedMatchCount
+        : structuredLessons.activeMatchCount;
+
+  const rawLessonScopeCount = parsedSnapshot.lessons.length;
+  const activeRawScope =
+    parsedSnapshot.lessons.length === 0
+      ? "global"
+      : parsedSnapshot.lessons.some((lessonDoc) => lessonDoc.scope === activeScope)
+        ? activeScope
+        : (parsedSnapshot.lessons[0]?.scope ?? "global");
+  const activeRawLesson = memory.lessons.find((lesson) => lesson.scope === activeRawScope) ?? null;
 
   const otherMatchingLessonScopes = filtered.lessons.filter(
     (entry) =>
       entry.document.scope !== activeScope && (entry.matchCount > 0 || entry.descriptionMatched),
   );
 
-  const totalLessonScopes = memory.lessons.length;
-  const hasAnyLessonMatches = filtered.lessons.some(
-    (entry) => entry.matchCount > 0 || entry.descriptionMatched,
-  );
+  const totalLessonScopes = hasStructuredLessons
+    ? (structuredLessons?.scopes.length ?? 0)
+    : memory.lessons.length;
+  const hasAnyLessonMatches = hasStructuredLessons
+    ? (structuredLessons?.totalMatchCount ?? 0) > 0
+    : filtered.lessons.some((entry) => entry.matchCount > 0 || entry.descriptionMatched);
+  const totalOverallMatches = hasStructuredLessons
+    ? filtered.profileMatchCount +
+      filtered.guardrailsMatchCount +
+      (structuredLessons?.totalMatchCount ?? 0)
+    : filtered.totalMatches;
   const showProfileCard =
     !filtered.isFiltering || filtered.profileMatchCount > 0 || filtered.profileDescriptionMatched;
   const showGuardrailsCard =
@@ -902,7 +1256,7 @@ export function PersonalCognitionView({
                   <T>Lessons by scope</T>
                 </h3>
                 <Badge variant="secondary" size="sm">
-                  {totalLessonScopes}
+                  {rawLessonScopeCount}
                 </Badge>
               </div>
               <Button
@@ -911,7 +1265,7 @@ export function PersonalCognitionView({
                 onClick={() =>
                   onAddFeedback({
                     target: "lesson",
-                    scope: activeScope,
+                    scope: activeRawScope,
                     heading: gt`Add scoped lesson`,
                   })
                 }
@@ -921,7 +1275,7 @@ export function PersonalCognitionView({
               </Button>
             </div>
 
-            {totalLessonScopes === 0 ? (
+            {rawLessonScopeCount === 0 ? (
               <p className="mt-3 text-xs text-muted-foreground">
                 <T>No scoped lessons recorded yet.</T>
               </p>
@@ -933,7 +1287,7 @@ export function PersonalCognitionView({
                   aria-label={gt`Lesson scopes`}
                 >
                   {parsedSnapshot.lessons.map((lessonDoc) => {
-                    const isSelected = lessonDoc.scope === activeScope;
+                    const isSelected = lessonDoc.scope === activeRawScope;
                     return (
                       <Button
                         key={lessonDoc.scope}
@@ -968,7 +1322,7 @@ export function PersonalCognitionView({
       ) : (
         /* Reader View */
         <div className="space-y-4" data-slot="cognition-reader-view">
-          {filtered.isFiltering && filtered.totalMatches === 0 ? (
+          {filtered.isFiltering && totalOverallMatches === 0 ? (
             <div className="rounded-xl border border-border/60 bg-card/40">
               <Empty size="compact">
                 <EmptyHeader>
@@ -1161,7 +1515,7 @@ export function PersonalCognitionView({
                   className="rounded-xl border border-border/60 bg-card/60 p-4"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <BookOpenIcon className="size-4 text-muted-foreground" />
                       <h3 className="text-sm font-semibold text-foreground">
                         <T>Lessons by scope</T>
@@ -1170,23 +1524,173 @@ export function PersonalCognitionView({
                         {totalLessonScopes}
                       </Badge>
                     </div>
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      onClick={() =>
-                        onAddFeedback({
-                          target: "lesson",
-                          scope: activeScope,
-                          heading: gt`Add scoped lesson`,
-                        })
-                      }
-                    >
-                      <PlusIcon className="size-3.5" />
-                      <T>Add lesson</T>
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {hasStructuredLessons && structuredLessons ? (
+                        <ToggleGroup
+                          value={[lessonStatusFilter]}
+                          onValueChange={(values) => {
+                            const next = values[0];
+                            if (next === "active" || next === "archived") {
+                              setLessonStatusFilter(next);
+                            }
+                          }}
+                          aria-label={gt`Lesson status filter`}
+                        >
+                          <Toggle value="active">
+                            <T>Active</T>
+                            <span className="ms-1 text-2xs opacity-75 tabular-nums">
+                              {structuredLessons.isFiltering
+                                ? `${structuredLessons.activeMatchCount}/${structuredLessons.totalActiveCount}`
+                                : structuredLessons.totalActiveCount}
+                            </span>
+                          </Toggle>
+                          <Toggle value="archived">
+                            <T>Archived</T>
+                            <span className="ms-1 text-2xs opacity-75 tabular-nums">
+                              {structuredLessons.isFiltering
+                                ? `${structuredLessons.archivedMatchCount}/${structuredLessons.totalArchivedCount}`
+                                : structuredLessons.totalArchivedCount}
+                            </span>
+                          </Toggle>
+                        </ToggleGroup>
+                      ) : null}
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() =>
+                          onAddFeedback({
+                            target: "lesson",
+                            scope: activeScope,
+                            heading: gt`Add scoped lesson`,
+                          })
+                        }
+                      >
+                        <PlusIcon className="size-3.5" />
+                        <T>Add lesson</T>
+                      </Button>
+                    </div>
                   </div>
 
-                  {totalLessonScopes === 0 ? (
+                  {hasStructuredLessons && structuredLessons ? (
+                    structuredLessons.scopes.length === 0 ? (
+                      <p className="mt-3 text-xs text-muted-foreground">
+                        <T>No scoped lessons recorded yet.</T>
+                      </p>
+                    ) : (
+                      <div className="mt-3.5 space-y-3">
+                        <div
+                          className="flex flex-wrap items-center gap-1.5"
+                          role="tablist"
+                          aria-label={gt`Lesson scopes`}
+                        >
+                          {structuredLessons.scopes.map((group) => {
+                            const isSelected = group.scope === activeScope;
+                            const totalForStatus =
+                              lessonStatusFilter === "archived"
+                                ? group.archivedCount
+                                : group.activeCount;
+                            const matchForStatus =
+                              lessonStatusFilter === "archived"
+                                ? group.archivedMatchCount
+                                : group.activeMatchCount;
+                            const mutedNoMatch =
+                              (structuredLessons.isFiltering && matchForStatus === 0) ||
+                              (!structuredLessons.isFiltering && totalForStatus === 0);
+                            return (
+                              <Button
+                                key={group.scope}
+                                size="xs"
+                                variant={
+                                  isSelected ? "default" : mutedNoMatch ? "ghost-muted" : "outline"
+                                }
+                                role="tab"
+                                aria-selected={isSelected}
+                                onClick={() => setSelectedScope(group.scope)}
+                              >
+                                <span className="font-mono">{group.scope}</span>
+                                <span className="ms-1 text-2xs opacity-75 tabular-nums">
+                                  {structuredLessons.isFiltering
+                                    ? `${matchForStatus}/${totalForStatus}`
+                                    : totalForStatus}
+                                </span>
+                              </Button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="space-y-2.5" role="tabpanel">
+                          {activeStructuredItems.length > 0 ? (
+                            <div className="space-y-2">
+                              {activeStructuredItems.map((lesson) => (
+                                <StructuredLessonCard
+                                  key={lesson.id}
+                                  lesson={lesson}
+                                  onUpdateLesson={onUpdateLesson}
+                                  onDeleteLesson={onDeleteLesson}
+                                />
+                              ))}
+                            </div>
+                          ) : structuredLessons.isFiltering &&
+                            (otherMatchingStructuredScopes.length > 0 ||
+                              oppositeStatusMatchCount > 0) ? (
+                            <div className="space-y-2 rounded-lg border border-border/50 bg-background/40 px-3.5 py-3 text-xs text-muted-foreground">
+                              <p>
+                                <T>
+                                  No matches in <Var>{activeScope}</Var>.
+                                </T>
+                              </p>
+                              {otherMatchingStructuredScopes.length > 0 ? (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {otherMatchingStructuredScopes.map((group) => (
+                                    <Button
+                                      key={group.scope}
+                                      size="xs"
+                                      variant="outline"
+                                      onClick={() => setSelectedScope(group.scope)}
+                                    >
+                                      <span className="font-mono">{group.scope}</span>
+                                      <span className="ms-1 text-2xs opacity-75 tabular-nums">
+                                        {lessonStatusFilter === "archived"
+                                          ? `${group.archivedMatchCount}/${group.archivedCount}`
+                                          : `${group.activeMatchCount}/${group.activeCount}`}
+                                      </span>
+                                    </Button>
+                                  ))}
+                                </div>
+                              ) : null}
+                              {oppositeStatusMatchCount > 0 ? (
+                                <div>
+                                  <Button
+                                    size="xs"
+                                    variant="outline"
+                                    onClick={() => setLessonStatusFilter(oppositeLessonStatus)}
+                                  >
+                                    {oppositeLessonStatus === "archived" ? (
+                                      <T>
+                                        View <Var>{oppositeStatusMatchCount}</Var> archived matches
+                                      </T>
+                                    ) : (
+                                      <T>
+                                        View <Var>{oppositeStatusMatchCount}</Var> active matches
+                                      </T>
+                                    )}
+                                  </Button>
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <p className="text-xs text-muted-foreground">
+                              {lessonStatusFilter === "archived" ? (
+                                <T>No archived lessons in this scope.</T>
+                              ) : (
+                                <T>No active lessons in this scope.</T>
+                              )}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  ) : totalLessonScopes === 0 ? (
                     <p className="mt-3 text-xs text-muted-foreground">
                       <T>No scoped lessons recorded yet.</T>
                     </p>

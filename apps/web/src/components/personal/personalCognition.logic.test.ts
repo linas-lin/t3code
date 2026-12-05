@@ -2,10 +2,12 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   filterCognitionByQuery,
+  filterStructuredLessons,
   parseGuardrailsDocument,
   parseLessonDocument,
   parseProfileDocument,
 } from "./personalCognition.logic";
+import type { PersonalLesson } from "./personalApiClient";
 
 describe("parseProfileDocument", () => {
   it("extracts title, leading blockquote description, sections, and labeled items cleanly", () => {
@@ -478,5 +480,78 @@ describe("filterCognitionByQuery", () => {
     expect(lessonDescMatch.lessons[0]?.descriptionMatched).toBe(true);
     expect(lessonDescMatch.lessons[0]?.matchCount).toBe(3);
     expect(lessonDescMatch.lessons[0]?.totalCount).toBe(3);
+  });
+});
+
+describe("structured lessons grouping and filtering", () => {
+  const sampleItems: ReadonlyArray<PersonalLesson> = [
+    {
+      id: "l-1",
+      scope: "global",
+      title: "Redis connection pool",
+      body: "Inspect maxclients before scaling.",
+      keywords: ["redis", "pool"],
+      source: "user",
+      status: "active",
+      hitCount: 4,
+      lastHitAt: "2026-12-04T10:00:00.000Z",
+      sourceThreadIds: [],
+      createdAt: "2026-11-28T10:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+    },
+    {
+      id: "l-2",
+      scope: "global",
+      title: "Old deployment note",
+      body: "Deprecated checklist.",
+      keywords: ["deploy"],
+      source: "reflection",
+      status: "archived",
+      hitCount: 0,
+      lastHitAt: null,
+      sourceThreadIds: [],
+      createdAt: "2026-09-01T10:00:00.000Z",
+      updatedAt: "2026-09-01T10:00:00.000Z",
+    },
+    {
+      id: "l-3",
+      scope: "ct-studio",
+      title: "BigQuery WBR query",
+      body: "Use query-dw for multi-month metrics.",
+      keywords: ["bigquery", "wbr"],
+      source: "agent",
+      status: "active",
+      hitCount: 1,
+      lastHitAt: "2026-12-02T10:00:00.000Z",
+      sourceThreadIds: [],
+      createdAt: "2026-12-01T10:00:00.000Z",
+      updatedAt: "2026-12-02T10:00:00.000Z",
+    },
+  ];
+
+  it("groups by scope (global first) with active/archived counts and filters by title, body, keywords, and scope", () => {
+    const unfiltered = filterStructuredLessons(sampleItems, "");
+    expect(unfiltered.isFiltering).toBe(false);
+    expect(unfiltered.scopes.map((g) => [g.scope, g.activeCount, g.archivedCount])).toEqual([
+      ["global", 1, 1],
+      ["ct-studio", 1, 0],
+    ]);
+
+    // Filter active lessons by keyword
+    const byKeyword = filterStructuredLessons(sampleItems, "wbr");
+    expect(byKeyword.isFiltering).toBe(true);
+    expect(byKeyword.activeMatchCount).toBe(1);
+    expect(byKeyword.archivedMatchCount).toBe(0);
+    expect(
+      byKeyword.scopes.find((g) => g.scope === "ct-studio")?.activeItems.map((i) => i.id),
+    ).toEqual(["l-3"]);
+    expect(byKeyword.scopes.find((g) => g.scope === "global")?.activeMatchCount).toBe(0);
+
+    // Filter matches archived lessons too
+    const byArchived = filterStructuredLessons(sampleItems, "deploy");
+    expect(byArchived.archivedMatchCount).toBe(1);
+    expect(
+      byArchived.scopes.find((g) => g.scope === "global")?.archivedItems.map((i) => i.id),
+    ).toEqual(["l-2"]);
   });
 });

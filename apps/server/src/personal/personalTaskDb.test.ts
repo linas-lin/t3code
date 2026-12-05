@@ -808,6 +808,112 @@ describe("personalTaskDb", () => {
         expect(atBoundary.items.map((r) => r.id)).toEqual([recentRow.id, olderRow.id]);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "supports personal_lessons CRUD, hit counting without mutating updatedAt, and stale zero-hit archival",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-personal-lessons-db-" });
+        const db = createPersonalTaskDb(path.join(dir, "personal.db"));
+        yield* Effect.addFinalizer(() => Effect.sync(() => db.close()));
+
+        const oldIso = "2026-09-01T10:00:00.000Z";
+        const recentIso = "2026-11-20T10:00:00.000Z";
+        const nowIso = "2026-11-26T10:00:00.000Z";
+        const cutoffIso = "2026-10-12T10:00:00.000Z";
+
+        const staleZero = db.upsertLesson(
+          {
+            scope: "global",
+            title: "Stale zero-hit rule",
+            body: "Never recalled in 80 days.",
+            keywords: ["stale", "old"],
+            source: "reflection",
+          },
+          oldIso,
+        );
+        const staleHit = db.upsertLesson(
+          {
+            scope: "t3code",
+            title: "Old high-hit rule",
+            body: "Frequently recalled rule.",
+            keywords: ["sqlite", "wal"],
+            source: "user",
+          },
+          oldIso,
+        );
+        const recentZero = db.upsertLesson(
+          {
+            scope: "t3code",
+            title: "Recent rule",
+            body: "Added recently.",
+            keywords: ["recent"],
+            source: "agent",
+          },
+          recentIso,
+        );
+
+        expect(db.getLesson(staleZero.id)?.title).toBe("Stale zero-hit rule");
+        expect(db.listLessons({ scope: "t3code" })).toHaveLength(2);
+
+        // Update lesson fields
+        const updated = db.updateLesson(
+          recentZero.id,
+          { title: "Recent rule updated", keywords: ["recent", "updated"] },
+          "2026-11-21T10:00:00.000Z",
+        );
+        expect(updated?.title).toBe("Recent rule updated");
+        expect(updated?.keywords).toEqual(["recent", "updated"]);
+
+        // recordLessonHits increments hitCount & sets lastHitAt without bumping updatedAt
+        const hitUpdated = db.recordLessonHits([staleHit.id, staleHit.id], nowIso);
+        expect(hitUpdated).toBe(1);
+        const afterHit = db.getLesson(staleHit.id);
+        expect(afterHit?.hitCount).toBe(1);
+        expect(afterHit?.lastHitAt).toBe(nowIso);
+        expect(afterHit?.updatedAt).toBe(oldIso);
+
+        // archiveStaleZeroHitLessons only archives active lessons with hitCount === 0 and updatedAt < cutoffIso
+        const archivedIds = db.archiveStaleZeroHitLessons(cutoffIso, nowIso);
+        expect(archivedIds).toEqual([staleZero.id]);
+        expect(db.getLesson(staleZero.id)?.status).toBe("archived");
+        expect(db.getLesson(staleHit.id)?.status).toBe("active");
+        expect(db.getLesson(recentZero.id)?.status).toBe("active");
+
+        expect(db.listLessons({ status: "archived" }).map((l) => l.id)).toEqual([staleZero.id]);
+        expect(db.listLessons({ status: "active" })).toHaveLength(2);
+
+        // Delete removes permanently
+        expect(db.deleteLesson(staleZero.id)).toBe(true);
+        expect(db.deleteLesson(staleZero.id)).toBe(false);
+        expect(db.getLesson(staleZero.id)).toBeNull();
+
+        // runInTransaction commits on success and rolls back completely on error
+        db.runInTransaction(() => {
+          db.setKv("tx_ok", "1", nowIso);
+        });
+        expect(db.getKv("tx_ok")).toBe("1");
+
+        expect(() =>
+          db.runInTransaction(() => {
+            db.setKv("tx_rolled_back", "1", nowIso);
+            db.upsertLesson(
+              {
+                scope: "global",
+                title: "Should roll back",
+                body: "Must not persist if transaction throws.",
+              },
+              nowIso,
+            );
+            throw new Error("simulated failure");
+          }),
+        ).toThrow("simulated failure");
+        expect(db.getKv("tx_rolled_back")).toBeNull();
+        expect(db.listLessons().some((l) => l.title === "Should roll back")).toBe(false);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
 
 describe("personalStore working.md auto-migration & brief files", () => {

@@ -81,6 +81,78 @@ const KV_LAST_FOCUS_SIGNATURE = "heartbeat_last_focus_signature";
 const KV_LAST_DRIFT_CHECK_AT = "heartbeat_last_drift_check_at";
 const KV_LAST_DRIFT_NUDGE_AT = "heartbeat_last_drift_nudge_at";
 const KV_REOPEN_SEEN_PREFIX = "heartbeat_reopen_seen:";
+const KV_INBOX_TRIAGE_CALIBRATIONS = "inbox_triage_calibrations";
+const MAX_INBOX_TRIAGE_CALIBRATIONS = 20;
+
+export interface InboxTriageCalibrationEntry {
+  readonly key: string;
+  readonly inboxItemId: number;
+  readonly source: string;
+  readonly lane: string;
+  readonly priority: string;
+  readonly audience: string;
+  readonly title: string;
+  readonly note: string;
+  readonly reopenedAt: string;
+  readonly recordedAt: string;
+}
+
+function parseInboxTriageCalibrations(raw: string | null): Array<InboxTriageCalibrationEntry> {
+  if (!raw || raw.trim().length === 0) {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const entries: Array<InboxTriageCalibrationEntry> = [];
+    for (const item of parsed) {
+      if (typeof item !== "object" || item === null || Array.isArray(item)) {
+        continue;
+      }
+      const record = item as Record<string, unknown>;
+      if (
+        typeof record.key !== "string" ||
+        typeof record.inboxItemId !== "number" ||
+        typeof record.note !== "string"
+      ) {
+        continue;
+      }
+      entries.push({
+        key: record.key,
+        inboxItemId: record.inboxItemId,
+        source: typeof record.source === "string" ? record.source : "",
+        lane: typeof record.lane === "string" ? record.lane : "",
+        priority: typeof record.priority === "string" ? record.priority : "",
+        audience: typeof record.audience === "string" ? record.audience : "",
+        title: typeof record.title === "string" ? record.title : "",
+        note: record.note,
+        reopenedAt: typeof record.reopenedAt === "string" ? record.reopenedAt : "",
+        recordedAt: typeof record.recordedAt === "string" ? record.recordedAt : "",
+      });
+    }
+    return entries.slice(0, MAX_INBOX_TRIAGE_CALIBRATIONS);
+  } catch {
+    return [];
+  }
+}
+
+function upsertInboxTriageCalibration(
+  existing: ReadonlyArray<InboxTriageCalibrationEntry>,
+  entry: InboxTriageCalibrationEntry,
+): Array<InboxTriageCalibrationEntry> {
+  const filtered = existing.filter(
+    (item) => item.key !== entry.key && item.inboxItemId !== entry.inboxItemId,
+  );
+  return [entry, ...filtered].slice(0, MAX_INBOX_TRIAGE_CALIBRATIONS);
+}
+
+function serializeInboxTriageCalibrations(
+  entries: ReadonlyArray<InboxTriageCalibrationEntry>,
+): string {
+  return JSON.stringify(entries.slice(0, MAX_INBOX_TRIAGE_CALIBRATIONS));
+}
 
 const MAX_GUARDRAILS_PROMPT_CHARS = 2_400;
 const MAX_PROFILE_PROMPT_CHARS = 3_200;
@@ -600,6 +672,7 @@ function buildHeartbeatTriagePrompt(input: {
   readonly inboxDelta: ReadonlyArray<InboxItemView>;
   readonly dueTasks: ReadonlyArray<PersonalTask>;
   readonly reopenFeedback: ReadonlyArray<ReopenedAgentFeedback>;
+  readonly triageCalibrations: ReadonlyArray<InboxTriageCalibrationEntry>;
   readonly driftCheckDue: boolean;
 }): string {
   const sections: Array<string> = [];
@@ -641,6 +714,7 @@ function buildHeartbeatTriagePrompt(input: {
     sections.push("[到期内部任务]\n(无)");
   }
 
+  const reopenFeedbackInboxIds = new Set(input.reopenFeedback.map((fb) => fb.item.id));
   if (input.reopenFeedback.length > 0) {
     const lines = input.reopenFeedback.map(
       (fb) =>
@@ -648,6 +722,16 @@ function buildHeartbeatTriagePrompt(input: {
     );
     sections.push(
       `[近期用户恢复（误关负反馈）]\n以下条目曾被 personal-agent 自动关闭，但被用户手动恢复；请引以为戒，勿再自动关闭同类通知：\n${lines.join("\n")}`,
+    );
+  }
+
+  const dedupedTriageCalibrations = input.triageCalibrations.filter(
+    (entry) => !reopenFeedbackInboxIds.has(entry.inboxItemId),
+  );
+  if (dedupedTriageCalibrations.length > 0) {
+    const lines = dedupedTriageCalibrations.map((entry) => `- ${entry.note}`);
+    sections.push(
+      `[历史分诊校准（用户曾重新打开以下被自动关闭的条目，后续同类请保守处理）]\n${lines.join("\n")}`,
     );
   }
 
@@ -1941,24 +2025,40 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
     const inboxDelta = deltaRes.items.filter((item) => item.agentPolicy !== "ignore");
 
     const newReopenFeedback: Array<ReopenedAgentFeedback> = [];
+    let triageCalibrations = parseInboxTriageCalibrations(
+      yield* memory.getKv(KV_INBOX_TRIAGE_CALIBRATIONS).pipe(Effect.orElseSucceed(() => null)),
+    );
     if (deltaRes.available) {
       const reopenRes = yield* inboxBridge.fetchRecentlyReopenedFeedback(inboxCursor, inboxDelta);
+      let calibrationsChanged = false;
       for (const fb of reopenRes.feedback) {
         const seenKey = `${KV_REOPEN_SEEN_PREFIX}${fb.item.id}:${fb.eventId}`;
         const alreadySeen = yield* memory.getKv(seenKey).pipe(Effect.orElseSucceed(() => null));
         if (alreadySeen !== null) {
           continue;
         }
-        const safeTitle = trimCap(fb.item.title, 100);
-        yield* memory
-          .addNote({
-            target: "lesson",
-            scope: GLOBAL_MEMORY_SCOPE,
-            content: `Inbox 分诊校准：用户恢复了由 personal-agent 自动关闭的 [${fb.item.source}]「${safeTitle}」（lane=${fb.item.lane}, priority=${fb.item.priority}, audience=${fb.item.audience}），后续不要自动关闭同类通知。`,
-          })
-          .pipe(Effect.ignore);
+        const safeTitle = trimCap(sanitizePersonalText(fb.item.title).text, 100);
+        const calibrationNote = `Inbox 分诊校准：用户恢复了由 personal-agent 自动关闭的 [${fb.item.source}]「${safeTitle}」（lane=${fb.item.lane}, priority=${fb.item.priority}, audience=${fb.item.audience}），后续不要自动关闭同类通知。`;
+        triageCalibrations = upsertInboxTriageCalibration(triageCalibrations, {
+          key: `inbox:${fb.item.id}`,
+          inboxItemId: fb.item.id,
+          source: fb.item.source,
+          lane: fb.item.lane,
+          priority: fb.item.priority,
+          audience: fb.item.audience,
+          title: safeTitle,
+          note: calibrationNote,
+          reopenedAt: fb.reopenedAt,
+          recordedAt: nowIso,
+        });
+        calibrationsChanged = true;
         yield* memory.setKv(seenKey, nowIso).pipe(Effect.ignore);
         newReopenFeedback.push(fb);
+      }
+      if (calibrationsChanged) {
+        yield* memory
+          .setKv(KV_INBOX_TRIAGE_CALIBRATIONS, serializeInboxTriageCalibrations(triageCalibrations))
+          .pipe(Effect.ignore);
       }
     }
 
@@ -2158,7 +2258,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
     const modelSelection = modelSelectionRes.success;
     const modelUsed = formatModelUsed(modelSelection);
     const lessonsIndex = buildLessonsIndex(
-      snapshot.lessons,
+      snapshot.lessonItems ?? snapshot.lessons,
       activeFocus.primaryTarget?.projectSlug ?? null,
       12,
     );
@@ -2171,6 +2271,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       inboxDelta,
       dueTasks,
       reopenFeedback: newReopenFeedback,
+      triageCalibrations,
       driftCheckDue,
     });
     const inputTokens = estimateTokens(triagePrompt);

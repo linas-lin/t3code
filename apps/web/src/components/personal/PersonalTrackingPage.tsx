@@ -73,6 +73,7 @@ import {
 } from "./personalActivity.logic";
 import {
   addPersonalNote,
+  deletePersonalLesson,
   fetchPersonalActivities,
   fetchPersonalOverview,
   fetchPersonalTasks,
@@ -80,16 +81,19 @@ import {
   runPersonalHeartbeatNow,
   runPersonalReflectionNow,
   triggerPersonalTask,
+  updatePersonalLesson,
   type HeartbeatAutoTriageMode,
   type PersonalActivityKind,
   type PersonalActivityOutcome,
   type PersonalActivityRecord,
+  type PersonalLessonPatchInput,
   type PersonalNoteTarget,
   type PersonalOverviewResponse,
   type PersonalTask,
   type PersonalTaskPriority,
   type PersonalTaskStatus,
 } from "./personalApiClient";
+import { parseLessonKeywordsInput } from "./personalCognition.logic";
 import { PersonalCognitionView, type CognitionViewMode } from "./PersonalCognitionView";
 
 type TrackingTab = "timeline" | "tasks" | "cognition";
@@ -256,7 +260,9 @@ export function PersonalTrackingPage() {
   const [busyTaskIds, setBusyTaskIds] = useState<Readonly<Record<string, boolean>>>({});
 
   const [feedbackDraft, setFeedbackDraft] = useState<FeedbackDialogDraft | null>(null);
+  const [feedbackTitle, setFeedbackTitle] = useState("");
   const [feedbackContent, setFeedbackContent] = useState("");
+  const [feedbackKeywords, setFeedbackKeywords] = useState("");
   const [feedbackTarget, setFeedbackTarget] =
     useState<Exclude<PersonalNoteTarget, "working">>("lesson");
   const [feedbackScope, setFeedbackScope] = useState("global");
@@ -478,7 +484,9 @@ export function PersonalTrackingPage() {
     setFeedbackTarget(draft.target);
     setFeedbackScope(draft.scope || "global");
     setFeedbackReason(draft.reason);
+    setFeedbackTitle("");
     setFeedbackContent("");
+    setFeedbackKeywords("");
   };
 
   const closeFeedbackDialog = () => {
@@ -496,12 +504,17 @@ export function PersonalTrackingPage() {
     const effectiveScope = isFeedbackScopeLockedGlobal
       ? "global"
       : feedbackScope.trim() || "global";
+    const parsedKeywords =
+      feedbackTarget === "lesson" ? parseLessonKeywordsInput(feedbackKeywords) : [];
+    const trimmedTitle = feedbackTarget === "lesson" ? feedbackTitle.trim() : "";
     setSubmittingFeedback(true);
     try {
       await addPersonalNote({
         target: feedbackTarget,
         scope: effectiveScope,
         content,
+        ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
+        ...(parsedKeywords.length > 0 ? { keywords: parsedKeywords } : {}),
         ...(feedbackReason.trim().length > 0 ? { reason: feedbackReason.trim() } : {}),
       });
       toastManager.add({
@@ -510,7 +523,9 @@ export function PersonalTrackingPage() {
         description: gt`Personal Agent cognition has been updated.`,
       });
       setFeedbackDraft(null);
+      setFeedbackTitle("");
       setFeedbackContent("");
+      setFeedbackKeywords("");
       await Promise.all([loadOverview(), loadActivities()]);
     } catch (error) {
       toastManager.add({
@@ -520,6 +535,47 @@ export function PersonalTrackingPage() {
       });
     } finally {
       setSubmittingFeedback(false);
+    }
+  };
+
+  const handleUpdateLesson = async (id: string, patch: PersonalLessonPatchInput) => {
+    try {
+      await updatePersonalLesson(id, patch);
+      toastManager.add({
+        type: "success",
+        title:
+          patch.status === "archived"
+            ? gt`Lesson archived`
+            : patch.status === "active"
+              ? gt`Lesson restored`
+              : gt`Lesson updated`,
+      });
+      await Promise.all([loadOverview(), loadActivities()]);
+    } catch (error) {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to update lesson`,
+        description: error instanceof Error ? error.message : undefined,
+      });
+      throw error;
+    }
+  };
+
+  const handleDeleteLesson = async (id: string) => {
+    try {
+      await deletePersonalLesson(id);
+      toastManager.add({
+        type: "success",
+        title: gt`Lesson deleted`,
+      });
+      await Promise.all([loadOverview(), loadActivities()]);
+    } catch (error) {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to delete lesson`,
+        description: error instanceof Error ? error.message : undefined,
+      });
+      throw error;
     }
   };
 
@@ -1294,6 +1350,8 @@ export function PersonalTrackingPage() {
                       heading: request.heading,
                     })
                   }
+                  onUpdateLesson={handleUpdateLesson}
+                  onDeleteLesson={handleDeleteLesson}
                 />
               )}
             </>
@@ -1377,6 +1435,21 @@ export function PersonalTrackingPage() {
                 </div>
               </div>
 
+              {feedbackTarget === "lesson" ? (
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-muted-foreground">
+                    <T>Title (optional)</T>
+                  </label>
+                  <Input
+                    size="sm"
+                    value={feedbackTitle}
+                    onChange={(event) => setFeedbackTitle(event.target.value)}
+                    placeholder={gt`Short heading for quick recall`}
+                    aria-label={gt`Lesson title`}
+                  />
+                </div>
+              ) : null}
+
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-foreground">
                   <T>Guidance</T>
@@ -1389,6 +1462,21 @@ export function PersonalTrackingPage() {
                   aria-label={gt`Guidance content`}
                 />
               </div>
+
+              {feedbackTarget === "lesson" ? (
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-muted-foreground">
+                    <T>Keywords (optional, comma-separated)</T>
+                  </label>
+                  <Input
+                    size="sm"
+                    value={feedbackKeywords}
+                    onChange={(event) => setFeedbackKeywords(event.target.value)}
+                    placeholder={gt`e.g. sqlite, migration, deploy`}
+                    aria-label={gt`Lesson keywords`}
+                  />
+                </div>
+              ) : null}
 
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-muted-foreground">

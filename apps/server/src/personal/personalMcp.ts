@@ -14,6 +14,7 @@ import { PersonalReflectionService } from "./PersonalReflectionService.ts";
 import {
   HeartbeatStatsSummary,
   MemorySearchMatch,
+  PersonalLesson,
   PersonalNoteTarget,
   PersonalTask,
   PersonalTaskActionKind,
@@ -82,6 +83,13 @@ const PersonalMemorySearchTool = Tool.make("personal_memory_search", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
 
+const PersonalLessonUpdateActionSchema = Schema.Literals([
+  "update",
+  "archive",
+  "restore",
+  "delete",
+]);
+
 const PersonalMemoryNoteTool = Tool.make("personal_memory_note", {
   ...shared,
   description: "Save a note to personal memory (auto-redacts secrets).",
@@ -90,6 +98,14 @@ const PersonalMemoryNoteTool = Tool.make("personal_memory_note", {
     content: Schema.String,
     scope: Schema.optionalKey(
       Schema.String.annotate({ description: "Project slug or 'global' (lesson/working)." }),
+    ),
+    title: Schema.optionalKey(
+      Schema.String.annotate({ description: "Optional concise title when target is 'lesson'." }),
+    ),
+    keywords: Schema.optionalKey(
+      Schema.Array(Schema.String).annotate({
+        description: "Optional recall keywords when target is 'lesson'.",
+      }),
     ),
     priority: Schema.optionalKey(
       WorkingPriority.annotate({
@@ -113,8 +129,32 @@ const PersonalMemoryNoteTool = Tool.make("personal_memory_note", {
     scope: Schema.String,
     redactedCount: Schema.Number,
     workingId: Schema.NullOr(Schema.String),
+    lessonId: Schema.NullOr(Schema.String),
   }),
 }).annotate(Tool.Destructive, false);
+
+const PersonalLessonUpdateTool = Tool.make("personal_lesson_update", {
+  ...shared,
+  description: "Update, archive, restore, or delete a structured personal lesson by ID.",
+  parameters: Schema.Struct({
+    id: Schema.String.annotate({ description: "Lesson ID (e.g. 'l-...')." }),
+    action: Schema.optionalKey(
+      PersonalLessonUpdateActionSchema.annotate({
+        description: "Operation to perform (default: 'update').",
+      }),
+    ),
+    title: Schema.optionalKey(Schema.String),
+    body: Schema.optionalKey(Schema.String),
+    scope: Schema.optionalKey(Schema.String),
+    keywords: Schema.optionalKey(Schema.Array(Schema.String)),
+  }),
+  success: Schema.Struct({
+    found: Schema.Boolean,
+    action: PersonalLessonUpdateActionSchema,
+    deleted: Schema.Boolean,
+    lesson: Schema.NullOr(PersonalLesson),
+  }),
+}).annotate(Tool.Destructive, true);
 
 const PersonalWorkingUpdateTool = Tool.make("personal_working_update", {
   ...shared,
@@ -245,6 +285,7 @@ const PersonalTaskTriggerTool = Tool.make("personal_task_trigger", {
 export const PersonalToolkit = Toolkit.make(
   PersonalMemorySearchTool,
   PersonalMemoryNoteTool,
+  PersonalLessonUpdateTool,
   PersonalWorkingUpdateTool,
   PersonalThreadPrivacyTool,
   PersonalReflectNowTool,
@@ -352,7 +393,7 @@ export const layerPersonalHandlers = McpToolAccess.toLayer(PersonalToolkit, {
     }),
   ),
   personal_memory_note: McpToolAccess.writes(
-    ({ target, content, scope, priority, expiresAt, remindAt }) =>
+    ({ target, content, scope, title, keywords, priority, expiresAt, remindAt }) =>
       Effect.gen(function* () {
         if (content.trim().length === 0) {
           return yield* new OrchestratorMcpFailure({
@@ -401,7 +442,10 @@ export const layerPersonalHandlers = McpToolAccess.toLayer(PersonalToolkit, {
           .addNote({
             target,
             content,
+            ...(target === "lesson" ? { source: "agent" as const } : {}),
             ...(scope === undefined ? {} : { scope }),
+            ...(title === undefined ? {} : { title }),
+            ...(keywords === undefined ? {} : { keywords }),
             ...(priority === undefined ? {} : { priority }),
             ...(normalizedExpiresAt === undefined ? {} : { expiresAt: normalizedExpiresAt }),
             ...(normalizedRemindAt === undefined ? {} : { remindAt: normalizedRemindAt }),
@@ -414,8 +458,134 @@ export const layerPersonalHandlers = McpToolAccess.toLayer(PersonalToolkit, {
           scope: result.scope,
           redactedCount: result.redactedCount,
           workingId: result.workingItem?.id ?? null,
+          lessonId: result.lessonId ?? null,
         };
       }),
+  ),
+  personal_lesson_update: McpToolAccess.writes(({ id, action, title, body, scope, keywords }) =>
+    Effect.gen(function* () {
+      const trimmedId = id.trim();
+      if (trimmedId.length === 0) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "id must not be empty.",
+        });
+      }
+      const resolvedAction = action ?? "update";
+      const memory = yield* requirePersonalMemory;
+      const invocation = yield* McpInvocationContext.McpInvocationContext;
+      const sourceThreadId = invocation.thread?.threadId;
+      if (sourceThreadId !== undefined) {
+        const isOptOut = yield* memory
+          .isThreadOptOut(sourceThreadId)
+          .pipe(Effect.mapError(toServiceFailure));
+        if (isOptOut) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "Current thread is marked private (opt-out); personal lesson updates are disabled for this thread.",
+          });
+        }
+      }
+
+      if (resolvedAction === "delete") {
+        const deleteRes = yield* memory
+          .deleteLesson(trimmedId)
+          .pipe(Effect.mapError(toServiceFailure));
+        return {
+          found: deleteRes.deleted,
+          action: "delete" as const,
+          deleted: deleteRes.deleted,
+          lesson: null,
+        };
+      }
+
+      if (resolvedAction === "archive") {
+        const res = yield* memory
+          .updateLesson(
+            trimmedId,
+            {
+              status: "archived",
+              ...(sourceThreadId !== undefined ? { sourceThreadIds: [sourceThreadId] } : {}),
+            },
+            `archive lesson (${trimmedId})`,
+          )
+          .pipe(Effect.mapError(toServiceFailure));
+        const lesson = res?.lesson ?? null;
+        return {
+          found: lesson !== null,
+          action: "archive" as const,
+          deleted: false,
+          lesson,
+        };
+      }
+
+      if (resolvedAction === "restore") {
+        const res = yield* memory
+          .updateLesson(
+            trimmedId,
+            {
+              status: "active",
+              ...(sourceThreadId !== undefined ? { sourceThreadIds: [sourceThreadId] } : {}),
+            },
+            `restore lesson (${trimmedId})`,
+          )
+          .pipe(Effect.mapError(toServiceFailure));
+        const lesson = res?.lesson ?? null;
+        return {
+          found: lesson !== null,
+          action: "restore" as const,
+          deleted: false,
+          lesson,
+        };
+      }
+
+      if (title !== undefined && title.trim().length === 0) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "title must not be empty.",
+        });
+      }
+      if (body !== undefined && body.trim().length === 0) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "body must not be empty.",
+        });
+      }
+      if (scope !== undefined && scope.trim().length === 0) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "scope must not be empty.",
+        });
+      }
+      if (
+        title === undefined &&
+        body === undefined &&
+        scope === undefined &&
+        keywords === undefined
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "update action requires at least one of title, body, scope, or keywords.",
+        });
+      }
+
+      const res = yield* memory
+        .updateLesson(trimmedId, {
+          ...(title !== undefined ? { title: title.trim() } : {}),
+          ...(body !== undefined ? { body: body.trim() } : {}),
+          ...(scope !== undefined ? { scope: scope.trim() } : {}),
+          ...(keywords !== undefined ? { keywords } : {}),
+          ...(sourceThreadId !== undefined ? { sourceThreadIds: [sourceThreadId] } : {}),
+        })
+        .pipe(Effect.mapError(toServiceFailure));
+      return {
+        found: res !== null,
+        action: "update" as const,
+        deleted: false,
+        lesson: res?.lesson ?? null,
+      };
+    }),
   ),
   personal_working_update: McpToolAccess.writes(({ id, action }) =>
     Effect.gen(function* () {
