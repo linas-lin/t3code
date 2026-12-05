@@ -57,6 +57,7 @@ import {
   filterStructuredLessons,
   formatLessonKeywordsInput,
   formatShortLessonDate,
+  getLessonCardDisplay,
   getScopeItemsForStatus,
   parseGuardrailsDocument,
   parseLessonDocument,
@@ -784,6 +785,8 @@ function StructuredLessonCard({
     );
   }
 
+  const display = getLessonCardDisplay(lesson.title, lesson.body);
+
   return (
     <article
       data-slot="structured-lesson-card"
@@ -799,7 +802,9 @@ function StructuredLessonCard({
     >
       <div className="mb-1.5 flex flex-wrap items-start justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <h4 className="text-xs font-semibold text-foreground">{lesson.title}</h4>
+          {display.showTitle ? (
+            <h4 className="text-xs font-semibold text-foreground">{display.title}</h4>
+          ) : null}
           {lesson.status === "archived" ? (
             <Badge variant="secondary" size="sm">
               <T>Archived</T>
@@ -827,7 +832,7 @@ function StructuredLessonCard({
         </div>
       </div>
 
-      <CognitionMarkdown text={lesson.body} />
+      {display.body.length > 0 ? <CognitionMarkdown text={display.body} /> : null}
 
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1">

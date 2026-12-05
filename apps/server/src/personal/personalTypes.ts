@@ -259,6 +259,20 @@ export const ThreadReflectionCursor = Schema.Struct({
 });
 export type ThreadReflectionCursor = typeof ThreadReflectionCursor.Type;
 
+export const LessonScopeCompactionWatermark = Schema.Struct({
+  lastIncrementalCompactAt: Schema.NullOr(Schema.String),
+  lastFullCompactAt: Schema.NullOr(Schema.String),
+});
+export type LessonScopeCompactionWatermark = typeof LessonScopeCompactionWatermark.Type;
+
+export const CompactionWatermarks = Schema.Struct({
+  profileHash: Schema.optional(Schema.NullOr(Schema.String)),
+  guardrailsCustomHash: Schema.optional(Schema.NullOr(Schema.String)),
+  workingSignatureHash: Schema.optional(Schema.NullOr(Schema.String)),
+  lessonScopes: Schema.optional(Schema.Record(Schema.String, LessonScopeCompactionWatermark)),
+});
+export type CompactionWatermarks = typeof CompactionWatermarks.Type;
+
 export const PersonalState = Schema.Struct({
   version: Schema.Literal(1),
   reflectionModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
@@ -266,6 +280,7 @@ export const PersonalState = Schema.Struct({
   optOutThreadIds: Schema.Array(Schema.String),
   lastIncrementalAt: Schema.NullOr(Schema.String),
   lastDailyCompactAt: Schema.NullOr(Schema.String),
+  compactionWatermarks: Schema.optional(CompactionWatermarks),
 });
 export type PersonalState = typeof PersonalState.Type;
 
@@ -362,11 +377,14 @@ export interface WorkingClosureInput {
 
 export interface ReflectionContentHashes {
   readonly profile: string;
+  readonly guardrails?: string | undefined;
   readonly lessons: Readonly<Record<string, string>>;
 }
 
 export interface ReflectionExpectedBaseHashes {
   readonly profile?: string | undefined;
+  readonly guardrails?: string | undefined;
+  readonly workingSignature?: string | undefined;
   readonly lessons?: Readonly<Record<string, string>> | undefined;
 }
 
@@ -402,10 +420,17 @@ export interface ReflectionSnapshot {
   readonly contentHashes?: ReflectionContentHashes | undefined;
 }
 
+export interface Layer1WatermarkRefreshRegions {
+  readonly profile?: boolean | undefined;
+  readonly guardrails?: boolean | undefined;
+  readonly working?: boolean | undefined;
+}
+
 export interface ReflectionUpdatesInput {
   readonly reason?: string | undefined;
   readonly profile?: string | undefined;
   readonly guardrailsAppend?: ReadonlyArray<string> | undefined;
+  readonly guardrailsCustomReplace?: string | undefined;
   readonly lessonsReplace?: Readonly<Record<string, string>> | undefined;
   readonly lessonsAppend?: Readonly<Record<string, ReadonlyArray<string>>> | undefined;
   readonly lessonAdds?: ReadonlyArray<ReflectionLessonAddInput> | undefined;
@@ -417,6 +442,7 @@ export interface ReflectionUpdatesInput {
   readonly pruneExpiredNowIso?: string | undefined;
   readonly expectedBaseHashes?: ReflectionExpectedBaseHashes | undefined;
   readonly reflectedThreadIds?: ReadonlyArray<string> | undefined;
+  readonly refreshLayer1Watermarks?: boolean | Layer1WatermarkRefreshRegions | undefined;
   readonly statePatch?: Partial<Omit<PersonalState, "version">> | undefined;
 }
 

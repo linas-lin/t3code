@@ -49,6 +49,8 @@ import {
 import {
   MAX_PREPARED_BRIEF_CHARS,
   createPersonalTaskDb,
+  deriveLessonTitleAndBody,
+  extractLessonKeywords,
   personalTaskToWorkingItem,
   workingItemToTaskUpsert,
 } from "./personalTaskDb.ts";
@@ -2081,4 +2083,50 @@ describe("personal_feedback SQLite storage", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+});
+
+describe("deriveLessonTitleAndBody & extractLessonKeywords", () => {
+  it("splits full-width colon prefixes without spaces, strips trailing dates, deduplicates explicit title prefixes, and avoids broken backticks", () => {
+    const fullWidth = deriveLessonTitleAndBody({
+      body: "Personal Agent 安全边界：由 Runner 和存储层强制落实体验与架构红线，不依赖 prompt 自觉。",
+    });
+    expect(fullWidth.title).toBe("Personal Agent 安全边界");
+    expect(fullWidth.body).toBe("由 Runner 和存储层强制落实体验与架构红线，不依赖 prompt 自觉。");
+
+    const withDate = deriveLessonTitleAndBody({
+      body: "Agent-first 信任边界 [2026-11-28]：人工介入聚焦意图与验收标准锁定。",
+    });
+    expect(withDate.title).toBe("Agent-first 信任边界");
+    expect(withDate.body).toBe("人工介入聚焦意图与验收标准锁定。");
+
+    // Half-width colon still requires trailing space so URLs / key:value are not split
+    const urlLine = deriveLessonTitleAndBody({
+      body: "https://example.com:8080/api 需要附带内部鉴权头。",
+    });
+    expect(urlLine.title).not.toBe("https");
+
+    // Explicit title deduplicates repeated prefix in body
+    const explicitDup = deriveLessonTitleAndBody({
+      title: "macOS 息屏断连",
+      body: "macOS 息屏断连：先查 `pmset` 确认休眠参数。",
+    });
+    expect(explicitDup.title).toBe("macOS 息屏断连");
+    expect(explicitDup.body).toBe("先查 `pmset` 确认休眠参数。");
+
+    // Fallback truncation balances/strips backticks instead of leaving unbalanced `full-acc…
+    const longNoColon = deriveLessonTitleAndBody({
+      body: "统筹会话派发实现任务时若内置子 Agent 未继承 CT Code `full-access` 权限会导致访问工程或运行命令卡在后台审批等待确认",
+    });
+    expect((longNoColon.title.match(/`/g)?.length ?? 0) % 2).toBe(0);
+    expect(longNoColon.title).not.toContain("`full-acc");
+
+    // Keyword extraction uses word segmentation instead of naive 6-char CJK slicing
+    const keywords = extractLessonKeywords(
+      "Agent-first 信任边界",
+      "人工介入聚焦意图与验收标准锁定、异常熔断及最终副作用授权；执行依靠确定性 Gate。",
+    );
+    expect(keywords).not.toContain("异常熔断及最");
+    expect(keywords).not.toContain("执行依靠确定性");
+    expect(keywords.some((kw) => kw.includes("…"))).toBe(false);
+  });
 });

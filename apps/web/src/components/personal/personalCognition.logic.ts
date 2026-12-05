@@ -112,7 +112,7 @@ const BLOCKQUOTE_RE = /^>\s?(.*)$/;
 const UNORDERED_ITEM_RE = /^[ ]{0,1}[-*+]\s+(.*)$/;
 const ORDERED_ITEM_RE = /^[ ]{0,1}(\d+)[.)]\s+(.*)$/;
 const INDENTED_CONTINUATION_RE = /^(?:[ ]{2,}|\t)/;
-// Matches apps/server/src/personal/personalContext.ts PAUSE_DIRECTIVE_PATTERN exactly.
+// Matches apps/server/src/personal/personalGuardrails.ts PAUSE_DIRECTIVE_PATTERN exactly.
 const PAUSE_RULE_RE =
   /^(?:[-*+]\s+|\d+\.\s+)?Pause:\s*([a-zA-Z0-9_*.-]+)(?:\s+until\s+(\d{4}-\d{2}-\d{2}))?(?:\s*(\([^)]*\))|\s*$)/i;
 const LINK_REF_DEF_RE =
@@ -1553,4 +1553,74 @@ export function getScopeItemsForStatus(
   status: PersonalLessonStatus,
 ): ReadonlyArray<PersonalLesson> {
   return status === "archived" ? group.archivedItems : group.activeItems;
+}
+
+export interface LessonCardDisplay {
+  readonly showTitle: boolean;
+  readonly title: string;
+  readonly body: string;
+}
+
+function normalizeLessonPrefixComparable(text: string): string {
+  return text.replace(/`/g, "").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Computes deduplicated title/body display for a structured lesson card:
+ * - Hides the body row when body duplicates title identically.
+ * - Strips redundant `<title>：` / `<title>: ` prefix from body.
+ * - Suppresses truncated pseudo-titles (`...…`) that merely repeat the opening of body.
+ */
+export function getLessonCardDisplay(title: string, body: string): LessonCardDisplay {
+  const cleanTitle = title.replace(/\s+/g, " ").trim();
+  const cleanBody = body.replace(/\r\n/g, "\n").trim();
+
+  if (cleanTitle.length === 0) {
+    return { showTitle: false, title: "", body: cleanBody };
+  }
+  if (cleanBody.length === 0) {
+    return { showTitle: true, title: cleanTitle, body: "" };
+  }
+
+  const normalizedTitle = normalizeLessonPrefixComparable(cleanTitle);
+  const normalizedBody = normalizeLessonPrefixComparable(cleanBody);
+
+  if (normalizedTitle === normalizedBody) {
+    return { showTitle: true, title: cleanTitle, body: "" };
+  }
+
+  const escapedTitle = cleanTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const repeatedPrefixRe = new RegExp(
+    `^(?:\\*\\*)?${escapedTitle}(?:\\*\\*)?(?:\\s*\\[\\d{4}-\\d{2}-\\d{2}\\])?(?:：\\s*|:\\s+)([\\s\\S]+)$`,
+  );
+  const prefixMatch = repeatedPrefixRe.exec(cleanBody);
+  if (prefixMatch?.[1]?.trim()) {
+    return {
+      showTitle: true,
+      title: cleanTitle,
+      body: prefixMatch[1].trim(),
+    };
+  }
+
+  const isTruncatedTitle = cleanTitle.endsWith("…") || cleanTitle.endsWith("...");
+  const titleStem = isTruncatedTitle
+    ? normalizeLessonPrefixComparable(cleanTitle.replace(/(?:…|\.\.\.)+$/, ""))
+    : normalizedTitle;
+
+  if (titleStem.length >= 6 && normalizedBody.startsWith(titleStem)) {
+    const afterStem = normalizedBody.slice(titleStem.length);
+    if (isTruncatedTitle || /^[。；.;\n]/.test(afterStem)) {
+      return {
+        showTitle: false,
+        title: cleanTitle,
+        body: cleanBody,
+      };
+    }
+  }
+
+  return {
+    showTitle: true,
+    title: cleanTitle,
+    body: cleanBody,
+  };
 }

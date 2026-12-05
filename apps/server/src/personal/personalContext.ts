@@ -1,6 +1,13 @@
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 
+import {
+  parseProactivePauseRules,
+  renderGuardrailsForInjection,
+  updateFenceState,
+  type FenceState,
+  type ProactivePauseRules,
+} from "./personalGuardrails.ts";
 import { GLOBAL_MEMORY_SCOPE, normalizeMemoryScope, toProjectSlug } from "./personalPaths.ts";
 import type {
   PersonalContextBuildInput,
@@ -30,43 +37,10 @@ const PRIORITY_RANK: Readonly<Record<WorkingPriority, number>> = {
   low: 2,
 };
 
-const PAUSE_DIRECTIVE_PATTERN =
-  /^(?:[-*+]\s+|\d+\.\s+)?Pause:\s*([a-zA-Z0-9_*.-]+)(?:\s+until\s+(\d{4}-\d{2}-\d{2}))?(?:\s*(?:\([^)]*\)|$))/i;
-
 const LESSON_BULLET_PATTERN = /^(?:[-*+]\s+|\d+\.\s+)(.+)$/;
 
-interface FenceState {
-  readonly char: "`" | "~";
-  readonly length: number;
-}
-
-const BACKTICK_FENCE_OPEN_RE = /^(?:[ \t]*(?:[-*+]\s+|\d+[.)]\s+)?)?(`{3,})[^`]*$/;
-const TILDE_FENCE_OPEN_RE = /^(?:[ \t]*(?:[-*+]\s+|\d+[.)]\s+)?)?(~{3,}).*$/;
-
-function updateFenceState(line: string, current: FenceState | null): FenceState | null {
-  if (current === null) {
-    const backtick = BACKTICK_FENCE_OPEN_RE.exec(line);
-    if (backtick?.[1]) {
-      return { char: "`", length: backtick[1].length };
-    }
-    const tilde = TILDE_FENCE_OPEN_RE.exec(line);
-    if (tilde?.[1]) {
-      return { char: "~", length: tilde[1].length };
-    }
-    return null;
-  }
-  const trimmed = line.trim();
-  if (
-    trimmed.length >= current.length &&
-    trimmed.split("").every((character) => character === current.char)
-  ) {
-    return null;
-  }
-  return current;
-}
-
 const PROTOCOL_SECTION = `[发言协议]
-默认直接回答正事、零闲聊、不复述已知偏好。若用户请求明显偏离下方【当前重心】、撞上明确暂缓/不做项、或触发【取舍原则】中的已知反例，先用 1~2 句直接提问或质疑确认（讲清依据，不当杠精），确认后再推进。下方待跟进事项中：[已预分析] 且与当前话题相关时可直接共享结论（必要时提示详报路径）；[按需分析: 可调 personal_task_trigger] 可在不阻塞主回复前提下触发后台只读分析；[待跟进] 仅在高度相关且未提醒时末尾用 1~2 行 P.S. 带过并立刻调 personal_working_update 标记 reminded；必达提醒（high 优先级或带 remindAt 的定时提醒）由界面提醒横幅持久展示，不通过 P.S. 播报。相关经验已按话题召回并附 ID，发现过时或有误时可调 personal_lesson_update 修订/归档，需查更多历史经验时调 personal_memory_search。遇到用户明确纠偏、新长期偏好、取舍原则或当前重心变化、暂停提醒（写入 \`- Pause: <all|scope> until YYYY-MM-DD\` 到 guardrails）或高价值可复用踩坑时，回复前先调 personal_memory_note 立即落盘（若推翻旧偏好请注明「覆盖旧偏好：…」，不记流水账）。用户要求未来某时间提醒时，通过 personal_memory_note(target="working", remindAt="<ISO>", ...) 记录。`;
+默认直接回答正事、零闲聊、不复述已知偏好。若用户请求明显偏离下方【当前重心】、撞上明确暂缓/不做项、或触发【取舍原则】中的已知反例，先用 1~2 句直接提问或质疑确认（讲清依据，不当杠精），确认后再推进。下方待跟进事项中：[已预分析] 相关时可直接共享结论（必要时提示详报路径）；[按需分析: 可调 personal_task_trigger] 可不阻塞主回复触发后台只读分析；[待跟进] 仅高相关且未提醒时末尾用 1~2 行 P.S. 带过并立刻调 personal_working_update 标记 reminded；必达提醒（high 或带 remindAt）由界面提醒横幅持久展示，不走 P.S.。相关经验已按话题召回并附 ID，过时或有误时调 personal_lesson_update 修订/归档，查更多历史经验调 personal_memory_search。遇明确纠偏、新长期偏好、取舍原则、重心变化、安全红线或高价值踩坑时，回复前先调 personal_memory_note 落盘（不记流水账）：guardrails 仅写安全/权限硬红线与 \`- Pause: <all|scope> until YYYY-MM-DD\`；工作流习惯、取舍原则、重心变化及「覆盖旧偏好：…」统一写 profile；可复用踩坑写 lesson；定时提醒写 personal_memory_note(target="working", remindAt="<ISO>", ...)。`;
 
 const TOOLS_SECTION = `[个人记忆工具]
 - personal_memory_search：按关键词/scope 检索长期记忆、任务与经验。
@@ -76,10 +50,7 @@ const TOOLS_SECTION = `[个人记忆工具]
 - personal_tasks_list / personal_task_upsert / personal_task_trigger：查询、创建更新或按需触发后台分析任务。
 - personal_thread_privacy / personal_reflect_now：切换会话隐私或手动反思整理。`;
 
-export interface ProactivePauseRules {
-  readonly pauseAll: boolean;
-  readonly pausedScopes: ReadonlySet<string>;
-}
+export { parseProactivePauseRules, type ProactivePauseRules };
 
 export interface BuildPersonalContextBlockParams {
   readonly input: PersonalContextBuildInput;
@@ -142,68 +113,6 @@ function isExpired(expiresAt: string | null, nowIso: string): boolean {
   }
   // Fallback for non-standard ISO-like strings.
   return trimmed <= nowIso;
-}
-
-function isPauseUntilActive(untilDate: string, nowIso: string): boolean | null {
-  const probe = DateTime.make(`${untilDate}T00:00:00.000Z`);
-  if (Option.isNone(probe) || DateTime.formatIso(probe.value).slice(0, 10) !== untilDate) {
-    return null;
-  }
-  const untilEnd = DateTime.make(`${untilDate}T23:59:59.999Z`);
-  const nowUtc = DateTime.make(nowIso);
-  if (Option.isSome(untilEnd) && Option.isSome(nowUtc)) {
-    return DateTime.toEpochMillis(nowUtc.value) <= DateTime.toEpochMillis(untilEnd.value);
-  }
-  return nowIso.slice(0, 10) <= untilDate;
-}
-
-/**
- * Parses machine-readable proactive pause directives from `guardrails.md`:
- * - `- Pause: all` or `- Pause: all until YYYY-MM-DD`
- * - `- Pause: <scope>` or `- Pause: <scope> until YYYY-MM-DD`
- * Expired `until` directives are ignored automatically at runtime.
- */
-export function parseProactivePauseRules(guardrails: string, nowIso: string): ProactivePauseRules {
-  let pauseAll = false;
-  const pausedScopes = new Set<string>();
-  let fence: FenceState | null = null;
-
-  for (const rawLine of guardrails.replace(/\r\n/g, "\n").split("\n")) {
-    const nextFence = updateFenceState(rawLine, fence);
-    const inFence = fence !== null || nextFence !== null;
-    fence = nextFence;
-    if (inFence) {
-      continue;
-    }
-    const trimmed = rawLine.trim();
-    const match = PAUSE_DIRECTIVE_PATTERN.exec(trimmed);
-    if (match?.[1] === undefined) {
-      continue;
-    }
-    const rawScope = match[1].trim().toLowerCase();
-    const untilDate = match[2];
-    if (untilDate !== undefined) {
-      const active = isPauseUntilActive(untilDate, nowIso);
-      if (active !== true) {
-        continue;
-      }
-    }
-    if (rawScope === "all" || rawScope === "*") {
-      pauseAll = true;
-    } else {
-      pausedScopes.add(normalizeMemoryScope(rawScope));
-    }
-  }
-
-  return { pauseAll, pausedScopes };
-}
-
-function isExpiredPauseLine(line: string, nowIso: string): boolean {
-  const match = PAUSE_DIRECTIVE_PATTERN.exec(line.trim());
-  if (match?.[2] === undefined) {
-    return false;
-  }
-  return isPauseUntilActive(match[2], nowIso) === false;
 }
 
 /**
@@ -274,11 +183,7 @@ export function selectActiveWorkingItems(
 }
 
 /** Compacts markdown prose into concise bullet lines suitable for a bounded prompt block. */
-function summarizeMarkdown(
-  markdown: string,
-  stripExpiredPauseNowIso?: string,
-  preserveSubheadings = false,
-): string {
+function summarizeMarkdown(markdown: string, preserveSubheadings = false): string {
   const out: Array<string> = [];
   let fence: FenceState | null = null;
 
@@ -297,13 +202,6 @@ function summarizeMarkdown(
     }
     if (line.startsWith(">")) continue;
     if (line.startsWith("<!--") && line.endsWith("-->")) continue;
-    if (
-      !inFence &&
-      stripExpiredPauseNowIso !== undefined &&
-      isExpiredPauseLine(line, stripExpiredPauseNowIso)
-    ) {
-      continue;
-    }
     out.push(line.replace(/\s+/g, " "));
   }
 
@@ -1127,8 +1025,8 @@ export function buildPersonalContextBlockDetailed(
     return { text: `${openTag}${clippedCore}${closeTag}`, selectedLessonIds: [] };
   }
 
-  const guardrailsRaw = summarizeMarkdown(params.guardrails, params.input.nowIso);
-  const profileRaw = summarizeMarkdown(params.profile, undefined, true);
+  const guardrailsRaw = renderGuardrailsForInjection(params.guardrails, params.input.nowIso);
+  const profileRaw = summarizeMarkdown(params.profile, true);
 
   let selectedLessons: ReadonlyArray<PersonalLesson> = [];
   let lessonsIndexRaw = "";
@@ -1263,8 +1161,8 @@ export function buildReadOnlyPreferencesBlock(params: {
     return "";
   }
 
-  const guardrailsRaw = summarizeMarkdown(params.guardrails, params.nowIso);
-  const profileRaw = summarizeMarkdown(params.profile, undefined, true);
+  const guardrailsRaw = renderGuardrailsForInjection(params.guardrails, params.nowIso);
+  const profileRaw = summarizeMarkdown(params.profile, true);
 
   const entries: ReadonlyArray<{
     readonly title: string;

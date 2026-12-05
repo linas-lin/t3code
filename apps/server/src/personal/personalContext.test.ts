@@ -11,6 +11,7 @@ import {
   selectActiveWorkingItems,
   selectRelevantLessons,
 } from "./personalContext.ts";
+import { DEFAULT_GUARDRAILS_TEMPLATE } from "./personalGuardrails.ts";
 import type { PersonalLesson, WorkingItem } from "./personalTypes.ts";
 
 const makeLesson = (overrides: Partial<PersonalLesson> = {}): PersonalLesson => ({
@@ -997,5 +998,46 @@ describe("personalContext", () => {
       selectRelevantLessons(lessons, "t3code", "debug customer portal SSO").map((l) => l.id),
       ["l-portal"],
     );
+  });
+
+  it("compacts built-in default guardrails on injection to prevent truncating custom rules while preserving modified built-ins verbatim", () => {
+    const withCustom = [
+      DEFAULT_GUARDRAILS_TEMPLATE.trimEnd(),
+      "- 自定义安全红线 A：未经授权禁止写入生产配置。",
+      "- 自定义安全红线 B：所有本地脚本默认 dry-run 预览后再执行。",
+      "- Pause: blueapron until 2026-12-20",
+    ].join("\n");
+
+    const block = buildPersonalContextBlock({
+      input: {
+        threadId: "t-guardrail-compact",
+        projectSlug: "t3code",
+        nowIso: "2026-12-01T10:00:00.000Z",
+      },
+      isOptOut: false,
+      guardrails: withCustom,
+      profile: "## 当前重心\n- 推进 Personal Agent 改造。\n## 习惯与协作\n- 直给简短。",
+      workingItems: [],
+    });
+
+    assert.include(block, "1. 后台任务仅限本地可逆准备");
+    assert.include(block, "6. 不可逆操作超时或报错禁止盲目重试");
+    assert.include(block, "自定义安全红线 A：未经授权禁止写入生产配置。");
+    assert.include(block, "自定义安全红线 B：所有本地脚本默认 dry-run 预览后再执行。");
+    assert.include(block, "Pause: blueapron until 2026-12-20");
+    assert.include(block, "直给简短。");
+    assert.isAtMost(Buffer.byteLength(block, "utf8"), DEFAULT_PERSONAL_CONTEXT_MAX_BYTES);
+
+    // User-edited built-in clause falls back verbatim without dropping custom wording
+    const editedBuiltin = DEFAULT_GUARDRAILS_TEMPLATE.replace(
+      "严禁一切对外可见操作",
+      "绝对禁止任何未审批的对外可见操作与外部 webhook 调用",
+    );
+    const editedBlock = buildReadOnlyPreferencesBlock({
+      guardrails: editedBuiltin,
+      profile: "- 保持精简",
+      nowIso: "2026-12-01T10:00:00.000Z",
+    });
+    assert.include(editedBlock, "绝对禁止任何未审批的对外可见操作与外部 webhook 调用");
   });
 });

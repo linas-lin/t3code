@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   filterCognitionByQuery,
   filterStructuredLessons,
+  getLessonCardDisplay,
   parseGuardrailsDocument,
   parseLessonDocument,
   parseProfileDocument,
@@ -553,5 +554,73 @@ describe("structured lessons grouping and filtering", () => {
     expect(
       byArchived.scopes.find((g) => g.scope === "global")?.archivedItems.map((i) => i.id),
     ).toEqual(["l-2"]);
+  });
+});
+
+describe("getLessonCardDisplay", () => {
+  it("hides duplicate body when body equals title", () => {
+    expect(getLessonCardDisplay("始终使用只读查询", "始终使用只读查询")).toEqual({
+      showTitle: true,
+      title: "始终使用只读查询",
+      body: "",
+    });
+  });
+
+  it("strips repeated full-width, half-width, or bold colon title prefix from body", () => {
+    expect(
+      getLessonCardDisplay(
+        "Personal Agent 安全边界",
+        "Personal Agent 安全边界：由 Runner 和存储层强制落实体验与架构红线。",
+      ),
+    ).toEqual({
+      showTitle: true,
+      title: "Personal Agent 安全边界",
+      body: "由 Runner 和存储层强制落实体验与架构红线。",
+    });
+    expect(
+      getLessonCardDisplay(
+        "Agent-first 信任边界",
+        "**Agent-first 信任边界** [2026-11-28]：人工介入聚焦意图与验收标准锁定。",
+      ),
+    ).toEqual({
+      showTitle: true,
+      title: "Agent-first 信任边界",
+      body: "人工介入聚焦意图与验收标准锁定。",
+    });
+  });
+
+  it("suppresses truncated pseudo-title but preserves normal short titles whose words open the body", () => {
+    expect(
+      getLessonCardDisplay(
+        "UAT 刷新 blueapron-product MongoDB 若未同步清理…",
+        "UAT 刷新 `blueapron-product` MongoDB 若未同步清理 `ba_auto_ship` MySQL 会抛 NPE。",
+      ),
+    ).toEqual({
+      showTitle: false,
+      title: "UAT 刷新 blueapron-product MongoDB 若未同步清理…",
+      body: "UAT 刷新 `blueapron-product` MongoDB 若未同步清理 `ba_auto_ship` MySQL 会抛 NPE。",
+    });
+
+    // Normal short title naturally opening a prose sentence must NOT be hidden
+    expect(
+      getLessonCardDisplay(
+        "React StrictMode",
+        "React StrictMode 在开发环境会执行两次 effect 以暴露副作用清理缺失。",
+      ),
+    ).toEqual({
+      showTitle: true,
+      title: "React StrictMode",
+      body: "React StrictMode 在开发环境会执行两次 effect 以暴露副作用清理缺失。",
+    });
+  });
+
+  it("keeps distinct title and body untouched", () => {
+    expect(
+      getLessonCardDisplay("macOS 息屏断连", "先查 `pmset` 确认 `networkoversleep` 设置。"),
+    ).toEqual({
+      showTitle: true,
+      title: "macOS 息屏断连",
+      body: "先查 `pmset` 确认 `networkoversleep` 设置。",
+    });
   });
 });

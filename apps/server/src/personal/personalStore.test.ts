@@ -15,6 +15,7 @@ import * as ServerConfig from "../config.ts";
 import { PersonalMemoryService, layer as personalMemoryLayer } from "./PersonalMemoryService.ts";
 import type { PersonalInboxBridge, PersonalInboxIngestItem } from "./personalInboxBridge.ts";
 import { derivePersonalPaths, toProjectSlug } from "./personalPaths.ts";
+import { createPersonalTaskDb } from "./personalTaskDb.ts";
 import { REDACTED_VALUE } from "./personalSanitizer.ts";
 import {
   createPersonalStore,
@@ -1573,6 +1574,166 @@ describe("personalStore", () => {
             });
             assert.isFalse(afterUnregister);
           }).pipe(Effect.provide(memoryLayer));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "idempotently repairs legacy duplicated lesson titles/bodies/keywords on startup while preserving original updatedAt timestamps",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "personal-repair-lessons-" });
+          const paths = derivePersonalPaths(baseDir, path);
+          yield* fs.makeDirectory(paths.personalDir, { recursive: true });
+
+          // Seed legacy broken migrated rows directly in personal.db before first store init
+          const seedDb = createPersonalTaskDb(paths.tasksDbPath);
+          const originalUpdatedAt = "2026-11-10T08:00:00.000Z";
+          seedDb.upsertLesson(
+            {
+              id: "l-dirty-colon",
+              scope: "global",
+              title: "Personal Agent 安全边界：由 Runner 和存储层强制落实体验与架构红线…",
+              body: "Personal Agent 安全边界：由 Runner 和存储层强制落实体验与架构红线，不依赖 prompt 自觉。",
+              keywords: ["不依赖", "和存储层强制"],
+              source: "migrated_md",
+            },
+            originalUpdatedAt,
+          );
+          seedDb.upsertLesson(
+            {
+              id: "l-dirty-date",
+              scope: "global",
+              title: "Agent-first 信任边界 [2026-11-28]：人工介入聚焦意图与验收标准锁定…",
+              body: "Agent-first 信任边界 [2026-11-28]：人工介入聚焦意图与验收标准锁定、异常熔断及最终副作用授权。",
+              keywords: ["异常熔断及最"],
+              source: "migrated_md",
+            },
+            originalUpdatedAt,
+          );
+          seedDb.upsertLesson(
+            {
+              id: "l-dirty-backtick",
+              scope: "ct-studio",
+              title: "统筹会话派发实现任务时若内置子 Agent 未继承 CT Code `full-acc…",
+              body: "统筹会话派发实现任务时若内置子 Agent 未继承 CT Code `full-access` 会卡在后台审批等待确认。",
+              keywords: ["full-acc"],
+              source: "migrated_md",
+            },
+            originalUpdatedAt,
+          );
+          // Normal lesson whose body naturally begins with the title words + curated keywords: must NOT be mutated
+          seedDb.upsertLesson(
+            {
+              id: "l-clean-curated",
+              scope: "global",
+              title: "BigQuery 查询",
+              body: "BigQuery 查询大表时必须加分区过滤，否则费用飙升。",
+              keywords: ["bigquery", "partition-filter", "cost"],
+              source: "reflection",
+            },
+            originalUpdatedAt,
+          );
+          seedDb.close();
+
+          const store = createPersonalStore({
+            paths,
+            fs,
+            path,
+            spawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+          });
+          yield* Effect.addFinalizer(() => Effect.sync(() => store.close()));
+
+          yield* store.ensureInitialized();
+          const repaired = yield* store.listLessons();
+          const byId = new Map(repaired.map((l) => [l.id, l]));
+
+          const r1 = byId.get("l-dirty-colon")!;
+          assert.strictEqual(r1.title, "Personal Agent 安全边界");
+          assert.strictEqual(
+            r1.body,
+            "由 Runner 和存储层强制落实体验与架构红线，不依赖 prompt 自觉。",
+          );
+          assert.strictEqual(r1.updatedAt, originalUpdatedAt);
+
+          const r2 = byId.get("l-dirty-date")!;
+          assert.strictEqual(r2.title, "Agent-first 信任边界");
+          assert.strictEqual(r2.body, "人工介入聚焦意图与验收标准锁定、异常熔断及最终副作用授权。");
+          assert.strictEqual(r2.updatedAt, originalUpdatedAt);
+          assert.notInclude(r2.keywords, "异常熔断及最");
+
+          const r3 = byId.get("l-dirty-backtick")!;
+          assert.strictEqual((r3.title.match(/`/g)?.length ?? 0) % 2, 0);
+          assert.notInclude(r3.title, "`full-acc");
+          assert.notInclude(r3.keywords, "full-acc");
+          assert.strictEqual(r3.updatedAt, originalUpdatedAt);
+
+          const clean = byId.get("l-clean-curated")!;
+          assert.strictEqual(clean.title, "BigQuery 查询");
+          assert.strictEqual(clean.body, "BigQuery 查询大表时必须加分区过滤，否则费用飙升。");
+          assert.deepStrictEqual(clean.keywords, ["bigquery", "partition-filter", "cost"]);
+          assert.strictEqual(clean.updatedAt, originalUpdatedAt);
+
+          // Second initialization is a complete no-op (idempotent KV marker)
+          yield* store.ensureInitialized();
+          const afterSecond = yield* store.listLessons();
+          assert.deepStrictEqual(afterSecond, repaired);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "skips paired guardrailsCustomReplace when profile replacement conflicts and does not advance watermarks on concurrent edits",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "personal-atomic-migrate-" });
+          const paths = derivePersonalPaths(baseDir, path);
+          const store = createPersonalStore({
+            paths,
+            fs,
+            path,
+            spawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+          });
+          yield* Effect.addFinalizer(() => Effect.sync(() => store.close()));
+          yield* store.ensureInitialized();
+
+          yield* store.addNote({
+            target: "guardrails",
+            content: "旧偏好：小改动也必须开子会话。",
+          });
+          yield* store.writeProfile("# Profile\n\n- 原始偏好\n");
+          const beforeProfile = yield* store.readProfile();
+          const beforeGuardrails = yield* store.readGuardrails();
+
+          // Simulate concurrent user edit to profile.md while reflection is running
+          yield* store.writeProfile("# Profile\n\n- 用户刚刚手写的新偏好\n");
+
+          yield* store.applyReflectionUpdates({
+            reason: "cross-section migration test",
+            profile: "# Profile\n\n- 合并迁移后的偏好\n",
+            guardrailsCustomReplace: "",
+            expectedBaseHashes: {
+              profile: sha256Text(beforeProfile),
+              guardrails: sha256Text(beforeGuardrails),
+            },
+            refreshLayer1Watermarks: true,
+          });
+
+          // Both profile AND guardrailsCustomReplace must be skipped so migrated rule is never lost
+          const afterProfile = yield* store.readProfile();
+          const afterGuardrails = yield* store.readGuardrails();
+          assert.include(afterProfile, "用户刚刚手写的新偏好");
+          assert.include(afterGuardrails, "旧偏好：小改动也必须开子会话。");
+
+          const state = yield* store.readState();
+          assert.isUndefined(state.compactionWatermarks?.profileHash);
+          assert.isUndefined(state.compactionWatermarks?.guardrailsCustomHash);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

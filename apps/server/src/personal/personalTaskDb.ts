@@ -140,7 +140,33 @@ const CJK_STOP_PHRASES = new Set([
   "一个",
   "这个",
   "那个",
+  "如果",
+  "以及",
+  "或者",
+  "因为",
+  "所以",
+  "已经",
+  "没有",
+  "可以",
+  "应该",
+  "现在",
+  "时候",
+  "问题",
+  "方式",
+  "什么",
+  "怎么",
+  "如何",
+  "只是",
+  "还是",
+  "虽然",
+  "但是",
+  "关于",
+  "我们",
+  "他们",
+  "你们",
 ]);
+
+const ZH_WORD_SEGMENTER = new Intl.Segmenter("zh", { granularity: "word" });
 
 const PRIORITY_RANK: Record<WorkingPriority, number> = {
   high: 0,
@@ -343,6 +369,7 @@ export interface PersonalTaskDb {
     nowIso: string,
   ) => UpdatePersonalLessonDetailedResult | null;
   readonly deleteLesson: (id: string) => boolean;
+  readonly repairLessonRowsPreservingTimestamps: (lessons: ReadonlyArray<PersonalLesson>) => void;
   readonly recordLessonHits: (ids: ReadonlyArray<string>, nowIso: string) => number;
   readonly archiveStaleZeroHitLessons: (cutoffIso: string, nowIso: string) => ReadonlyArray<string>;
   readonly recordLessonRecall: (
@@ -459,6 +486,10 @@ function clampPreparedBrief(value: string | null | undefined): string | null {
   return `${trimmed.slice(0, MAX_PREPARED_BRIEF_CHARS - 1).trimEnd()}…`;
 }
 
+function isTruncatedBeforeEllipsis(text: string, endIndex: number): boolean {
+  return endIndex >= 0 && endIndex < text.length && text[endIndex] === "…";
+}
+
 function extractFallbackKeywords(title: string, detail = ""): ReadonlyArray<string> {
   const combined = `${title}\n${detail}`.trim();
   if (!combined) {
@@ -474,25 +505,39 @@ function extractFallbackKeywords(title: string, detail = ""): ReadonlyArray<stri
     candidates.push(match[0]);
   }
 
-  // Extract ASCII identifiers / words of length >= 2.
+  // Extract ASCII identifiers / words of length >= 2, skipping ellipsis-truncated fragments.
   for (const match of combined.matchAll(/[A-Za-z][A-Za-z0-9_./:-]{1,40}/g)) {
+    const matchEnd = (match.index ?? 0) + match[0].length;
+    if (isTruncatedBeforeEllipsis(combined, matchEnd)) {
+      continue;
+    }
     const token = match[0].replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, "");
     if (token.length < 2) continue;
     if (ENGLISH_STOP_WORDS.has(token.toLowerCase())) continue;
     candidates.push(token);
   }
 
-  // Extract CJK contiguous segments (2-8 chars).
+  // Extract CJK contiguous segments (<= 8 chars whole; > 8 chars segmented on word boundaries).
   for (const match of combined.matchAll(/[\u4e00-\u9fff]{2,}/g)) {
     const segment = match[0];
+    const matchStart = match.index ?? 0;
+    const matchEnd = matchStart + segment.length;
     if (CJK_STOP_PHRASES.has(segment)) continue;
     if (segment.length <= 8) {
-      candidates.push(segment);
-    } else {
-      const sliced = segment.slice(0, 6);
-      if (!CJK_STOP_PHRASES.has(sliced)) {
-        candidates.push(sliced);
+      if (!isTruncatedBeforeEllipsis(combined, matchEnd)) {
+        candidates.push(segment);
       }
+      continue;
+    }
+    for (const part of ZH_WORD_SEGMENTER.segment(segment)) {
+      if (!part.isWordLike) continue;
+      const word = part.segment.trim();
+      if (word.length < 2 || word.length > 6) continue;
+      if (CJK_STOP_PHRASES.has(word)) continue;
+      if (isTruncatedBeforeEllipsis(combined, matchStart + part.index + part.segment.length)) {
+        continue;
+      }
+      candidates.push(word);
     }
   }
 
@@ -658,11 +703,85 @@ const MAX_LESSON_TITLE_CHARS = 120;
 const DERIVED_TITLE_MAX_CHARS = 56;
 const LESSON_BOLD_PREFIX_RE =
   /^\*\*([^*\n]{1,120})\*\*(?:\s*(?:\[\d{4}-\d{2}-\d{2}\])?\s*[:：\-—]\s*|\s+)([\s\S]*)$/;
-const LESSON_COLON_PREFIX_RE = /^([^:：\n]{2,56})[:：]\s+([\s\S]+)$/;
+const LESSON_COLON_PREFIX_RE = /^([^:：\n]{2,56})(?:：\s*|:\s+)([\s\S]+)$/;
 const LESSON_TRAILING_DATE_RE = /\s*\[(\d{4}-\d{2}-\d{2})\]\s*$/;
+const LESSON_EXPLICIT_PREFIX_RE = /^(?:\s*\[\d{4}-\d{2}-\d{2}\])?\s*(?:：\s*|:\s+)([\s\S]+)$/;
+const ASCII_TOKEN_CHAR_RE = /[A-Za-z0-9_./-]/;
 
 export function extractLessonKeywords(title: string, body = ""): ReadonlyArray<string> {
   return extractFallbackKeywords(title, body);
+}
+
+function clampLessonTitle(title: string): string {
+  return title.length <= MAX_LESSON_TITLE_CHARS
+    ? title
+    : `${title.slice(0, MAX_LESSON_TITLE_CHARS - 1).trimEnd()}…`;
+}
+
+function stripExplicitTitlePrefix(rawBody: string, explicitTitle: string): string {
+  const candidates = [explicitTitle, `**${explicitTitle}**`];
+  for (const prefix of candidates) {
+    if (!rawBody.startsWith(prefix)) {
+      continue;
+    }
+    const remainder = rawBody.slice(prefix.length);
+    const match = LESSON_EXPLICIT_PREFIX_RE.exec(remainder);
+    const stripped = match?.[1]?.trim() ?? "";
+    if (stripped.length > 0) {
+      return stripped;
+    }
+  }
+  return rawBody;
+}
+
+function truncateFallbackTitle(source: string, maxChars: number): string {
+  if (source.length <= maxChars) {
+    return source;
+  }
+  const limit = Math.max(1, maxChars - 1);
+  const minWindowStart = Math.floor(limit * 0.45);
+  let cutIndex = -1;
+
+  for (let i = limit; i >= minWindowStart; i -= 1) {
+    const ch = source[i - 1] ?? "";
+    if (ch === ")" || ch === "）") {
+      cutIndex = i;
+      break;
+    }
+    if (
+      ch === "，" ||
+      ch === "," ||
+      ch === "、" ||
+      ch === "：" ||
+      (ch === ":" && source.slice(i - 1, i + 2) !== "://") ||
+      ch.codePointAt(0) === 0x2014
+    ) {
+      cutIndex = i - 1;
+      break;
+    }
+  }
+
+  if (cutIndex < minWindowStart) {
+    cutIndex = limit;
+    // Avoid slicing in the middle of an ASCII word or identifier (e.g. `full-access`).
+    const leftChar = source[cutIndex - 1] ?? "";
+    const rightChar = source[cutIndex] ?? "";
+    if (ASCII_TOKEN_CHAR_RE.test(leftChar) && ASCII_TOKEN_CHAR_RE.test(rightChar)) {
+      let walked = cutIndex - 1;
+      while (walked > 0 && ASCII_TOKEN_CHAR_RE.test(source[walked - 1] ?? "")) {
+        walked -= 1;
+      }
+      if (walked >= 12) {
+        cutIndex = walked;
+      }
+    }
+  }
+
+  const head = source
+    .slice(0, cutIndex)
+    .replace(/[\s,，、:：\-—]+$/, "")
+    .trimEnd();
+  return head.length > 0 ? `${head}…` : `${source.slice(0, limit).trimEnd()}…`;
 }
 
 export function deriveLessonTitleAndBody(input: {
@@ -670,40 +789,53 @@ export function deriveLessonTitleAndBody(input: {
   readonly body: string;
 }): { readonly title: string; readonly body: string } {
   const rawBody = input.body.replace(/\r\n/g, "\n").trim();
-  const explicitTitle = input.title?.replace(/\s+/g, " ").trim() ?? "";
+  const explicitTitleRaw = input.title?.replace(/\s+/g, " ").trim() ?? "";
 
-  if (explicitTitle.length > 0) {
-    const clampedTitle =
-      explicitTitle.length <= MAX_LESSON_TITLE_CHARS
-        ? explicitTitle
-        : `${explicitTitle.slice(0, MAX_LESSON_TITLE_CHARS - 1).trimEnd()}…`;
+  if (explicitTitleRaw.length > 0) {
+    const cleanedExplicitTitle =
+      explicitTitleRaw.replace(LESSON_TRAILING_DATE_RE, "").trim() || explicitTitleRaw;
+    const clampedTitle = clampLessonTitle(cleanedExplicitTitle);
+    const bodyWithoutExplicit = stripExplicitTitlePrefix(rawBody, explicitTitleRaw);
+    const finalBody =
+      bodyWithoutExplicit !== rawBody
+        ? bodyWithoutExplicit
+        : stripExplicitTitlePrefix(rawBody, cleanedExplicitTitle);
     return {
       title: clampedTitle,
-      body: rawBody || clampedTitle,
+      body: finalBody || clampedTitle,
     };
   }
 
   const boldMatch = LESSON_BOLD_PREFIX_RE.exec(rawBody);
   if (boldMatch) {
-    const candidateTitle = (boldMatch[1] ?? "").replace(/\s+/g, " ").trim();
+    const rawCandidate = (boldMatch[1] ?? "").replace(/\s+/g, " ").trim();
+    const candidateTitle = rawCandidate.replace(LESSON_TRAILING_DATE_RE, "").trim();
     const restBody = (boldMatch[2] ?? "").trim();
     if (candidateTitle.length > 0) {
+      const clampedTitle = clampLessonTitle(candidateTitle);
       return {
-        title:
-          candidateTitle.length <= MAX_LESSON_TITLE_CHARS
-            ? candidateTitle
-            : `${candidateTitle.slice(0, MAX_LESSON_TITLE_CHARS - 1).trimEnd()}…`,
-        body: restBody.length > 0 ? restBody : candidateTitle,
+        title: clampedTitle,
+        body: restBody.length > 0 ? restBody : clampedTitle,
       };
     }
   }
 
   const colonMatch = LESSON_COLON_PREFIX_RE.exec(rawBody);
   if (colonMatch) {
-    const candidateTitle = (colonMatch[1] ?? "").replace(/\s+/g, " ").trim();
+    const rawCandidate = (colonMatch[1] ?? "").replace(/\s+/g, " ").trim();
+    const candidateTitle = rawCandidate.replace(LESSON_TRAILING_DATE_RE, "").trim();
     const restBody = (colonMatch[2] ?? "").trim();
-    const looksLikeUrl = /https?$/i.test(candidateTitle);
-    if (!looksLikeUrl && candidateTitle.length > 0 && restBody.length > 0) {
+    const looksLikeUrl = /https?$/i.test(candidateTitle) || candidateTitle.includes("://");
+    const hasSentenceBoundary = /[。！？；]/.test(candidateTitle);
+    const evenBackticks = (candidateTitle.match(/`/g)?.length ?? 0) % 2 === 0;
+    if (
+      !looksLikeUrl &&
+      !hasSentenceBoundary &&
+      evenBackticks &&
+      candidateTitle.length > 0 &&
+      restBody.length > 0 &&
+      !restBody.startsWith("//")
+    ) {
       return {
         title: candidateTitle,
         body: restBody,
@@ -712,13 +844,13 @@ export function deriveLessonTitleAndBody(input: {
   }
 
   const strippedDate = rawBody.replace(LESSON_TRAILING_DATE_RE, "").trim();
-  const firstLine = (strippedDate.split("\n")[0] ?? strippedDate).replace(/\s+/g, " ").trim();
+  const withoutBackticks = strippedDate.replace(/`([^`\n]*)`/g, "$1").replace(/`/g, "");
+  const firstLine = (withoutBackticks.split("\n")[0] ?? withoutBackticks)
+    .replace(/\s+/g, " ")
+    .trim();
   const clause = (firstLine.split(/(?:[。；]|(?:\.\s+|;\s+))/)[0] ?? firstLine).trim();
   const derivedSource = clause.length >= 4 ? clause : firstLine;
-  const derivedTitle =
-    derivedSource.length <= DERIVED_TITLE_MAX_CHARS
-      ? derivedSource
-      : `${derivedSource.slice(0, DERIVED_TITLE_MAX_CHARS - 1).trimEnd()}…`;
+  const derivedTitle = truncateFallbackTitle(derivedSource, DERIVED_TITLE_MAX_CHARS);
 
   return {
     title: derivedTitle || "Lesson",
@@ -2490,6 +2622,16 @@ export function createPersonalTaskDb(dbPath: string): PersonalTaskDb {
     return Number(res.changes) > 0;
   };
 
+  const repairLessonRowsPreservingTimestamps = (lessons: ReadonlyArray<PersonalLesson>): void => {
+    if (lessons.length === 0) {
+      return;
+    }
+    const conn = ensureDb();
+    for (const lesson of lessons) {
+      writeLessonRow(conn, lesson);
+    }
+  };
+
   const recordLessonHits = (ids: ReadonlyArray<string>, nowIso: string): number => {
     const uniqueIds = dedupeStrings(ids);
     if (uniqueIds.length === 0) {
@@ -3359,6 +3501,7 @@ export function createPersonalTaskDb(dbPath: string): PersonalTaskDb {
     updateLesson,
     updateLessonDetailed,
     deleteLesson,
+    repairLessonRowsPreservingTimestamps,
     recordLessonHits,
     archiveStaleZeroHitLessons,
     recordLessonRecall,

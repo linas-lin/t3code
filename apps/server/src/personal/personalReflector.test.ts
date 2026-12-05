@@ -51,6 +51,7 @@ import {
   isMalformedReflectionOutput,
   isReflectableThreadMessages,
   parseReflectionOutput,
+  planScopeLessonCompaction,
   renderConversationSlicesBounded,
   type ReflectableMessageLike,
   type ThreadMessageSlice,
@@ -1236,18 +1237,25 @@ describe("PersonalReflectionService integration", () => {
       const fixedNowMs = Date.parse("2026-11-26T12:00:00.000Z");
       const harness = buildHarness({
         threads: [],
-        onGenerate: () =>
-          Effect.succeed({
+        onGenerate: (req) => {
+          if (req.prompt.includes("整理作用域：global")) {
+            return Effect.succeed({
+              transcription: `
+                <lesson_add scope="global" title="合并去重后的全局经验" keywords="dedup,global">合并去重后的全局经验。</lesson_add>
+              `,
+            });
+          }
+          return Effect.succeed({
             transcription: `
               <profile_replace>
               # 个人画像与偏好 (Profile)
 
               - 精炼后的长期偏好总结。
               </profile_replace>
-              <lesson_add scope="global" title="合并去重后的全局经验" keywords="dedup,global">合并去重后的全局经验。</lesson_add>
               <working_close id="w-stale" status="dismissed" />
             `,
-          }),
+          });
+        },
       });
 
       return harness.runWithService(({ reflection, memory }) =>
@@ -1318,7 +1326,8 @@ describe("PersonalReflectionService integration", () => {
           const compacted = yield* reflection.reflectNow({ mode: "daily_compact" });
           assert.isFalse(compacted.skipped);
           assert.strictEqual(compacted.mode, "daily_compact");
-          assert.strictEqual(harness.generateCalls.length, 1);
+          // 1 call for Layer 1 (profile+working) + 1 call for Layer 2 (dirty global lessons)
+          assert.strictEqual(harness.generateCalls.length, 2);
 
           const snapshot = yield* memory.readSnapshotForReflection();
           assert.include(snapshot.profile, "精炼后的长期偏好总结");
@@ -2282,14 +2291,18 @@ describe("PersonalReflectionService integration", () => {
             ],
           },
         ],
-        onGenerate: () =>
-          Effect.succeed({
+        onGenerate: (req) => {
+          if (!req.prompt.includes("待反思的新增对话切片")) {
+            return Effect.succeed({ transcription: "" });
+          }
+          return Effect.succeed({
             transcription: `
               <lesson_add scope="global" title="Newly added audit lesson" keywords="audit,new">Added during incremental reflection.</lesson_add>
               <lesson_update id="${existingLessonId}" title="Updated audit lesson" keywords="audit,updated">Updated body.</lesson_update>
               <lesson_archive id="${toArchiveLessonId}" reason="superseded" />
             `,
-          }),
+          });
+        },
       });
 
       return harness.runWithService(({ reflection, memory }) =>
@@ -2966,4 +2979,170 @@ describe("PersonalReflectionService integration", () => {
       );
     },
   );
+
+  it.effect(
+    "layered daily_compact enforces dirty gating, cross-reconciles custom guardrails into profile while locking built-ins & active Pause, and runs incremental vs weekly scope lesson compaction",
+    () => {
+      const generatedPrompts: Array<string> = [];
+      const fixedNowMs = Date.parse("2026-12-05T12:00:00.000Z");
+
+      const harness = buildHarness({
+        threads: [],
+        onGenerate: (req) => {
+          const prompt = req.prompt;
+          generatedPrompts.push(prompt);
+          if (prompt.includes("<current_custom_guardrails>")) {
+            return Effect.succeed({
+              transcription: `
+                <summary>合并覆盖旧偏好并将协作习惯迁回 profile。</summary>
+                <guardrails_custom_replace></guardrails_custom_replace>
+                <profile_replace>
+# 个人画像与偏好
+
+## 习惯与协作
+- 小改动直改，其余用 delegate_task；过检后直接本地 commit（不 push）。
+                </profile_replace>
+              `,
+            });
+          }
+          if (prompt.includes("[NEW/UPDATED]")) {
+            return Effect.succeed({
+              transcription: `<summary>增量对账完成，无需合并。</summary>`,
+            });
+          }
+          return Effect.succeed({
+            transcription: `<summary>无变更。</summary>`,
+          });
+        },
+      });
+
+      return harness.runWithService(({ reflection, memory }) =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(fixedNowMs);
+
+          // Seed custom guardrails with superseded rules + expired Pause + active Pause
+          yield* memory.addNote({
+            target: "guardrails",
+            content: "旧偏好：主会话一律不得直接改代码。",
+          });
+          yield* memory.addNote({
+            target: "guardrails",
+            content: "覆盖旧偏好：小改动可直改，其余用 delegate_task。",
+          });
+          yield* memory.addNote({
+            target: "guardrails",
+            content: "Pause: legacy-app until 2026-12-01",
+          });
+          yield* memory.addNote({
+            target: "guardrails",
+            content: "Pause: ct-studio until 2026-12-20",
+          });
+
+          // Seed 2 lessons in ct-studio so incremental lesson reconciliation triggers on first pass
+          yield* memory.upsertLesson({
+            scope: "ct-studio",
+            title: "SQLite WAL 清理",
+            body: "关闭连接后再删临时目录。",
+            keywords: ["sqlite", "wal"],
+          });
+          yield* memory.upsertLesson({
+            scope: "ct-studio",
+            title: "SQLite 索引规范",
+            body: "高频过滤列建联合索引。",
+            keywords: ["sqlite", "index"],
+          });
+
+          // Pass 1: dirty Layer 1 + dirty Layer 2 (incremental)
+          const first = yield* reflection.reflectNow({ mode: "daily_compact" });
+          assert.isFalse(first.skipped);
+          assert.strictEqual(generatedPrompts.length, 2);
+          assert.include(generatedPrompts[0]!, "<current_custom_guardrails>");
+          assert.include(generatedPrompts[1]!, "[NEW/UPDATED]");
+
+          // Verify built-in 6 rules locked, active Pause preserved, expired Pause pruned, preferences migrated to profile
+          const snapAfter = yield* memory.readSnapshotForReflection();
+          const guardrailsAfter = snapAfter.guardrails;
+          assert.include(guardrailsAfter, "1. **后台自主与对外边界**");
+          assert.include(guardrailsAfter, "6. **不可逆操作先核验再重试**");
+          assert.include(guardrailsAfter, "Pause: ct-studio until 2026-12-20");
+          assert.notInclude(guardrailsAfter, "Pause: legacy-app until 2026-12-01");
+          assert.notInclude(guardrailsAfter, "旧偏好：主会话一律不得直接改代码");
+
+          const profileAfter = snapAfter.profile;
+          assert.include(profileAfter, "小改动直改，其余用 delegate_task");
+
+          // Pass 2: immediately re-running with zero changes skips all LLM calls (0 tokens)
+          const promptsBeforeSecond = generatedPrompts.length;
+          const second = yield* reflection.reflectNow({ mode: "daily_compact" });
+          assert.isFalse(second.skipped);
+          assert.strictEqual(generatedPrompts.length, promptsBeforeSecond);
+
+          // Pass 3: add 1 new lesson in ct-studio -> only Layer 2 runs with [NEW/UPDATED] vs [EXISTING], Layer 1 still skipped
+          yield* TestClock.setTime(fixedNowMs + 60_000);
+          yield* memory.upsertLesson({
+            scope: "ct-studio",
+            title: "新增增量经验",
+            body: "验证增量标记只标新增条目。",
+            keywords: ["incremental"],
+          });
+          const third = yield* reflection.reflectNow({ mode: "daily_compact" });
+          assert.isFalse(third.skipped);
+          assert.strictEqual(generatedPrompts.length, promptsBeforeSecond + 1);
+          const incrementalPrompt = generatedPrompts[generatedPrompts.length - 1]!;
+          assert.include(incrementalPrompt, "[NEW/UPDATED]");
+          assert.include(incrementalPrompt, "[EXISTING]");
+          assert.include(incrementalPrompt, "新增增量经验");
+        }),
+      );
+    },
+  );
+
+  it("supports self-closing <guardrails_custom_replace />, flags truncated cross-section replacement as malformed, and avoids overlapping lesson batches when dirty > 40", () => {
+    const nowIso = "2026-12-05T12:00:00.000Z";
+
+    // P1-7: self-closing tag clears custom guardrails cleanly
+    const selfClosingRaw = `<guardrails_custom_replace />`;
+    const selfClosingParsed = parseReflectionOutput(selfClosingRaw, nowIso);
+    assert.strictEqual(selfClosingParsed.guardrailsCustomReplace, "");
+    assert.isTrue(selfClosingParsed.hasContentChanges);
+    assert.isFalse(isMalformedReflectionOutput(selfClosingRaw, selfClosingParsed));
+
+    // P0-1c: cleared guardrails + truncated unclosed <profile_replace> MUST be flagged malformed
+    const truncatedMigrationRaw = `<guardrails_custom_replace></guardrails_custom_replace><profile_replace># Profile\n- 迁移中的规则被截断`;
+    const truncatedMigrationParsed = parseReflectionOutput(truncatedMigrationRaw, nowIso);
+    assert.isTrue(isMalformedReflectionOutput(truncatedMigrationRaw, truncatedMigrationParsed));
+
+    // P1-5: dirty > 40 upgrades to non-overlapping full chunks so no lesson ID repeats across batches
+    const manyLessons = Array.from({ length: 55 }, (_, i) => ({
+      id: `l-many-${i + 1}`,
+      scope: "ct-studio",
+      title: `经验条目 ${i + 1}`,
+      body: `正文内容 ${i + 1}`,
+      keywords: ["batch"],
+      source: "agent" as const,
+      status: "active" as const,
+      hitCount: 0,
+      lastHitAt: null,
+      sourceThreadIds: [],
+      createdAt: "2026-12-05T10:00:00.000Z",
+      updatedAt: i < 45 ? "2026-12-05T11:00:00.000Z" : "2026-12-01T10:00:00.000Z",
+    }));
+    const plan = planScopeLessonCompaction(
+      manyLessons,
+      {
+        lastIncrementalCompactAt: "2026-12-04T00:00:00.000Z",
+        lastFullCompactAt: "2026-12-04T00:00:00.000Z",
+      },
+      nowIso,
+    );
+    assert.strictEqual(plan.mode, "full");
+    const seenIds = new Set<string>();
+    for (const batch of plan.batches) {
+      for (const item of batch) {
+        assert.isFalse(seenIds.has(item.id), `duplicate lesson ID ${item.id} across batches`);
+        seenIds.add(item.id);
+      }
+    }
+    assert.strictEqual(seenIds.size, 55);
+  });
 });

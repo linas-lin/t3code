@@ -24,6 +24,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { PersonalMemoryService } from "./PersonalMemoryService.ts";
+import { pruneExpiredPauseLines } from "./personalGuardrails.ts";
 import { toProjectSlug } from "./personalPaths.ts";
 import {
   PersonalReflectionError,
@@ -31,26 +32,28 @@ import {
   buildDailyCompactPrompt,
   buildIncrementalReflectionPrompt,
   buildScopeLessonCompactPrompt,
-  chunkLessonsForCompaction,
   extractNewMessagesForReflection,
   formatMessageForReflection,
   hasSubstantiveMemoryForCompact,
-  hasSubstantiveProfileOrWorkingForCompact,
   isMalformedReflectionOutput,
   isReflectableThreadMessages,
   parseReflectionOutput,
+  planScopeLessonCompaction,
   pruneExpiredWorkingItems,
-  shouldCompactScopeLessons,
+  shouldRunLayer1Compaction,
   toIsoTimestamp,
   type ParsedReflectionOutput,
   type ReflectNowInput,
   type ReflectionFormattedMessage,
   type ReflectionMode,
   type ReflectionRunResult,
+  type ScopeLessonCompactionPlan,
   type ThreadMessageSlice,
 } from "./personalReflector.ts";
 import { sanitizePersonalText } from "./personalSanitizer.ts";
+import { computeLayer1CompactionHashes } from "./personalStore.ts";
 import type {
+  LessonScopeCompactionWatermark,
   PersonalActivityOutcome,
   PersonalLesson,
   PersonalState,
@@ -146,7 +149,8 @@ export function isDailyCompactDue(
 ): boolean {
   const hasContent =
     hasSubstantiveMemoryForCompact(snapshot) ||
-    pruneExpiredWorkingItems(snapshot.workingItems, nowIso).changed;
+    pruneExpiredWorkingItems(snapshot.workingItems, nowIso).changed ||
+    pruneExpiredPauseLines(snapshot.guardrails, nowIso).changed;
   if (!hasContent) {
     return false;
   }
@@ -168,19 +172,35 @@ const filterTruncatedReplacements = Effect.fn(
   readonly mode: ReflectionMode;
   readonly parsed: ParsedReflectionOutput;
   readonly truncatedProfile: boolean;
+  readonly truncatedGuardrailsCustom?: boolean;
 }) {
-  const { mode, parsed, truncatedProfile } = params;
+  const { mode, parsed, truncatedProfile, truncatedGuardrailsCustom = false } = params;
 
   let profile = parsed.profile;
+  let rejectedProfile = false;
   if (profile !== undefined && truncatedProfile) {
     yield* Effect.logWarning(
       "Rejecting profile_replace from reflection output because profile.md was truncated in prompt.",
       { mode },
     );
     profile = undefined;
+    rejectedProfile = true;
   }
 
-  return { profile };
+  let guardrailsCustomReplace = parsed.guardrailsCustomReplace;
+  let rejectedGuardrailsCustom = false;
+  if (guardrailsCustomReplace !== undefined && (truncatedGuardrailsCustom || rejectedProfile)) {
+    yield* Effect.logWarning(
+      rejectedProfile
+        ? "Rejecting guardrails_custom_replace alongside truncated profile_replace to prevent losing migrated rules."
+        : "Rejecting guardrails_custom_replace from reflection output because custom guardrails were truncated in prompt.",
+      { mode },
+    );
+    guardrailsCustomReplace = undefined;
+    rejectedGuardrailsCustom = true;
+  }
+
+  return { profile, guardrailsCustomReplace, rejectedProfile, rejectedGuardrailsCustom };
 });
 
 const isPersonalReflectionError = Schema.is(PersonalReflectionError);
@@ -797,12 +817,21 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
             )
         : initialSnapshot;
 
-    const pruned = pruneExpiredWorkingItems(snapshot.workingItems, nowIso);
-    const effectiveSnapshot: ReflectionSnapshot = pruned.changed
-      ? { ...snapshot, workingItems: pruned.items }
-      : snapshot;
+    const prunedWorking = pruneExpiredWorkingItems(snapshot.workingItems, nowIso);
+    const prunedGuardrails = pruneExpiredPauseLines(snapshot.guardrails, nowIso);
+    const effectiveSnapshot: ReflectionSnapshot =
+      prunedWorking.changed || prunedGuardrails.changed
+        ? {
+            ...snapshot,
+            ...(prunedGuardrails.changed ? { guardrails: prunedGuardrails.markdown } : {}),
+            ...(prunedWorking.changed ? { workingItems: prunedWorking.items } : {}),
+          }
+        : snapshot;
 
-    // Group active structured lessons by scope for per-scope compaction.
+    // Layer 1 gate: custom guardrails + profile + open working dirty/budget check.
+    const layer1Decision = shouldRunLayer1Compaction(effectiveSnapshot, nowIso);
+
+    // Layer 2 gate: per-scope dirty incremental reconciliation or weekly full audit.
     const activeLessonsByScope = new Map<string, Array<PersonalLesson>>();
     for (const lesson of effectiveSnapshot.lessonItems ?? []) {
       if (lesson.status !== "active") {
@@ -819,32 +848,35 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
     });
     const eligibleLessonScopes: Array<{
       readonly scope: string;
-      readonly lessons: ReadonlyArray<PersonalLesson>;
+      readonly plan: ScopeLessonCompactionPlan;
     }> = [];
     for (const scope of sortedLessonScopes) {
       const scopeLessons = activeLessonsByScope.get(scope) ?? [];
-      if (shouldCompactScopeLessons(scopeLessons)) {
-        eligibleLessonScopes.push({ scope, lessons: scopeLessons });
+      const scopeWatermark = effectiveSnapshot.state.compactionWatermarks?.lessonScopes?.[scope];
+      const plan = planScopeLessonCompaction(scopeLessons, scopeWatermark, nowIso);
+      if (plan.mode !== "skip") {
+        eligibleLessonScopes.push({ scope, plan });
       }
     }
 
-    const hasProfileOrWorking = hasSubstantiveProfileOrWorkingForCompact(effectiveSnapshot);
+    const layer0Mutated = prunedWorking.changed || prunedGuardrails.changed;
 
     if (!hasSubstantiveMemoryForCompact(effectiveSnapshot) && staleArchivedIds.length === 0) {
       let updatedFiles: ReadonlyArray<string> = [];
       let redactedCount = 0;
-      if (pruned.changed) {
+      if (layer0Mutated) {
         const appliedPrune = yield* memory
           .applyReflectionUpdates({
-            reason: "daily compact prune expired working items",
+            reason: "daily compact deterministic prune",
             pruneExpiredNowIso: nowIso,
+            refreshLayer1Watermarks: true,
             statePatch: { lastDailyCompactAt: nowIso },
           })
           .pipe(
             Effect.mapError(
               reflectionError(
                 "applyDailyCompactPrune",
-                "Failed to persist pruned working items during daily compact.",
+                "Failed to persist pruned items during daily compact.",
               ),
             ),
           );
@@ -859,8 +891,8 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
             .recordActivity({
               kind: "reflection",
               outcome: "acted",
-              title: "每日记忆整理：清理过期待办",
-              summary: `已清理过期工作项并更新 ${changedFiles.join("、")}，其余长期记忆暂无可压缩内容。`,
+              title: "每日记忆整理：清理过期条目",
+              summary: `已清理过期工作项或静音指令并更新 ${changedFiles.join("、")}，其余长期记忆暂无可压缩内容。`,
               reason: "每日例行记忆整理",
               scope: "global",
               contextJson: encodeUnknownJson({
@@ -888,7 +920,7 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
                 dimension: "reflection",
                 externalId: `personal-feedback:reflection:daily_compact:${DateTime.toEpochMillis(now)}`,
                 title: "每日记忆整理结果是否准确？",
-                summary: `已清理过期工作项并更新 ${changedFiles.join("、")}。`,
+                summary: `已清理过期工作项或静音指令并更新 ${changedFiles.join("、")}。`,
                 targetType: "daily_compact",
                 targetId: `daily_compact:${nowIso}`,
                 threadId: dailyTargetThreadId,
@@ -918,15 +950,16 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
       };
     }
 
-    // If neither profile/working nor any lesson scope needs LLM compaction, finish deterministically.
-    if (!hasProfileOrWorking && eligibleLessonScopes.length === 0) {
+    // If neither Layer 1 nor any Layer 2 lesson scope needs LLM compaction, finish deterministically (0 tokens).
+    if (!layer1Decision.run && eligibleLessonScopes.length === 0) {
       const appliedState = yield* memory
         .applyReflectionUpdates({
           reason:
             staleArchivedIds.length > 0
               ? `daily compact deterministic archival (${staleArchivedIds.length} stale lessons)`
               : "daily compact noop check",
-          ...(pruned.changed ? { pruneExpiredNowIso: nowIso } : {}),
+          ...(layer0Mutated ? { pruneExpiredNowIso: nowIso } : {}),
+          refreshLayer1Watermarks: layer0Mutated,
           statePatch: { lastDailyCompactAt: nowIso },
         })
         .pipe(
@@ -956,8 +989,8 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
                 : "每日记忆整理：当前记忆已精炼",
           summary:
             staleArchivedIds.length > 0
-              ? `已自动归档 ${staleArchivedIds.length} 条超过 ${STALE_ZERO_HIT_LESSON_DAYS} 天零命中的经验，其余作用域条目数未超过整理阈值。`
-              : "已检查长期记忆与待办，无需调用模型压缩。",
+              ? `已自动归档 ${staleArchivedIds.length} 条超过 ${STALE_ZERO_HIT_LESSON_DAYS} 天零命中的经验，其余内容无新增变更。`
+              : "已检查长期记忆与待办，无脏变更且未超预算，跳过模型调用。",
           reason: "执行每日记忆去重与衰减归档",
           scope: "global",
           contextJson: encodeUnknownJson({
@@ -1028,8 +1061,10 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
     let malformedLlmCalls = 0;
     let failedLlmCalls = 0;
     let lastLlmError: PersonalReflectionError | null = null;
+    let layer1Succeeded = false;
 
     let mergedProfile: string | undefined;
+    let mergedGuardrailsCustomReplace: string | undefined;
     const mergedLessonAdds: Array<ReflectionLessonAddInput> = [];
     const mergedLessonUpdatesById = new Map<string, ReflectionLessonUpdateInput>();
     const mergedLessonArchivesById = new Map<string, ReflectionLessonArchiveInput>();
@@ -1041,6 +1076,7 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
     const summaries: Array<string> = [];
     const reasons: Array<string> = [];
     const compactedScopes: Array<string> = [];
+    const nextLessonScopeWatermarks: Record<string, LessonScopeCompactionWatermark> = {};
 
     const mergeParsedDirectives = (parsed: ParsedReflectionOutput) => {
       if (parsed.summary) summaries.push(parsed.summary);
@@ -1081,8 +1117,11 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
       }
     };
 
-    // Step 2a: Compact profile & open working items.
-    if (hasProfileOrWorking) {
+    let layer1RejectedProfile = false;
+    let layer1RejectedGuardrails = false;
+
+    // Layer 1: Joint review of Custom Guardrails + Profile + Open Working items.
+    if (layer1Decision.run) {
       attemptedLlmCalls += 1;
       const promptResult = buildDailyCompactPrompt({ snapshot: effectiveSnapshot, nowIso });
       const finalPromptSanitized = sanitizePersonalText(promptResult.prompt);
@@ -1100,28 +1139,35 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
       if (isMalformedReflectionOutput(generated.transcription, parsed)) {
         malformedLlmCalls += 1;
         yield* Effect.logWarning(
-          "Personal daily compact (profile/working) returned malformed XML tags; skipping that pass.",
+          "Personal daily compact (Layer 1) returned malformed XML tags; skipping that pass.",
           { modelUsed },
         );
       } else {
+        layer1Succeeded = true;
         const safeReplacements = yield* filterTruncatedReplacements({
           mode: "daily_compact",
           parsed,
           truncatedProfile: promptResult.truncatedProfile,
+          truncatedGuardrailsCustom: promptResult.truncatedGuardrailsCustom,
         });
+        layer1RejectedProfile = safeReplacements.rejectedProfile;
+        layer1RejectedGuardrails = safeReplacements.rejectedGuardrailsCustom;
         if (safeReplacements.profile !== undefined) {
           mergedProfile = safeReplacements.profile;
+        }
+        if (safeReplacements.guardrailsCustomReplace !== undefined) {
+          mergedGuardrailsCustomReplace = safeReplacements.guardrailsCustomReplace;
         }
         mergeParsedDirectives(parsed);
       }
     }
 
-    // Step 2b: Per-scope batched lesson compaction using ID-scoped directives.
-    for (const { scope, lessons } of eligibleLessonScopes) {
-      const batches = chunkLessonsForCompaction(lessons);
+    // Layer 2: Per-scope lesson compaction (incremental dirty reconciliation or weekly full audit).
+    for (const { scope, plan } of eligibleLessonScopes) {
       compactedScopes.push(scope);
-      for (let batchIndex = 0; batchIndex < batches.length; batchIndex += 1) {
-        const batch = batches[batchIndex];
+      let scopeSucceeded = true;
+      for (let batchIndex = 0; batchIndex < plan.batches.length; batchIndex += 1) {
+        const batch = plan.batches[batchIndex];
         if (!batch || batch.length === 0) {
           continue;
         }
@@ -1131,7 +1177,9 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
           lessons: batch,
           nowIso,
           batchIndex,
-          batchTotal: batches.length,
+          batchTotal: plan.batches.length,
+          compactMode: plan.mode === "full" ? "full" : "incremental",
+          ...(plan.mode === "incremental" ? { dirtyLessonIds: plan.dirtyLessonIds } : {}),
         });
         const sanitizedPrompt = sanitizePersonalText(scopePrompt.prompt);
         totalPromptRedactedCount += scopePrompt.redactedCount + sanitizedPrompt.redactedCount;
@@ -1144,6 +1192,7 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
         ).pipe(
           Effect.catch((error) => {
             failedLlmCalls += 1;
+            scopeSucceeded = false;
             lastLlmError = error;
             return Effect.logWarning(
               "Personal daily compact (scope lessons) LLM call failed; continuing with remaining batches.",
@@ -1151,7 +1200,7 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
                 modelUsed,
                 scope,
                 batchIndex,
-                totalBatches: batches.length,
+                totalBatches: plan.batches.length,
                 error: error instanceof Error ? error.message : String(error),
               },
             ).pipe(Effect.as(null));
@@ -1165,13 +1214,28 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
         const parsed = parseReflectionOutput(generated.transcription, nowIso);
         if (isMalformedReflectionOutput(generated.transcription, parsed)) {
           malformedLlmCalls += 1;
+          scopeSucceeded = false;
           yield* Effect.logWarning(
             "Personal daily compact (scope lessons) returned malformed XML tags; skipping batch safely.",
-            { modelUsed, scope, batchIndex, totalBatches: batches.length },
+            { modelUsed, scope, batchIndex, totalBatches: plan.batches.length },
           );
           continue;
         }
         mergeParsedDirectives(parsed);
+      }
+
+      if (scopeSucceeded) {
+        const prevScopeWm = effectiveSnapshot.state.compactionWatermarks?.lessonScopes?.[scope];
+        nextLessonScopeWatermarks[scope] =
+          plan.mode === "full"
+            ? {
+                lastFullCompactAt: nowIso,
+                lastIncrementalCompactAt: nowIso,
+              }
+            : {
+                lastFullCompactAt: prevScopeWm?.lastFullCompactAt ?? null,
+                lastIncrementalCompactAt: nowIso,
+              };
       }
     }
 
@@ -1179,7 +1243,7 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
       attemptedLlmCalls > 0 &&
       failedLlmCalls === attemptedLlmCalls &&
       staleArchivedIds.length === 0 &&
-      !pruned.changed &&
+      !layer0Mutated &&
       lastLlmError !== null
     ) {
       return yield* Effect.fail(lastLlmError);
@@ -1190,7 +1254,7 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
       malformedLlmCalls > 0 &&
       malformedLlmCalls + failedLlmCalls === attemptedLlmCalls &&
       staleArchivedIds.length === 0 &&
-      !pruned.changed
+      !layer0Mutated
     ) {
       const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedMs);
       const errMsg = "Malformed XML tags in daily compact reflection output.";
@@ -1244,9 +1308,27 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
       status,
     }));
 
+    const expectedWorkingSignature = computeLayer1CompactionHashes({
+      profile: snapshot.profile,
+      guardrails: snapshot.guardrails,
+      workingItems: snapshot.workingItems,
+    }).workingSignatureHash;
+    const refreshLayer1Watermarks = layer1Succeeded
+      ? {
+          profile: !layer1RejectedProfile,
+          guardrails: !layer1RejectedGuardrails,
+          working: true,
+        }
+      : !layer1Decision.run && layer0Mutated
+        ? true
+        : undefined;
+
     const updates: ReflectionUpdatesInput = {
       reason: "daily compact",
       ...(mergedProfile !== undefined ? { profile: mergedProfile } : {}),
+      ...(mergedGuardrailsCustomReplace !== undefined
+        ? { guardrailsCustomReplace: mergedGuardrailsCustomReplace }
+        : {}),
       ...(mergedLessonAdds.length > 0 ? { lessonAdds: mergedLessonAdds } : {}),
       ...(mergedLessonUpdates.length > 0 ? { lessonUpdates: mergedLessonUpdates } : {}),
       ...(mergedLessonArchives.length > 0 ? { lessonArchives: mergedLessonArchives } : {}),
@@ -1254,16 +1336,24 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
       pruneExpiredNowIso: nowIso,
       ...(mergedWorkingClosures.length > 0 ? { workingClosures: mergedWorkingClosures } : {}),
       ...(mergedWorkingUpserts.length > 0 ? { workingItemsUpsert: mergedWorkingUpserts } : {}),
-      ...(snapshot.contentHashes !== undefined
-        ? {
-            expectedBaseHashes: {
+      expectedBaseHashes: {
+        ...(snapshot.contentHashes !== undefined
+          ? {
               profile: snapshot.contentHashes.profile,
+              ...(snapshot.contentHashes.guardrails !== undefined
+                ? { guardrails: snapshot.contentHashes.guardrails }
+                : {}),
               lessons: snapshot.contentHashes.lessons,
-            },
-          }
-        : {}),
+            }
+          : {}),
+        workingSignature: expectedWorkingSignature,
+      },
+      ...(refreshLayer1Watermarks !== undefined ? { refreshLayer1Watermarks } : {}),
       statePatch: {
         lastDailyCompactAt: nowIso,
+        ...(Object.keys(nextLessonScopeWatermarks).length > 0
+          ? { compactionWatermarks: { lessonScopes: nextLessonScopeWatermarks } }
+          : {}),
       },
     };
 

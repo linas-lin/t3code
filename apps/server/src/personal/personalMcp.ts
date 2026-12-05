@@ -96,9 +96,13 @@ const PersonalLessonUpdateActionSchema = Schema.Literals([
 
 const PersonalMemoryNoteTool = Tool.make("personal_memory_note", {
   ...shared,
-  description: "Save a note to personal memory (auto-redacts secrets).",
+  description:
+    "Save a note to personal memory (auto-redacts secrets). Use target='guardrails' strictly for safety/permission hard rules or '- Pause: <all|scope> until YYYY-MM-DD'; use target='profile' for workflow habits, trade-off principles, focus changes, and preference overrides.",
   parameters: Schema.Struct({
-    target: PersonalNoteTarget,
+    target: PersonalNoteTarget.annotate({
+      description:
+        "Memory target: 'guardrails' (safety/permission hard redlines & Pause directives only), 'profile' (workflow habits, preferences, trade-offs, focus, and preference overrides), 'lesson' (reusable pitfalls/constraints), or 'working' (follow-ups & timed reminders).",
+    }),
     content: Schema.String,
     scope: Schema.optionalKey(
       Schema.String.annotate({ description: "Project slug or 'global' (lesson/working)." }),
