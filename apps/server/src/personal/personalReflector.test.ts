@@ -2083,4 +2083,184 @@ describe("PersonalReflectionService integration", () => {
     assert.isFalse(bounded.fullyIncludedThreadIds.has("t-a"));
     assert.isFalse(bounded.includedEndIndexByThread.has("t-b"));
   });
+
+  it("parseReflectionOutput parses optional <summary> and <reason> without triggering malformed detection", () => {
+    const nowIso = "2026-11-26T12:00:00.000Z";
+    const withChanges = parseReflectionOutput(
+      `
+      <summary>沉淀了一条关于数据库连接池的新经验。</summary>
+      <reason>用户在排查中明确总结了 pgbouncer 参数约束。</reason>
+      <lesson scope="global">pgbouncer transaction 模式关闭 prepared statements。</lesson>
+      `,
+      nowIso,
+    );
+    assert.strictEqual(withChanges.summary, "沉淀了一条关于数据库连接池的新经验。");
+    assert.strictEqual(withChanges.reason, "用户在排查中明确总结了 pgbouncer 参数约束。");
+    assert.isTrue(withChanges.hasContentChanges);
+    assert.isFalse(isMalformedReflectionOutput("...", withChanges));
+
+    const summaryOnlyRaw =
+      "<summary>已审查近期对话，暂无可沉淀的长期偏好或经验。</summary><reason>对话均为一次性临时问答。</reason>";
+    const summaryOnly = parseReflectionOutput(summaryOnlyRaw, nowIso);
+    assert.strictEqual(summaryOnly.summary, "已审查近期对话，暂无可沉淀的长期偏好或经验。");
+    assert.strictEqual(summaryOnly.reason, "对话均为一次性临时问答。");
+    assert.isFalse(summaryOnly.hasContentChanges);
+    assert.isFalse(isMalformedReflectionOutput(summaryOnlyRaw, summaryOnly));
+
+    const jsonEnvelope = JSON.stringify({
+      transcription: '<lesson scope="global">JSON 外壳兼容</lesson>',
+      summary: "来自 JSON 外壳的摘要",
+      reason: "来自 JSON 外壳的原因",
+    });
+    const parsedJson = parseReflectionOutput(jsonEnvelope, nowIso);
+    assert.strictEqual(parsedJson.summary, "来自 JSON 外壳的摘要");
+    assert.strictEqual(parsedJson.reason, "来自 JSON 外壳的原因");
+    assert.isTrue(parsedJson.hasContentChanges);
+  });
+
+  it.effect(
+    "records reflection activity rows for acted, noop, and error runs while skipping 0-candidate noops",
+    () => {
+      const p1 = ProjectId.make("p-act");
+      const t1 = ThreadId.make("t-act-1");
+      const t2 = ThreadId.make("t-act-2");
+      const t3 = ThreadId.make("t-act-3");
+      let phase: "acted" | "noop" | "error" = "acted";
+
+      const harness = buildHarness({
+        threads: [
+          {
+            id: t1,
+            projectId: p1,
+            title: "Acted Reflection Thread",
+            updatedAt: "2026-11-26T10:00:00.000Z",
+            messages: [
+              makeProjectionMessage({
+                id: "m-1",
+                threadId: t1,
+                role: "user",
+                text: "请记住以后默认先跑针对性单测再跑全量 typecheck",
+                createdAt: "2026-11-26T10:00:00.000Z",
+              }),
+            ],
+          },
+        ],
+        onGenerate: () => {
+          if (phase === "acted") {
+            return Effect.succeed({
+              transcription: `
+                <summary>新增了一条测试验证流程经验。</summary>
+                <reason>用户明确提出先跑针对性单测再跑全量 typecheck。</reason>
+                <lesson scope="global">先跑针对性单测再跑全量 typecheck。</lesson>
+              `,
+            });
+          }
+          if (phase === "noop") {
+            return Effect.succeed({
+              transcription:
+                "<summary>未发现值得沉淀的新长期记忆。</summary><reason>内容仅为一次性调试确认。</reason>",
+            });
+          }
+          return Effect.fail(
+            new TextGenerationError({
+              operation: "generateTranscriptionPostProcessing",
+              detail: "model unavailable",
+            }),
+          );
+        },
+      });
+
+      return harness.runWithService(({ reflection, memory }) =>
+        Effect.gen(function* () {
+          // 1. Acted run records reflection activity with model summary & reason
+          phase = "acted";
+          const r1 = yield* reflection.reflectNow();
+          assert.isFalse(r1.skipped);
+
+          const afterActed = yield* memory.listActivities({
+            kind: ["reflection"],
+            includeNoop: true,
+          });
+          assert.strictEqual(afterActed.total, 1);
+          assert.strictEqual(afterActed.items[0]?.outcome, "acted");
+          assert.strictEqual(afterActed.items[0]?.summary, "新增了一条测试验证流程经验。");
+          assert.strictEqual(
+            afterActed.items[0]?.reason,
+            "用户明确提出先跑针对性单测再跑全量 typecheck。",
+          );
+          const ctx1 = JSON.parse(afterActed.items[0]?.contextJson ?? "{}") as {
+            readonly updatedFiles?: ReadonlyArray<string>;
+          };
+          assert.include(ctx1.updatedFiles ?? [], "global.md");
+
+          // 2. 0-candidate skipped run does NOT record another activity row
+          const skipped = yield* reflection.reflectNow();
+          assert.isTrue(skipped.skipped);
+          const afterSkipped = yield* memory.listActivities({
+            kind: ["reflection"],
+            includeNoop: true,
+          });
+          assert.strictEqual(afterSkipped.total, 1);
+
+          // 3. Noop run (model reviewed thread, made no file changes) records outcome: "noop"
+          phase = "noop";
+          harness.setThreads([
+            {
+              id: t2,
+              projectId: p1,
+              title: "Noop Reflection Thread",
+              updatedAt: "2026-11-26T10:10:00.000Z",
+              messages: [
+                makeProjectionMessage({
+                  id: "m-2",
+                  threadId: t2,
+                  role: "user",
+                  text: "帮我临时看一眼这行日志是什么时间戳格式",
+                  createdAt: "2026-11-26T10:10:00.000Z",
+                }),
+              ],
+            },
+          ]);
+          const r2 = yield* reflection.reflectNow();
+          assert.isFalse(r2.skipped);
+          const afterNoop = yield* memory.listActivities({
+            kind: ["reflection"],
+            includeNoop: true,
+          });
+          assert.strictEqual(afterNoop.total, 2);
+          assert.strictEqual(afterNoop.items[0]?.outcome, "noop");
+          assert.strictEqual(afterNoop.items[0]?.summary, "未发现值得沉淀的新长期记忆。");
+
+          // 4. Error run records outcome: "error" without masking the failure
+          phase = "error";
+          harness.setThreads([
+            {
+              id: t3,
+              projectId: p1,
+              title: "Error Reflection Thread",
+              updatedAt: "2026-11-26T10:20:00.000Z",
+              messages: [
+                makeProjectionMessage({
+                  id: "m-3",
+                  threadId: t3,
+                  role: "user",
+                  text: "请帮我总结本次线上发布回滚的根因并记录教训",
+                  createdAt: "2026-11-26T10:20:00.000Z",
+                }),
+              ],
+            },
+          ]);
+          const exit = yield* Effect.exit(reflection.reflectNow());
+          assert.isTrue(Exit.isFailure(exit));
+          const afterErr = yield* memory.listActivities({
+            kind: ["reflection"],
+            includeNoop: true,
+          });
+          assert.strictEqual(afterErr.total, 3);
+          assert.strictEqual(afterErr.items[0]?.outcome, "error");
+          assert.include(afterErr.items[0]?.error ?? "", "TextGeneration failed");
+        }),
+      );
+    },
+  );
 });

@@ -1,12 +1,14 @@
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  ModelSelection,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -16,15 +18,23 @@ import {
   failEnvironmentScopeRequired,
 } from "../auth/http.ts";
 import {
+  MAX_ANALYSIS_TIMEOUT_MS,
   MAX_DAILY_ANALYZE_LIMIT,
   MAX_HEARTBEAT_INTERVAL_MS,
+  MIN_ANALYSIS_TIMEOUT_MS,
   MIN_HEARTBEAT_INTERVAL_MS,
   PersonalHeartbeatService,
   type HeartbeatAutoTriageMode,
   type HeartbeatConfigPatch,
 } from "./PersonalHeartbeatService.ts";
 import { PersonalMemoryService } from "./PersonalMemoryService.ts";
+import { PersonalReflectionService } from "./PersonalReflectionService.ts";
+import type { ReflectionMode } from "./personalReflector.ts";
 import type {
+  PersonalActivityKind,
+  PersonalActivityListFilter,
+  PersonalActivityOutcome,
+  PersonalNoteTarget,
   PersonalTaskActionKind,
   PersonalTaskListFilter,
   PersonalTaskPatchInput,
@@ -58,6 +68,26 @@ const VALID_TRIGGER_MODES = new Set<PersonalTaskTriggerMode>(["auto", "on_chat"]
 const VALID_ACTION_KINDS = new Set<PersonalTaskActionKind>(["remind", "analyze"]);
 const VALID_PRIORITIES = new Set<WorkingPriority>(["high", "medium", "low"]);
 const VALID_AUTO_TRIAGE_MODES = new Set<HeartbeatAutoTriageMode>(["auto", "suggest", "off"]);
+const VALID_ACTIVITY_KINDS = new Set<PersonalActivityKind>([
+  "heartbeat",
+  "analyze",
+  "reflection",
+  "memory",
+]);
+const VALID_ACTIVITY_OUTCOMES = new Set<PersonalActivityOutcome>([
+  "acted",
+  "noop",
+  "suppressed",
+  "error",
+]);
+const VALID_NOTE_TARGETS = new Set<PersonalNoteTarget>([
+  "lesson",
+  "guardrails",
+  "profile",
+  "working",
+]);
+const VALID_REFLECTION_MODES = new Set<ReflectionMode>(["incremental", "daily_compact"]);
+const decodeModelSelectionOption = Schema.decodeUnknownOption(ModelSelection);
 
 function parseOptionalIso(
   value: unknown,
@@ -122,6 +152,7 @@ export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const memory = yield* PersonalMemoryService;
     const heartbeatOption = yield* Effect.serviceOption(PersonalHeartbeatService);
+    const reflectionOption = yield* Effect.serviceOption(PersonalReflectionService);
 
     const listRemindersRoute = HttpRouter.add(
       "GET",
@@ -884,6 +915,21 @@ export const layer = Layer.unwrap(
             400,
           );
         }
+        if (
+          body.analysisTimeoutMs !== undefined &&
+          (typeof body.analysisTimeoutMs !== "number" ||
+            !Number.isInteger(body.analysisTimeoutMs) ||
+            body.analysisTimeoutMs < MIN_ANALYSIS_TIMEOUT_MS ||
+            body.analysisTimeoutMs > MAX_ANALYSIS_TIMEOUT_MS)
+        ) {
+          return jsonNoStore(
+            {
+              error: `Field "analysisTimeoutMs" must be an integer between ${MIN_ANALYSIS_TIMEOUT_MS} and ${MAX_ANALYSIS_TIMEOUT_MS}.`,
+              code: "invalid_request",
+            },
+            400,
+          );
+        }
 
         const patch: HeartbeatConfigPatch = {
           ...(typeof body.autoTriageMode === "string"
@@ -892,6 +938,9 @@ export const layer = Layer.unwrap(
           ...(typeof body.intervalMs === "number" ? { intervalMs: body.intervalMs } : {}),
           ...(typeof body.dailyAnalyzeLimit === "number"
             ? { dailyAnalyzeLimit: body.dailyAnalyzeLimit }
+            : {}),
+          ...(typeof body.analysisTimeoutMs === "number"
+            ? { analysisTimeoutMs: body.analysisTimeoutMs }
             : {}),
         };
 
@@ -943,6 +992,426 @@ export const layer = Layer.unwrap(
       }),
     );
 
+    const listActivitiesRoute = HttpRouter.add(
+      "GET",
+      `${ROUTE_PREFIX}/activity`,
+      Effect.gen(function* () {
+        yield* requireSessionWithScope(AuthOrchestrationReadScope);
+        const enabled = yield* memory.isEnabled();
+        if (!enabled) {
+          return jsonNoStore({ enabled: false, items: [], total: 0, nextBeforeId: null });
+        }
+
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const url = new URL(request.url, "http://localhost");
+
+        const kindParam = url.searchParams.get("kind")?.trim() ?? "";
+        let kinds: Array<PersonalActivityKind> | undefined;
+        if (kindParam.length > 0) {
+          kinds = [];
+          for (const raw of kindParam.split(",")) {
+            const token = raw.trim() as PersonalActivityKind;
+            if (token.length === 0) continue;
+            if (!VALID_ACTIVITY_KINDS.has(token)) {
+              return jsonNoStore(
+                { error: `Invalid kind filter: ${token}`, code: "invalid_request" },
+                400,
+              );
+            }
+            kinds.push(token);
+          }
+        }
+
+        const outcomeParam = url.searchParams.get("outcome")?.trim() ?? "";
+        let outcomes: Array<PersonalActivityOutcome> | undefined;
+        if (outcomeParam.length > 0) {
+          outcomes = [];
+          for (const raw of outcomeParam.split(",")) {
+            const token = raw.trim() as PersonalActivityOutcome;
+            if (token.length === 0) continue;
+            if (!VALID_ACTIVITY_OUTCOMES.has(token)) {
+              return jsonNoStore(
+                { error: `Invalid outcome filter: ${token}`, code: "invalid_request" },
+                400,
+              );
+            }
+            outcomes.push(token);
+          }
+        }
+
+        const includeNoopParam = url.searchParams.get("includeNoop")?.trim();
+        let includeNoop: boolean | undefined;
+        if (includeNoopParam !== undefined && includeNoopParam.length > 0) {
+          if (includeNoopParam === "true") {
+            includeNoop = true;
+          } else if (includeNoopParam === "false") {
+            includeNoop = false;
+          } else {
+            return jsonNoStore(
+              {
+                error: 'Query parameter "includeNoop" must be "true" or "false".',
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+        }
+
+        const scopeParam = url.searchParams.get("scope")?.trim();
+
+        const limitParam = url.searchParams.get("limit")?.trim();
+        let limit: number | undefined;
+        if (limitParam !== undefined && limitParam.length > 0) {
+          const parsedLimit = Number(limitParam);
+          if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 200) {
+            return jsonNoStore(
+              {
+                error: 'Query parameter "limit" must be an integer between 1 and 200.',
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+          limit = parsedLimit;
+        }
+
+        const beforeIdParam = url.searchParams.get("beforeId")?.trim();
+        let beforeId: number | undefined;
+        if (beforeIdParam !== undefined && beforeIdParam.length > 0) {
+          const parsedBeforeId = Number(beforeIdParam);
+          if (!Number.isInteger(parsedBeforeId) || parsedBeforeId < 1) {
+            return jsonNoStore(
+              {
+                error: 'Query parameter "beforeId" must be a positive integer.',
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+          beforeId = parsedBeforeId;
+        }
+
+        const filter: PersonalActivityListFilter = {
+          ...(kinds !== undefined && kinds.length > 0 ? { kind: kinds } : {}),
+          ...(outcomes !== undefined && outcomes.length > 0 ? { outcome: outcomes } : {}),
+          ...(includeNoop !== undefined ? { includeNoop } : {}),
+          ...(scopeParam !== undefined && scopeParam.length > 0 ? { scope: scopeParam } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(beforeId !== undefined ? { beforeId } : {}),
+        };
+
+        return yield* memory.listActivities(filter).pipe(
+          Effect.map((result) =>
+            jsonNoStore({
+              enabled: true,
+              items: result.items,
+              total: result.total,
+              nextBeforeId: result.nextBeforeId,
+            }),
+          ),
+          Effect.catch((error) =>
+            Effect.logWarning("Failed to list personal activities.", { error }).pipe(
+              Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
+            ),
+          ),
+        );
+      }),
+    );
+
+    const overviewRoute = HttpRouter.add(
+      "GET",
+      `${ROUTE_PREFIX}/overview`,
+      Effect.gen(function* () {
+        yield* requireSessionWithScope(AuthOrchestrationReadScope);
+        const enabled = yield* memory.isEnabled();
+        const config = Option.isSome(heartbeatOption)
+          ? yield* heartbeatOption.value.getConfig().pipe(Effect.orElseSucceed(() => null))
+          : null;
+
+        if (!enabled) {
+          const reflectionModelSelection = yield* memory.readState().pipe(
+            Effect.map((state) => state.reflectionModelSelection ?? null),
+            Effect.orElseSucceed(() => null),
+          );
+          return jsonNoStore({
+            enabled: false,
+            config,
+            reflectionModelSelection,
+            stats: null,
+            memory: null,
+          });
+        }
+
+        const stats = yield* memory.getHeartbeatStats().pipe(Effect.orElseSucceed(() => null));
+        const memoryOverview = yield* memory
+          .readMemoryOverview()
+          .pipe(Effect.orElseSucceed(() => null));
+        const reflectionModelSelection =
+          memoryOverview !== null
+            ? (memoryOverview.state.reflectionModelSelection ?? null)
+            : yield* memory.readState().pipe(
+                Effect.map((state) => state.reflectionModelSelection ?? null),
+                Effect.orElseSucceed(() => null),
+              );
+
+        return jsonNoStore({
+          enabled: true,
+          config,
+          reflectionModelSelection,
+          stats,
+          memory:
+            memoryOverview !== null
+              ? {
+                  guardrails: memoryOverview.guardrails,
+                  profile: memoryOverview.profile,
+                  lessons: memoryOverview.lessons,
+                  lastIncrementalAt: memoryOverview.state.lastIncrementalAt ?? null,
+                  lastDailyCompactAt: memoryOverview.state.lastDailyCompactAt ?? null,
+                  optOutThreadCount: memoryOverview.state.optOutThreadIds.length,
+                }
+              : null,
+        });
+      }),
+    );
+
+    const getModelRoute = HttpRouter.add(
+      "GET",
+      `${ROUTE_PREFIX}/model`,
+      Effect.gen(function* () {
+        yield* requireSessionWithScope(AuthOrchestrationReadScope);
+        const enabled = yield* memory.isEnabled();
+        const modelSelection = yield* memory.readState().pipe(
+          Effect.map((state) => state.reflectionModelSelection ?? null),
+          Effect.orElseSucceed(() => null),
+        );
+        return jsonNoStore({ enabled, modelSelection });
+      }),
+    );
+
+    const patchModelRoute = HttpRouter.add(
+      "PATCH",
+      `${ROUTE_PREFIX}/model`,
+      Effect.gen(function* () {
+        yield* requireSessionWithScope(AuthOrchestrationOperateScope);
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
+        if (!isRecord(body) || !("modelSelection" in body)) {
+          return jsonNoStore(
+            {
+              error: 'Request body must include "modelSelection" (ModelSelection object or null).',
+              code: "invalid_request",
+            },
+            400,
+          );
+        }
+
+        let nextSelection: ModelSelection | null;
+        if (body.modelSelection === null) {
+          nextSelection = null;
+        } else {
+          const decoded = decodeModelSelectionOption(body.modelSelection);
+          if (Option.isNone(decoded)) {
+            return jsonNoStore(
+              {
+                error: 'Field "modelSelection" must be a valid ModelSelection object or null.',
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+          nextSelection = decoded.value;
+        }
+
+        return yield* memory
+          .updateState((state) => ({
+            ...state,
+            reflectionModelSelection: nextSelection,
+          }))
+          .pipe(
+            Effect.map((updated) =>
+              jsonNoStore({ modelSelection: updated.reflectionModelSelection ?? null }),
+            ),
+            Effect.catch((error) =>
+              Effect.logWarning("Failed to update personal model selection.", { error }).pipe(
+                Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
+              ),
+            ),
+          );
+      }),
+    );
+
+    const runReflectionRoute = HttpRouter.add(
+      "POST",
+      `${ROUTE_PREFIX}/reflect/run`,
+      Effect.gen(function* () {
+        yield* requireSessionWithScope(AuthOrchestrationOperateScope);
+        const enabled = yield* memory.isEnabled();
+        if (!enabled) {
+          return jsonNoStore(
+            { error: "Personal Agent is disabled.", code: "personal_agent_disabled" },
+            409,
+          );
+        }
+        if (Option.isNone(reflectionOption)) {
+          return jsonNoStore(
+            { error: "Personal reflection service is unavailable.", code: "service_unavailable" },
+            503,
+          );
+        }
+
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
+        if (body !== null && !isRecord(body)) {
+          return jsonNoStore(
+            { error: "Request body must be a JSON object.", code: "invalid_request" },
+            400,
+          );
+        }
+
+        let mode: ReflectionMode | undefined;
+        let lookbackDays: number | undefined;
+        if (isRecord(body)) {
+          if (body.mode !== undefined) {
+            if (
+              typeof body.mode !== "string" ||
+              !VALID_REFLECTION_MODES.has(body.mode as ReflectionMode)
+            ) {
+              return jsonNoStore(
+                {
+                  error: 'Field "mode" must be "incremental" or "daily_compact".',
+                  code: "invalid_request",
+                },
+                400,
+              );
+            }
+            mode = body.mode as ReflectionMode;
+          }
+          if (body.lookbackDays !== undefined) {
+            if (
+              typeof body.lookbackDays !== "number" ||
+              !Number.isFinite(body.lookbackDays) ||
+              body.lookbackDays <= 0 ||
+              body.lookbackDays > 365
+            ) {
+              return jsonNoStore(
+                {
+                  error: 'Field "lookbackDays" must be a positive number up to 365.',
+                  code: "invalid_request",
+                },
+                400,
+              );
+            }
+            lookbackDays = body.lookbackDays;
+          }
+        }
+
+        return yield* reflectionOption.value
+          .reflectNow({
+            ...(mode !== undefined ? { mode } : {}),
+            ...(lookbackDays !== undefined ? { lookbackDays } : {}),
+          })
+          .pipe(
+            Effect.map((result) => jsonNoStore({ result })),
+            Effect.catch((error) =>
+              Effect.logWarning("Failed to run personal reflection.", { error }).pipe(
+                Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
+              ),
+            ),
+          );
+      }),
+    );
+
+    const addNoteRoute = HttpRouter.add(
+      "POST",
+      `${ROUTE_PREFIX}/notes`,
+      Effect.gen(function* () {
+        yield* requireSessionWithScope(AuthOrchestrationOperateScope);
+        const enabled = yield* memory.isEnabled();
+        if (!enabled) {
+          return jsonNoStore(
+            { error: "Personal Agent is disabled.", code: "personal_agent_disabled" },
+            409,
+          );
+        }
+
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
+        if (
+          !isRecord(body) ||
+          typeof body.content !== "string" ||
+          body.content.trim().length === 0
+        ) {
+          return jsonNoStore(
+            {
+              error: 'Request body must include a non-empty string "content".',
+              code: "invalid_request",
+            },
+            400,
+          );
+        }
+
+        let target: PersonalNoteTarget = "lesson";
+        if (body.target !== undefined) {
+          if (
+            typeof body.target !== "string" ||
+            !VALID_NOTE_TARGETS.has(body.target as PersonalNoteTarget)
+          ) {
+            return jsonNoStore(
+              {
+                error: 'Field "target" must be "lesson", "guardrails", "profile", or "working".',
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+          target = body.target as PersonalNoteTarget;
+        }
+
+        let scope = "global";
+        if (body.scope !== undefined) {
+          if (typeof body.scope !== "string") {
+            return jsonNoStore(
+              { error: 'Field "scope" must be a string.', code: "invalid_request" },
+              400,
+            );
+          }
+          if (body.scope.trim().length > 0) {
+            scope = body.scope.trim();
+          }
+        }
+
+        let reason: string | undefined;
+        if (body.reason !== undefined && body.reason !== null) {
+          if (typeof body.reason !== "string") {
+            return jsonNoStore(
+              { error: 'Field "reason" must be a string.', code: "invalid_request" },
+              400,
+            );
+          }
+          const trimmedReason = body.reason.trim();
+          if (trimmedReason.length > 0) {
+            reason = trimmedReason;
+          }
+        }
+
+        return yield* memory
+          .addNote({
+            target,
+            scope,
+            content: body.content.trim(),
+            ...(reason !== undefined ? { reason } : {}),
+          })
+          .pipe(
+            Effect.map((result) => jsonNoStore({ result })),
+            Effect.catch((error) =>
+              Effect.logWarning("Failed to add personal note.", { error }).pipe(
+                Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
+              ),
+            ),
+          );
+      }),
+    );
+
     return Layer.mergeAll(
       listRemindersRoute,
       mutateReminderRoute,
@@ -954,6 +1423,12 @@ export const layer = Layer.unwrap(
       getHeartbeatConfigRoute,
       patchHeartbeatConfigRoute,
       heartbeatStatsRoute,
+      listActivitiesRoute,
+      overviewRoute,
+      getModelRoute,
+      patchModelRoute,
+      runReflectionRoute,
+      addNoteRoute,
     );
   }),
 );

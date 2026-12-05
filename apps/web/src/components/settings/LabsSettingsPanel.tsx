@@ -47,7 +47,6 @@ export function LabsSettingsPanel() {
         <PromptSuggestionsRow />
         <SimlockHostsRow />
         <FastWorktreeCheckoutRow />
-        <PersonalAgentRow />
         <AgentFeedbackRow />
       </SettingsSection>
     </SettingsPageContainer>
@@ -376,29 +375,6 @@ function FastWorktreeCheckoutRow() {
           checked={settings.fastWorktreeCheckout}
           onCheckedChange={(checked) => updateSettings({ fastWorktreeCheckout: Boolean(checked) })}
           aria-label={gt`Fast worktree checkout`}
-        />
-      }
-    />
-  );
-}
-
-function PersonalAgentRow() {
-  const searchableSetting = useSearchableSetting();
-  const settings = useScopedSettings();
-  const updateSettings = useUpdateScopedSettings();
-  const gt = useGT();
-  return (
-    <SettingsRow
-      serverScoped
-      {...searchableSetting("personal-agent")}
-      settingKeys={["enablePersonalAgent"]}
-      description={gt`Enable cross-thread personal memory injection, personal memory MCP tools, and scheduled background reflection. Disabled by default.`}
-      control={
-        <ScopedSwitch
-          settingKeys={["enablePersonalAgent"]}
-          checked={settings.enablePersonalAgent}
-          onCheckedChange={(checked) => updateSettings({ enablePersonalAgent: Boolean(checked) })}
-          aria-label={gt`Personal Agent`}
         />
       }
     />

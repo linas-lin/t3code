@@ -6456,6 +6456,7 @@
     ]
   ],
   "e45dcf348dd8213e": "Diese Verbindung kann keine Threads ändern.",
+  "4cf9f622f256004d": "Arbeitsordner fehlt",
   "4a57287a5c4bd4c6": "Rechner wird vorbereitet",
   "0d6d366bbbfd7ebe": "Unterhaltung wird zurückgespult",
   "5fe8a6634a3529f6": "Feedback wird gesendet",
@@ -6540,6 +6541,9 @@
   "e4bcec8832791e02": "Projekt konnte nicht geöffnet werden",
   "2ec3448d40aa5a90": "Projekt kann nicht hinzugefügt werden",
   "5082405bb2a3d920": "Diese Verbindung kann keine Projekte hinzufügen.",
+  "fcd156036dc2d6e9": "Der Arbeitsordner konnte nicht geändert werden.",
+  "a4c53bf5d0a7ed47": "Projektordner aktualisiert",
+  "89b07083f1587c13": "Arbeitsordner des Threads aktualisiert",
   "e6aeb62f76f62ea7": "Repository-Name unvollständig",
   "981cff7e9d5799b3": "Repository-Suche fehlgeschlagen",
   "24f2dbfdf9fed41a": "Klonen nicht verfügbar",
@@ -6552,6 +6556,8 @@
   "ad9786acbc987855": "Privates Repository erstellen",
   "6e384a750c45e36f": ["Privates Repository auf ", ["host"], " erstellen"],
   "8fba2e6a4e322633": ["Dein ", ["host"], "-Konto"],
+  "e7bd97e7e42f893c": "Arbeitsordner auswählen",
+  "39db243430e8a76e": "Ordner verwenden",
   "afeb64b247fd2852": "Erstellen & klonen",
   "5af4328e261126f1": "Klonen",
   "81afb4e119ef782b": "Erstellen & hinzufügen",
@@ -6562,6 +6568,7 @@
   "e830dd7964291ac8": "Aktualisiere den Server, um sie zu aktivieren.",
   "e42d269c5e4530d6": "Befehl kann nicht ausgeführt werden",
   "e0e454ea066773e1": "Ein unerwarteter Fehler ist aufgetreten.",
+  "58dcadb35e8e5fce": "Wähle einen Ordner auf dem Rechner des Threads.",
   "cf90179b9f9ca510": "WSL-Projekt konnte nicht hinzugefügt werden",
   "8d2f1c8737f1706f": "Starte das passende WSL-Backend und wähle den Ordner dann erneut.",
   "8d74df14454ea6d5": "Wähle einen Ordner in der Umgebung, in die das Repository geklont wird.",
@@ -8329,6 +8336,8 @@
     "-Releases. Prüfe den Update-Kanal in den Einstellungen, um den Wechsel abzuschließen."
   ],
   "da7dbb06eb0521bc": "Auf dem neuesten Stand",
+  "1d45e88138b4a837": "Update bereit zum Herunterladen",
+  "f44a122983fb1952": "Update bereit zum Installieren",
   "3ac5c5f3a546423a": [
     "Update ",
     ["version"],
@@ -8420,6 +8429,7 @@
   "3c857a9759c68dc6": "Wird neu erzeugt…",
   "a63790d180d14271": "Titel neu erzeugen",
   "9d28d58651b90271": "Als ungelesen markieren",
+  "37217296b2d03faf": "In ein Projekt verschieben…",
   "73b1134b02efda15": "Auf einem anderen Rechner fortsetzen…",
   "c3f232dde5df8094": "Alle Projekte anzeigen",
   "67e4f470a455ad23": ["Nach ", ["project"], " filtern"],
@@ -10742,7 +10752,18 @@
   "3c7763243445b28d": "Server stoppen",
   "98221e86b713e652": "Wird geprüft…",
   "82bae19370780d87": "Erneut prüfen",
+  "16a8dea865f34121": "Zielprojekt",
+  "0ee67c40e79362f8": "Arbeitsordner fehlt",
+  "32cfc1bf9dd250a7": "Projektordner ändern",
+  "23e7449cfd05fb45": "Ordner auswählen",
+  "9f7c800f44d9f94c": "Ohne Projekt fortfahren",
+  "8c9cb890056dbc1b": "Thread in ein Projekt verschieben",
+  "2df76011417604dd": "Dieser Thread wird in einem leeren Ordner fortgesetzt. Der Gesprächsverlauf bleibt erhalten.",
+  "9ed416604a3e6a5f": "Der Gesprächsverlauf bleibt im Thread. Die Dateien bleiben in ihrem aktuellen Ordner.",
+  "6837963e9a802a65": "Aktueller Ordner",
+  "cf13d3cec58613fb": "Kein Projekt",
   "7ac4455553fe632a": "Weiter",
+  "dbdefddd97dbdbac": "Thread verschieben",
   "2eb5dc55455e0d27": "(leere Antwort)",
   "afe99176d9110617": "Ab dieser Antwort forken",
   "11fc20f20336b19a": "Auf diese Antwort antworten",
@@ -11250,6 +11271,7 @@
   "0a58171324dc365f": "Vorschau konnte nicht geöffnet werden",
   "d20f79d41609a48e": "Codeblock im Chat",
   "31b60d3150b19482": "Diese Frage kann keine Anhänge annehmen.",
+  "ae7c801438d57a3c": ["„", ["name"], "“ konnte nicht als Bild gelesen werden."],
   "422734bb99eac85f": ["Du kannst bis zu ", ["max"], " Dateien pro Nachricht anhängen."],
   "e6fe89c225496515": [
     "'",
@@ -11264,7 +11286,6 @@
     ["shortcut"],
     " bleibt großer eingefügter Text im Text."
   ],
-  "ae7c801438d57a3c": ["„", ["name"], "“ konnte nicht als Bild gelesen werden."],
   "019717b4c58809c6": ["„", ["name"], "“ ist zu groß zum Anhängen, selbst nach der Komprimierung."],
   "0fcedfe017ea763a": [
     ["names"],
@@ -12058,8 +12079,8 @@
   "f3722f25e8b86480": "Kommentar löschen",
   "af7899e312a4e8a6": "Kommentar hinzufügen…",
   "2460963f1dc69e20": ["Zeilen ", ["rangeLabel"], " kommentieren"],
-  "e0148ba13fb4142d": "Kommentieren",
   "be7ff035ead03fdb": [["shortcut"], " zum Senden"],
+  "e0148ba13fb4142d": "Kommentieren",
   "fb7f161a96a63695": "Diff wird geladen…",
   "b69b7d542a6b90d3": "Laden des Diffs wiederholen",
   "77b6eadd6d957a32": "Teilweise Diff-Vorschau",
@@ -12426,6 +12447,14 @@
   "46cff07dcff340b3": "Dieses Archiv hat keine lesbaren Einträge.",
   "2880df3937daae2b": "Dieser Archiveintrag ist nicht verfügbar.",
   "a94654682a3c939c": "Vorschauen von Einträgen sind auf 10 MB begrenzt.",
+  "ce02217e83bceb77": "Dieses Disk-Image ist beschädigt.",
+  "e18015e452847023": "Die Vorschau unterstützt Disk-Images mit einem HFS+-Volume.",
+  "9e9790c111ff47b6": "Dieses Disk-Image verwendet APFS, das noch nicht in der Vorschau angezeigt werden kann.",
+  "77d412cf9a4857cc": "Dieses Disk-Image ist verschlüsselt.",
+  "08ec49219b8af68b": "Zum Auflisten dieses Disk-Images werden mehr als 128 MB Daten benötigt.",
+  "4759a926847895e6": "Dieses Disk-Image enthält mehr als 100.000 Einträge.",
+  "329513aa4f6f5551": "Dieses Disk-Image verwendet ein Komprimierungsformat, das nicht in der Vorschau angezeigt werden kann. Unterstützt werden zlib- und ADC-Images.",
+  "9f09c8b236bb151d": "Diese Datei ist komprimiert gespeichert und kann nicht in der Vorschau angezeigt werden.",
   "64c08ade8fee2cbe": "Diese Tabelle ist nicht verfügbar.",
   "c721b2d1d3a71b6e": "Datenbankvorschauen sind auf 100 Tabellen begrenzt.",
   "1dee3d6aebe912dd": "Textvorschauen unterstützen Dateien bis 256 MB.",
@@ -13145,6 +13174,278 @@
   "1e7b4149d3782564": "Persönliche Erinnerung",
   "7b639c72736cc5a4": "Erinnerung",
   "cd0f7275b0c275db": "Bearbeiten",
+  "bad8d825cfbc6c4c": "Auto",
+  "061065633a38364e": "Automatically close low-risk inbox items and merge noisy items into digests while heartbeat monitors tasks, reminders, and background analyses.",
+  "e0b6f35b68da10c7": "Suggest",
+  "dd04df7eb079ef20": "Post inbox cleanup suggestions and digest summaries without closing original items while heartbeat monitors tasks, reminders, and background analyses.",
+  "30744965b7824336": "Aus",
+  "077d1351cf8a5ec1": "Disable automatic inbox cleanup and digest merging while heartbeat still monitors tasks, reminders, and background analyses.",
+  "9ec2536c33297940": "Failed to load Personal Agent settings.",
+  "6442b18d15afc656": "Heartbeat settings saved",
+  "8a423ee48addc247": "Failed to update heartbeat settings",
+  "9648901f5a177469": "Primary local environment is unavailable.",
+  "31e9d82709b452e1": "This model is unavailable on the primary local environment.",
+  "4ed0d721eb7c358a": "Personal Agent model reset to default",
+  "62149c259872a499": "Personal Agent model saved",
+  "8e926f026a682d88": "Failed to update Personal Agent model",
+  "72efd5f476013656": "Heartbeat skipped",
+  "f561613b718cef10": "Heartbeat completed",
+  "3621b68bdaed7854": "Skipped",
+  "cb51460460fd1ee6": [
+    "Outcome: ",
+    ["outcome"],
+    " · Inbox delta: ",
+    ["delta"],
+    " · Analyzed: ",
+    ["analyzed"]
+  ],
+  "5405954a2d501dd5": "Heartbeat run failed",
+  "cfe6b62d162de764": "Reflection skipped",
+  "81db6fa732e59d2e": "Reflection completed",
+  "5b4af056a0ba1d8f": "No new thread activity to reflect on.",
+  "10f14ac524100f4d": [
+    "Reflected ",
+    ["reflected"],
+    " of ",
+    ["scanned"],
+    " threads · Updated ",
+    ["files"],
+    " files"
+  ],
+  "fb1199717a83fa28": "Reflection run failed",
+  "f9f3f5a213e56730": "Nie",
+  "7b10a19cc49c614e": "Personal Agent",
+  "2e40069d837987e1": "Enable cross-thread personal memory injection, personal memory MCP tools, heartbeat triage, and scheduled background reflection. Disabled by default.",
+  "c031fcdbb3bff8d7": "Activity tracking",
+  "ac626e971e4abab2": "Inspect heartbeat decisions, background analyses, reflection history, tasks, and current cognition.",
+  "55fe9170ca5a9b47": "Heartbeat & background analysis",
+  "c3e87e374b24df64": "Auto-triage mode",
+  "e0d91e1109ff00ed": "How often Personal Agent checks inbox deltas and due tasks in the background.",
+  "c2cafdad31b4e8b9": "Heartbeat interval",
+  "08cb0e8549097ae5": "Maximum automatic background analyses allowed per 24-hour window (0 disables auto-analysis; server cap is 100).",
+  "9d5662d2e7527369": "Daily analyze limit",
+  "f73d9ae67c72b86f": "Maximum runtime per background task analysis session (30s to 15m).",
+  "84c75980558dbffd": "Analysis timeout",
+  "7191f7be26cb79a4": "Model selection",
+  "5d0cd48c3c4c683d": "Dedicated model for reflection, heartbeat triage, and background analysis fallback. Turn off to automatically inherit the default text generation model.",
+  "ad0521b4ec240299": "Personal Agent model",
+  "ac61a9246ff1fd9b": "Personal Agent model not saved",
+  "0485c4108a0074c6": "Use dedicated Personal Agent model",
+  "367d0041eb0e241b": "Status & manual triggers",
+  "44ad75ab8645e4bf": "Refresh status",
+  "1128daa3d2a3c63e": "Background status",
+  "ebe8b1d39ee10608": "Recent reflection checkpoints, opt-out threads, and 24-hour background analysis budget.",
+  "ec17b36cc3936d03": "Trigger an immediate heartbeat check or incremental memory reflection without waiting for the next scheduled interval.",
+  "797eeee35802f53f": "Personal Agent runs on the primary local environment. Connect to your primary local server to configure or trigger Personal Agent.",
+  "cd0714ef1ae79d8b": "Open Activity Tracking",
+  "1c1ddbbd4567f2ab": "Disabled",
+  "dddd90e1e7529bca": "Enable Personal Agent above to edit heartbeat settings. Saved values are shown below.",
+  "a41e8d2e33ac81d9": "Primary local environment is unavailable.",
+  "3d39e15c0b9a542c": "Auto (inherit default)",
+  "2543655df54b5176": "Active",
+  "8e73b883d41d4102": "Aus",
+  "866bca3c5e9bc5b4": "Last incremental reflection",
+  "207d35e54563fcb0": "Last daily compact",
+  "2617ac5342aaeebd": "Opt-out threads",
+  "9e6bca35e699f942": "24h analyze budget",
+  "d444e2b921fc4f94": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " / ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "de38e83d468832a3": "Run heartbeat now",
+  "9559c58c6b995dc4": "Run reflection now",
+  "cc61c0e08d01bcfe": "All",
+  "b7eb6832f3e3e905": "Heartbeat",
+  "fbeb9b4678f857fe": "Analyze",
+  "2fa8530807fa1288": "Reflection",
+  "9a7160012020a576": "Arbeitsspeicher",
+  "d2d24151b1e16ff0": "All outcomes",
+  "abaa6e5ab2e86896": "Acted",
+  "825a6804cb8749d6": "Suppressed",
+  "921e608e5fef7ef6": "Fehler",
+  "6467f21c75644d91": "Noop",
+  "915c92ecde05b381": "Ausstehend",
+  "5d91deb6e6c5cb88": "Ready",
+  "0308bab3285da649": "Snoozed",
+  "58d2f89f470f1f63": "Dismissed",
+  "b8a476b047eed214": "High",
+  "1385dbf1d12edecf": "Medium",
+  "864a3c4e018e6a72": "Low",
+  "cd1c9801669c0677": "Lesson (scope guidance)",
+  "c0c6bda5eed20ad5": "Guardrails (hard boundary)",
+  "c616ffdf6ba0b95d": "Profile (focus & preferences)",
+  "7fb4adf9bc4b69f5": "Failed to load Personal Agent overview.",
+  "8a5f61b63e516f6f": "Failed to load Personal Agent activities.",
+  "f659c8940dcc27ee": "Failed to load tasks",
+  "243cefd37ffb1812": "Feedback recorded",
+  "c1041ce2e8156abb": "Personal Agent cognition has been updated.",
+  "77adff800b2c06a8": "Failed to record feedback",
+  "fb0aef82ee5fd16d": "Task analysis completed",
+  "07acb9795fc6fbf4": "Task analysis started",
+  "d17b1e729873d4be": "Task analysis failed",
+  "508806f776a5c724": "Task analysis skipped",
+  "85732ccaba3b0778": "Failed to trigger task analysis",
+  "6b88239955730c95": "Task marked done",
+  "b6985680078fcd23": "Task dismissed",
+  "30b5e29c70063429": "Failed to update task",
+  "014380982f052842": "Refresh Personal Agent data",
+  "f484e885942729c4": "Personal Agent settings",
+  "21a828f228db88c2": "Add guidance or guardrail",
+  "740efbbf6ab2eae9": "Filter by outcome",
+  "20b7f0c401c9065c": "Collapse silent heartbeats",
+  "1393841522991148": "Steer Personal Agent",
+  "66e9e7b1d88e039a": "Mark task done",
+  "4fe1786b9285363a": "Dismiss task",
+  "c3bb2569df19decb": "Add feedback or rule",
+  "063404cd5a667474": "Profile",
+  "811491f5b9caeec0": "Current focus and personal preferences",
+  "4099e9b2b4ea08ac": "No profile notes recorded yet.",
+  "a8d21aeb41b375b0": "Add profile note",
+  "27168c3d86bb03dd": "Guardrails",
+  "972d14b9c97cdc63": "Hard boundaries and pause rules",
+  "d91a268da4472090": "No guardrails recorded yet.",
+  "65642ad2cd0cb713": "Add guardrail rule",
+  "21a33d4b1992891a": "Add scoped lesson",
+  "52583457fc8242be": "Memory target",
+  "d290cf921347d28d": "Scope",
+  "e12643418d4d7341": "global or project slug",
+  "77f3e6ece84df9f0": "e.g. Never auto-close Slack alerts mentioning production incidents; always flag them for me.",
+  "a47be9c54bc4d7f6": "Guidance content",
+  "5f59e60e666133d7": "Why you are adding this rule",
+  "147624ebfa1d262d": "Context reason",
+  "304abd2a50560786": "Personal Agent",
+  "c6a278029cdabaf7": "Run heartbeat",
+  "a0821611e1e7ded2": "Run reflection",
+  "7eb206acecf60420": "Personal Agent is turned off",
+  "188455f8376665a7": "Enable Personal Agent in Settings to track heartbeat decisions, background analyses, reflection runs, tasks, and evolving personal cognition.",
+  "de415bb55fa02e5d": "Open Personal Agent Settings",
+  "98121304760b59b3": "Activity & Cognition Tracking",
+  "53796bf41f5885f6": "Review what Personal Agent decided, why it acted or stayed silent, manage background tasks, and steer its guardrails and lessons.",
+  "08c4a618dcaaeecd": "Add feedback / rule",
+  "bc64b1c4fe9890cc": "24h Heartbeat runs",
+  "fdf438f413dbfbb2": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " errors"
+  ],
+  "8b94bc6174a298b1": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " triaged"
+  ],
+  "8849b4f6e1f7ef14": "24h Tokens",
+  "646d6cd0f2df0ce1": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " in ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " out"
+  ],
+  "10b61ae8794df8cb": "Limit reached",
+  "30ac21e9b1db4695": "Auto-triage mode",
+  "768891d60edcd010": [
+    "every ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "24c647bd13658922": "Activity Timeline",
+  "94739ee705ebc5a1": "Tasks & Cognition",
+  "64dc1edfb4e75c13": "Collapse silent heartbeats",
+  "6eb612f0116332e4": "Loading activity timeline...",
+  "3eb0e6e1f42e19a5": "No activity matches these filters",
+  "a9cd3caba2654c0a": "Trigger a manual heartbeat or reflection above, or widen the kind and outcome filters.",
+  "c5924ba6c90a7151": "Background Tasks Queue",
+  "32819fdd4d5e85ef": "Pending, running, snoozed, and prepared tasks managed by Personal Agent.",
+  "6db759f60943abd3": "Open & snoozed",
+  "a65ad03dda72be9a": "All",
+  "58b07acb212b6787": "Loading tasks...",
+  "bedfc2a28c157936": "No tasks in queue",
+  "33d96380721f6602": "Heartbeat triage and reflections will queue reminders and background analyses here when relevant work appears.",
+  "17491a702e63984a": "Open analysis thread",
+  "df5f0254ca56996f": "Trigger analyze",
+  "2fda486ce7e64d4e": "Prepared brief",
+  "8d1b5f1831672ff4": [
+    "Updated",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "56305318bfc5f5f4": [
+    "Remind at",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "fef3939a76c85e43": [
+    "Runs: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3fa4418b5c202423": "Current Cognition",
+  "7758691052e37ddb": "Live profile, guardrails, and scoped lessons shaping Personal Agent behavior.",
+  "07c76e6da7e5d4b8": "Lessons by scope",
+  "b0a3564622631f3e": "Add lesson",
+  "776766173411c7c8": "No scoped lessons recorded yet.",
+  "6b5737c57dbccdbc": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " chars"
+  ],
+  "b95f9dd9306ef8e5": "Write 1–2 sentences of guidance. Personal Agent stores this in its cognition and records a memory activity entry immediately.",
+  "9a3418943fa54189": "Target",
+  "5932e39f562fbbdf": "Scope",
+  "bc2264ca587a71af": "Guardrails and Profile are always global.",
+  "2205ac1f0f848883": "Guidance",
+  "9bd81231a255f3a3": "Context / reason (optional)",
+  "459c19b9b2ed4288": "Save guidance",
+  "e53f909310ebfa07": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " silent heartbeats"
+  ],
+  "89e4f55f2e81f88a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " tokens"
+  ],
+  "cdbfd7c5a9b0755d": "Why:",
+  "0576593ca7d1f8d3": "Context details",
+  "a1dc7fedbdc7d0e6": "Feedback",
+  "d9464664fbbe124d": "Model:",
+  "c73f21314f0b5e2b": "References",
+  "e398ffac9e373fe3": "Context",
+  "2c5c798252f91fdc": "Hinzufügen",
   "15bd966d824003d2": "Search plugins or switch...",
   "05a839076d14fdb4": "Search CT Plugins",
   "7396d44bd1e6a2d7": "Suche leeren",
@@ -13351,7 +13652,6 @@
   "bfae343a55e1f42a": "Composer action",
   "69bbd567bc6f5e51": "Thread panel",
   "bc13b9ae736e4bfd": "Thread banner",
-  "bad8d825cfbc6c4c": "Auto",
   "7da2d0e11985176a": "Full page (mainView)",
   "0df032d5ea552e91": "Allow this plugin to appear in the right-side drawer.",
   "56a2bd897e605cc8": "Show this plugin's quick action button in the chat header.",
@@ -16760,7 +17060,6 @@
   "f12e33ac6932d443": "Unterprozesse",
   "ba2773577c0b84a6": "CPU",
   "943e8f73326031c1": "Gesamte CPU-Last aller laufenden Unterprozesse des aktuellen Serverprozesses. Die Desktop-Shell und andere übergeordnete Prozesse sind nicht enthalten.",
-  "9a7160012020a576": "Arbeitsspeicher",
   "63bef48529d7bdb4": "Gesamter residenter Speicher aller laufenden Unterprozesse des aktuellen Serverprozesses. Die Desktop-Shell und andere übergeordnete Prozesse sind nicht enthalten.",
   "7497c00d5a23b600": "Server-PID",
   "a62a2e067932d7f9": "Laufende Prozesse werden geladen...",
@@ -17476,7 +17775,6 @@
   "d3866ead082d14e5": "Tastenkürzel hinzufügen",
   "d4345c90894a3220": "keybindings.json öffnen",
   "e56a8d51219efaa0": "Keine Tastenkürzel entsprechen deiner Suche.",
-  "30744965b7824336": "Aus",
   "67b629d0f2dcabdb": "Wenn ich darum bitte",
   "7649181bd2173f19": "Automatisch",
   "a0027242afc82925": "Agenten senden kein Feedback an das T3-Team.",
@@ -17501,8 +17799,6 @@
   "a9a30551ce8c448f": "Simlock-Geräte-Hosts",
   "852caba091be79ab": "Auf einem Mac neue Worktrees aus einem im T3-Home-Ordner zwischengespeicherten Checkout klonen, statt jede Datei zu schreiben. Verwendet den normalen Git-Checkout, wenn das nicht geht. Beim Ausschalten wird der Cache gelöscht.",
   "eaa192350a5a77de": "Schneller Worktree-Checkout",
-  "3a3df75c74fe05ca": "Enable cross-thread personal memory injection, personal memory MCP tools, and scheduled background reflection. Disabled by default.",
-  "7b10a19cc49c614e": "Personal Agent",
   "c883c4e2a030429c": "Die ausgewählten Rechner verwenden unterschiedliche Modi für Agenten-Feedback.",
   "81db114dcfa23e26": "Agenten-Feedback",
   "ec7623deed751c05": [
@@ -17867,7 +18163,6 @@
   "b7820a37d8ff1918": "Repositorys in diesem Ordner gehören zum Projekt, sobald sie dort liegen. Füge einen Ordner hinzu, um eines von woanders einzubinden.",
   "111a44209dc6e701": "Entfernen",
   "daafb41c2b3c066f": "In Arbeitsbereichsdatei",
-  "2c5c798252f91fdc": "Hinzufügen",
   "7e4d1ce9725c2327": "Verfolge ein Repository oder einen Ordner an beliebiger Stelle auf dem Rechner dieses Projekts.",
   "477d4252dc7c3df4": "Ordnerpfad",
   "d00aa47a947923ee": "Ordner werden geladen…",
@@ -17951,7 +18246,6 @@
     },
     " dieses Projekts richtet Worktree-Threads mit eigenen Befehlen ein. Sie laufen auf dem Rechner dieser Umgebung mit deinen Berechtigungen und nur so, wie sie hier genehmigt wurden: Ändert sich der Text eines Befehls, muss er erneut genehmigt werden."
   ],
-  "8e73b883d41d4102": "Aus",
   "f6a91589456cca50": "Genehmigt",
   "c92657bb7f2293ff": "Genehmigung nötig",
   "f1e5c1be1ac92361": "Genehmigen",
@@ -18235,6 +18529,7 @@
   "e466d65f3252de93": [["provider"], " konnte nicht aktualisiert werden"],
   "f3d22b20bb1626fd": "Der Update-Befehl des Anbieters konnte nicht gestartet werden.",
   "bf8dc75bfb03ff52": "Anbieterinstanz konnte nicht aktualisiert werden",
+  "1e152e52e1854268": "Diese Umgebung unterstützt diese Einstellung nicht. Aktualisiere T3 Code dort.",
   "169deb753849aaea": ["Die Anbieterinstanz ", ["provider"], " entfernen?"],
   "c7cbf68c5346e288": "Anbieterinstanz konnte nicht gelöscht werden",
   "e2b388715f77b641": "Anbieter gelöscht, aber verwaltete Dateien sind noch vorhanden",
@@ -18833,7 +19128,6 @@
   "26fa470bd81ee396": "Diese Berechtigungen gelten für die aktuelle Verbindung dieses Clients.",
   "1782dacf498be3dc": "Repository-Konventionen",
   "06365705636b0fb8": "Conventional Commits",
-  "f9f3f5a213e56730": "Nie",
   "747a2a601e144c99": "Modell für Textgenerierung",
   "a0eb7688cfcce321": "Modell für Versionskontrolltexte",
   "efc2eb36edee473b": "Übernehmen",
@@ -20303,7 +20597,6 @@
   "93bcc448d9f131d0": "Bedienelemente der Seitenleiste",
   "5351d8c32e601f49": "Auswahl in der Seitenleiste",
   "4206a8260db40259": "Terminal-Hintergrund",
-  "921e608e5fef7ef6": "Fehler",
   "f9dacebb4b0c056b": [
     "„",
     ["label"],
@@ -20658,6 +20951,12 @@
   "d3b8e536205dde84": "Modell für die Bereinigung von Transkripten, etwa ein günstigeres oder schnelleres. Wenn deaktiviert, wird das für diese Umgebung konfigurierte Modell für Textgenerierung verwendet.",
   "cb68cc443bde7c35": "Separates Bereinigungsmodell verwenden",
   "75449ad90d0c0de2": "Transkriptionsmodelle konnten nicht geladen werden",
+  "64b7380f4187297c": "Die Spracherkennung ist gerade beschäftigt.",
+  "0f9626425493a0bf": "Es ist kein Sprachmodell geladen.",
+  "2dcf064bdd98aea1": "Der Speicherstatus des Modells ist nicht verfügbar.",
+  "7a04546cd84a02fd": "Das Modell wird bei der nächsten Transkription erneut geladen.",
+  "dc6f407ba5e69d41": "Modell im Speicher",
+  "eeb001ea5e6cefc8": "Das Modell konnte nicht entladen werden",
   "ab732b0fa2fbcd09": "Streaming-Transkription",
   "ee06631d954671d1": "Während der Aufnahme transkribieren. Ausschalten, um nach dem Stoppen zu transkribieren; das kann helfen, wenn die Live-Transkription hinterherhinkt.",
   "8fa4062d32019264": "Dieses Modell unterstützt kein natives Streaming.",
@@ -20668,13 +20967,6 @@
   "5c46bffea2df776d": "Ausgewählte GPU",
   "41672160686ac197": "Modell entladen",
   "df473787d3255703": "Den Speicher des Modells in der Umgebung freigeben, nachdem es inaktiv war.",
-  "64b7380f4187297c": "Die Spracherkennung ist gerade beschäftigt.",
-  "0f9626425493a0bf": "Es ist kein Sprachmodell geladen.",
-  "2dcf064bdd98aea1": "Der Speicherstatus des Modells ist nicht verfügbar.",
-  "7a04546cd84a02fd": "Das Modell wird bei der nächsten Transkription erneut geladen.",
-  "dc6f407ba5e69d41": "Modell im Speicher",
-  "eeb001ea5e6cefc8": "Das Modell konnte nicht entladen werden",
-  "adbdddea9a7ee3ec": "Jetzt entladen",
   "8b1eae2b2d097c84": "Zeitpunkt zum Entladen des Modells konnte nicht geändert werden",
   "4c322a734555389a": "Kleinste",
   "7093490e3e3d7f13": "Genaueste",
@@ -20761,6 +21053,7 @@
   "f4c5cba0cd5dbb68": "Modell verwenden",
   "38b344bfa7d50343": "Alias",
   "c893707203cb6aee": "Verbinde zuerst eine Umgebung.",
+  "adbdddea9a7ee3ec": "Jetzt entladen",
   "a4f43ec3d6dbdef6": "Automatisch",
   "dc4980666a27677e": "Alle Sprachen",
   "111dbc8f88feacff": "Keine passenden Sprachen.",
@@ -20904,7 +21197,6 @@
   "12036a935185b94f": "Verbinde eine Umgebung, um diese Einstellung zu speichern.",
   "a13bf104e9658b64": "Verbinde die ausgewählten Checkouts oder aktualisiere ihre Umgebungen, um diese Überschreibung zurückzusetzen.",
   "ccbf9b85953438d9": "Verbinde die Umgebungen, um diese Überschreibungen zurückzusetzen.",
-  "1e152e52e1854268": "Diese Umgebung unterstützt diese Einstellung nicht. Aktualisiere T3 Code dort.",
   "bb07d11abf370eed": "Details zur Hintergrundrichtlinie",
   "0a8e9faa011e7f80": [["title"], " auf Standard zurücksetzen"],
   "c0b6755ebd063022": "Überschreibung auf Standard zurücksetzen",
@@ -20999,6 +21291,14 @@
   "6c09c8eca7fa5da8": "Simlock-Geräte-Hosts (Alpha)",
   "f64cfb78d6194173": "beta alpha simlock callstack simulator emulator ios android pool lease gateway",
   "031dad5f1f2bd859": "beta personal agent memory context injection reflection guardrails mcp",
+  "877864de8fc8cb56": "personal agent heartbeat auto triage suggest off inbox",
+  "abd22b4fb4e18371": "personal agent heartbeat frequency schedule minutes",
+  "a8d26acfdc1ae9a9": "personal agent background analysis budget quota limit",
+  "e8e0b047974d0f98": "personal agent background analysis duration timeout",
+  "dfaf8e4135740864": "Reflection & triage model",
+  "1b3342808aafe1a4": "personal agent reflection triage model selection inherit default",
+  "b254eedb43fc8078": "Manual heartbeat & reflection",
+  "87a828f529ecf373": "personal agent run heartbeat reflection now manual trigger",
   "53893f6abff70b43": "beta schneller worktree checkout klonen apfs copy-on-write cache macos geschwindigkeit",
   "7980d0b2268783f3": "mikrofon audio senden diktat ziel sprache spracheingabe stt transkription umgebung rechner einwilligung datenschutz cloud OpenAI Grok OpenRouter",
   "3645943f4c91d7ff": "mikrofon eingabe audio gerät reihenfolge priorität bevorzugt",
@@ -21332,7 +21632,6 @@
   "f2c2d92538d121a6": "Fehlgeschlagen",
   "615d2fdc0a93bb24": "Aufgeweckt",
   "3289313a9cc92802": "Fertig",
-  "915c92ecde05b381": "Ausstehend",
   "231c9f85d96ddef0": ["Issue ", ["key"], ": ", ["title"], ", ", ["state"]],
   "aa39617918698ec0": [
     [
@@ -21546,6 +21845,18 @@
     ]
   ],
   "14eb31f3eb6dda11": "Aktualisieren",
+  "c8bac68c57d8335f": [
+    "Server auf",
+    " ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    }
+  ],
   "3d9a2f6b9c114039": "Anbieter",
   "f4baf8deafbb227d": "Übersprungen",
   "f938bb483eb3d189": "startet zuletzt neu",
@@ -22178,7 +22489,182 @@
   "8e97cf734b4463e7": "Erstellen",
   "2ec0d5108fd6cebe": "Noch keine Workflows. Erstelle hier die erste Datei oder bitte einen Agenten, eine in diesem Ordner zu schreiben.",
   "5601350626e8cfe9": "Lässt sich nicht laden",
+  "4ac409f8bf70ce6e": "Sonstige",
+  "7d6347e616f3d1dd": "Workflow-Ausführungen konnten nicht geladen werden",
+  "e9afc8b777d5ad22": "Diesen Lauf gibt es hier nicht",
+  "cfb5a6c51e948b3f": "Dieser Link nennt nicht die Ausführung, aus der das stammt.",
+  "c39d3d15fe08b066": "Diese Ausführung führt es nicht mehr auf.",
+  "fe37795066feca8e": "Noch keine Workflow-Ausführungen",
+  "7f9ba1635ae9dda1": "Workflow-Ausführungen",
+  "7782481f5c90d8ae": "Fragen, die auf dich warten",
+  "929542200fbf35bf": "Filtern",
+  "6ab17ee6d574224b": "Läufe filtern",
+  "d3f471b112c784d1": "Fragen filtern",
+  "7a14fd27fb7d2023": "Workflow",
+  "1f234f546c8cb9d5": "Alle Workflows",
+  "1678039af0cea7ea": "Art der Frage",
+  "543a3951db444a35": "Alle Arten",
+  "a38e1ea592180dcf": "Reihenfolge",
+  "ac0aa5d12ede894b": "Workflow-Läufe werden geladen",
+  "cbffef669b8d6c8f": "Noch nie gelaufen.",
+  "3c5913885f50099a": "Kein Lauf passt zum Filter.",
+  "faddd2cd3785f761": "Nichts wartet auf dich.",
+  "42db5ac20ca78625": "Keine Frage passt zum Filter.",
+  "9df234c85ea4dd13": "Ausführungen",
+  "cf89c8609f7d9be1": "Fragen",
+  "ddb4eff81475fcdd": "Anderswo geschlossen",
+  "53df0600313b6fc3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Lauf"],
+        "other": [["count"], " Läufe"]
+      }
+    ]
+  ],
+  "6e273cbecdaed47a": [["count"], " warten auf dich"],
+  "eea200a1bede92b3": [["count"], " wartend"],
+  "417e75621733422e": [["count"], " beantwortet"],
+  "63b544ca065ab8d5": "Übersprungene ausblenden",
+  "8ee0c7ef7b01eb58": [["count"], " übersprungene anzeigen"],
+  "db71c0643c33a4eb": "Der gewählte Lauf",
+  "1a0156884c000be7": "Die gewählte Frage",
+  "e9a2106deb26d981": "Zurück zur Liste",
+  "60fbd9ca94b40a70": ["Begründung für ", ["title"]],
+  "f12c220132c148da": "Begründung (r). Gilt für die Antwort, die du wählst.",
+  "df319c2f329d9589": "Der Lauf",
   "e9fa2a9e07bc739a": "Auf eigener Seite öffnen",
+  "43940245d18474c4": "Im Web öffnen",
+  "5b2d286c615193ef": "Verknüpftes Element",
+  "3b1102df77761fb7": "Hier wartet nichts auf dich.",
+  "6abe01667275d0ab": "Warteschlange leer.",
+  "98c3e3f0f7430d74": [["count"], " in dieser Sitzung beantwortet. "],
+  "032890dd9de2a6a3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " weiterer wartet außerhalb dieses Filters."],
+        "other": [["count"], " weitere warten außerhalb dieses Filters."]
+      }
+    ]
+  ],
+  "ca238566fb4e2e4a": "Tastenkürzel",
+  "cae5c3205c01d062": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": "Eine Workflow-Datei hat ein Problem."
+    },
+    " ",
+    "Die letzte funktionierende Version läuft weiter."
+  ],
+  "ed8ce6ebc73dc12d": "Datei öffnen",
+  "145e1f7503ba3b2c": [
+    "Diese Umgebung hat keinen Lauf mit diesem Link.",
+    " ",
+    {
+      "t": "button",
+      "i": 1,
+      "c": "Zurück zu den Läufen"
+    }
+  ],
+  "7934a79b6cf5cf3e": "Zurück zur Liste",
+  "783e616cb0476c17": [
+    "Ein Workflow verbindet Agenten, Code, Zeitpläne und Fragen an dich zu einer Ausführung, die Neustarts übersteht. Schreib einen unter",
+    " ",
+    {
+      "t": "button",
+      "i": 1,
+      "c": "Definitionen"
+    },
+    ", oder bitte einen Agenten darum.",
+    " ",
+    {
+      "t": "a",
+      "i": 2,
+      "c": "Anleitung lesen"
+    }
+  ],
+  "4af0894e3bf41cce": "Lauf wird geladen…",
+  "5d8d278ff828102d": "Alle Workflows",
+  "3b0f1659172107e4": "Alle Arten",
+  "33f61ceb98a7f91d": "Älteste zuerst",
+  "fafb84c35e1cd95d": "Neueste zuerst",
+  "5609160185fd6322": [
+    "gefragt",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "c98009be9a273b31": "Ausführung öffnen",
+  "92b3fd4692be3196": "Diese Frage wurde anderswo geschlossen, daher kann sie hier nicht beantwortet werden. Drück J für die nächste.",
+  "4533c2667c3e567d": [
+    "Beantwortet: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Der Lauf geht ohne dich weiter."
+  ],
+  "77073122a060f708": [
+    "Sende ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "…"
+  ],
+  "04d149d37bd64a45": [
+    "Nicht beantwortet: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Nichts wurde geändert; versuch es erneut."
+  ],
+  "0dba2de5d251a13e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " braucht eine Begründung. Schreib sie und drück dann"
+  ],
+  "6e6338dff630da85": [
+    "Mit ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " antworten? Drück"
+  ],
+  "5dcc608130058a91": "Du kannst diese Frage lesen, aber hier nicht beantworten.",
+  "5a67b54b4d3b5e88": "Wähl mit einer Zahl und bestätige mit Enter, oder klick eine Option an.",
+  "2c88228dcf68136f": "Klick eine Option an, oder drück Esc und wähl mit einer Zahl.",
+  "a0853e7a9b995cd3": "Zurück zur Entscheidung",
+  "1513a15edb785f58": "Zurück zum Lauf",
+  "a9daa49a2cea608e": "Zurück zur Frage",
+  "b46c8cabe10d10dc": "Was der Lauf getan hat",
+  "6bc7d41e095831d3": "Alle anzeigen",
+  "fab2b840662befd1": "zurück zur Entscheidung",
+  "10adc9b6e0f77f91": "zurück zum Lauf",
+  "63b70a451c08e1aa": "zurück zur Liste",
+  "0bfd940ca0057c26": "scrollen",
+  "4150fabf1c2ab1e0": "seine Bedienelemente",
+  "80c048a9aa342fd6": "bewegen",
+  "ad54b42fb39e5444": "zwischen Elementen wechseln",
+  "88e1a60a5763ae49": "drücken",
+  "6ae2c21c8ce9a9be": "Option wählen",
+  "ed21071d64e5b294": "bestätigen",
+  "de36e8073b449873": "abbrechen",
+  "de83551dc1d3e27f": "verknüpftes Element öffnen",
+  "0f2d3267c005ee86": "begründen",
+  "e5f0a740f34abf81": "Lauf öffnen",
+  "b64bad46b0393fcc": "Lauf lesen",
+  "8779da9f65deb1b4": "filtern",
   "115c69de3202f664": "Öffnen",
   "a7cada74ffde72c4": [
     [
@@ -22253,7 +22739,6 @@
   "00bca85ab38e38e2": "Grund der Pause",
   "8c4411e98c9b2ba2": ["Pausiert bei ", ["step"]],
   "cd3a5d96dda4cc72": "Die Frage konnte nicht beantwortet werden",
-  "60fbd9ca94b40a70": ["Begründung für ", ["title"]],
   "b309ef79a47395cb": "Warum, in einem Satz. Gilt für die Antwort, die du wählst.",
   "004c41aff9c97873": "Ausführungen",
   "2996e0b92cb5a68f": [
@@ -22350,7 +22835,6 @@
       "v": "v"
     }
   ],
-  "c98009be9a273b31": "Ausführung öffnen",
   "1c8fbdd3d75ac3ae": [
     "Thread auf ",
     {
@@ -22361,6 +22845,7 @@
   "3d9761e81798fcd8": "Fortsetzen",
   "8cebd63fc4c967d5": "Nur der fehlgeschlagene Schritt läuft erneut; zuvor Abgeschlossenes bleibt erhalten.",
   "bc1e0a2a0f1e9552": "Braucht dich",
+  "baafd874834e2074": "Zur Entscheidung",
   "5ff658b6115e1070": [
     "gefragt",
     " ",
@@ -22380,55 +22865,22 @@
     },
     " braucht eine Begründung."
   ],
-  "7f9ba1635ae9dda1": "Workflow-Ausführungen",
-  "faddd2cd3785f761": "Nichts wartet auf dich.",
-  "4ac409f8bf70ce6e": "Sonstige",
-  "7d6347e616f3d1dd": "Workflow-Ausführungen konnten nicht geladen werden",
-  "fe37795066feca8e": "Noch keine Workflow-Ausführungen",
-  "7a14fd27fb7d2023": "Workflow",
-  "543a3951db444a35": "Alle Arten",
-  "cbffef669b8d6c8f": "Noch nie gelaufen.",
-  "63b544ca065ab8d5": "Übersprungene ausblenden",
-  "8ee0c7ef7b01eb58": [["count"], " übersprungene anzeigen"],
-  "cae5c3205c01d062": [
-    {
-      "t": "span",
-      "i": 1,
-      "c": "Eine Workflow-Datei hat ein Problem."
-    },
-    " ",
-    "Die letzte funktionierende Version läuft weiter."
-  ],
-  "ed8ce6ebc73dc12d": "Datei öffnen",
-  "2400254d362de84d": "Workflow-Ausführungen werden geladen…",
-  "783e616cb0476c17": [
-    "Ein Workflow verbindet Agenten, Code, Zeitpläne und Fragen an dich zu einer Ausführung, die Neustarts übersteht. Schreib einen unter",
-    " ",
-    {
-      "t": "button",
-      "i": 1,
-      "c": "Definitionen"
-    },
-    ", oder bitte einen Agenten darum.",
-    " ",
-    {
-      "t": "a",
-      "i": 2,
-      "c": "Anleitung lesen"
-    }
-  ],
-  "5d8d278ff828102d": "Alle Workflows",
-  "3b0f1659172107e4": "Alle Arten",
+  "5b89593fcd070edf": "hängt möglicherweise",
   "16f1a3f1b6ae2035": "Diesen Thread gibt es nicht mehr.",
   "4963c6955bddfb92": "Thread wird geladen…",
   "11dd359b78813cb2": "Workflows-Breadcrumb",
   "6dee991a67aeabcf": "Umgebung",
+  "1cc2901cea59419c": "Anzeige der Workflows",
+  "5a91caa9e89d9378": "Definitionen",
   "97c2f81dfd3f97c7": "Workflows sind aus",
   "6b3d4937bd201f1a": "Keine Umgebung verbunden",
   "1f4cbbe2dbf718ea": "Verbinde eine Umgebung, um ihre Workflow-Ausführungen zu sehen.",
   "2d6107cb78382d08": "Workflows",
   "16f7df687349b399": "Definitionen",
+  "bf25ea7a59cfa33d": "Braucht dich",
+  "ff20ebd6cbe36638": "Alle Läufe",
   "f0a212aadfe1257b": "Editor wird geladen…",
+  "2400254d362de84d": "Workflow-Ausführungen werden geladen…",
   "20f194e003885e95": [
     "Aktiviere sie für diesen Server in den",
     " ",
@@ -22791,187 +23243,5 @@
   "4860e2c9341ebe65": "Settle all in group",
   "17e0c36ea42f4608": ["Move to group (", ["count"], ")"],
   "90c2b212708c3aa5": "Group threads",
-  "041d668d1f00b701": "Sort by recent (no groups)",
-  "4cf9f622f256004d": "Arbeitsordner fehlt",
-  "fcd156036dc2d6e9": "Der Arbeitsordner konnte nicht geändert werden.",
-  "a4c53bf5d0a7ed47": "Projektordner aktualisiert",
-  "89b07083f1587c13": "Arbeitsordner des Threads aktualisiert",
-  "e7bd97e7e42f893c": "Arbeitsordner auswählen",
-  "39db243430e8a76e": "Ordner verwenden",
-  "58dcadb35e8e5fce": "Wähle einen Ordner auf dem Rechner des Threads.",
-  "37217296b2d03faf": "In ein Projekt verschieben…",
-  "16a8dea865f34121": "Zielprojekt",
-  "0ee67c40e79362f8": "Arbeitsordner fehlt",
-  "32cfc1bf9dd250a7": "Projektordner ändern",
-  "23e7449cfd05fb45": "Ordner auswählen",
-  "9f7c800f44d9f94c": "Ohne Projekt fortfahren",
-  "8c9cb890056dbc1b": "Thread in ein Projekt verschieben",
-  "2df76011417604dd": "Dieser Thread wird in einem leeren Ordner fortgesetzt. Der Gesprächsverlauf bleibt erhalten.",
-  "9ed416604a3e6a5f": "Der Gesprächsverlauf bleibt im Thread. Die Dateien bleiben in ihrem aktuellen Ordner.",
-  "6837963e9a802a65": "Aktueller Ordner",
-  "cf13d3cec58613fb": "Kein Projekt",
-  "dbdefddd97dbdbac": "Thread verschieben",
-  "1d45e88138b4a837": "Update bereit zum Herunterladen",
-  "f44a122983fb1952": "Update bereit zum Installieren",
-  "c8bac68c57d8335f": [
-    "Server auf",
-    " ",
-    {
-      "t": "span",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "v": "v"
-      }
-    }
-  ],
-  "ce02217e83bceb77": "Dieses Disk-Image ist beschädigt.",
-  "e18015e452847023": "Die Vorschau unterstützt Disk-Images mit einem HFS+-Volume.",
-  "9e9790c111ff47b6": "Dieses Disk-Image verwendet APFS, das noch nicht in der Vorschau angezeigt werden kann.",
-  "77d412cf9a4857cc": "Dieses Disk-Image ist verschlüsselt.",
-  "08ec49219b8af68b": "Zum Auflisten dieses Disk-Images werden mehr als 128 MB Daten benötigt.",
-  "4759a926847895e6": "Dieses Disk-Image enthält mehr als 100.000 Einträge.",
-  "329513aa4f6f5551": "Dieses Disk-Image verwendet ein Komprimierungsformat, das nicht in der Vorschau angezeigt werden kann. Unterstützt werden zlib- und ADC-Images.",
-  "9f09c8b236bb151d": "Diese Datei ist komprimiert gespeichert und kann nicht in der Vorschau angezeigt werden.",
-  "7782481f5c90d8ae": "Fragen, die auf dich warten",
-  "929542200fbf35bf": "Filtern",
-  "6ab17ee6d574224b": "Läufe filtern",
-  "d3f471b112c784d1": "Fragen filtern",
-  "1f234f546c8cb9d5": "Alle Workflows",
-  "1678039af0cea7ea": "Art der Frage",
-  "a38e1ea592180dcf": "Reihenfolge",
-  "ac0aa5d12ede894b": "Workflow-Läufe werden geladen",
-  "3c5913885f50099a": "Kein Lauf passt zum Filter.",
-  "42db5ac20ca78625": "Keine Frage passt zum Filter.",
-  "9df234c85ea4dd13": "Ausführungen",
-  "cf89c8609f7d9be1": "Fragen",
-  "ddb4eff81475fcdd": "Anderswo geschlossen",
-  "6e273cbecdaed47a": [["count"], " warten auf dich"],
-  "eea200a1bede92b3": [["count"], " wartend"],
-  "417e75621733422e": [["count"], " beantwortet"],
-  "db71c0643c33a4eb": "Der gewählte Lauf",
-  "1a0156884c000be7": "Die gewählte Frage",
-  "e9a2106deb26d981": "Zurück zur Liste",
-  "f12c220132c148da": "Begründung (r). Gilt für die Antwort, die du wählst.",
-  "df319c2f329d9589": "Der Lauf",
-  "43940245d18474c4": "Im Web öffnen",
-  "5b2d286c615193ef": "Verknüpftes Element",
-  "3b1102df77761fb7": "Hier wartet nichts auf dich.",
-  "6abe01667275d0ab": "Warteschlange leer.",
-  "98c3e3f0f7430d74": [["count"], " in dieser Sitzung beantwortet. "],
-  "ca238566fb4e2e4a": "Tastenkürzel",
-  "4af0894e3bf41cce": "Lauf wird geladen…",
-  "33f61ceb98a7f91d": "Älteste zuerst",
-  "fafb84c35e1cd95d": "Neueste zuerst",
-  "7934a79b6cf5cf3e": "Zurück zur Liste",
-  "5609160185fd6322": [
-    "gefragt",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "92b3fd4692be3196": "Diese Frage wurde anderswo geschlossen, daher kann sie hier nicht beantwortet werden. Drück J für die nächste.",
-  "4533c2667c3e567d": [
-    "Beantwortet: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ". Der Lauf geht ohne dich weiter."
-  ],
-  "77073122a060f708": [
-    "Sende ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    "…"
-  ],
-  "04d149d37bd64a45": [
-    "Nicht beantwortet: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ". Nichts wurde geändert; versuch es erneut."
-  ],
-  "0dba2de5d251a13e": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " braucht eine Begründung. Schreib sie und drück dann"
-  ],
-  "6e6338dff630da85": [
-    "Mit ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " antworten? Drück"
-  ],
-  "5dcc608130058a91": "Du kannst diese Frage lesen, aber hier nicht beantworten.",
-  "5a67b54b4d3b5e88": "Wähl mit einer Zahl und bestätige mit Enter, oder klick eine Option an.",
-  "2c88228dcf68136f": "Klick eine Option an, oder drück Esc und wähl mit einer Zahl.",
-  "a0853e7a9b995cd3": "Zurück zur Entscheidung",
-  "1513a15edb785f58": "Zurück zum Lauf",
-  "a9daa49a2cea608e": "Zurück zur Frage",
-  "b46c8cabe10d10dc": "Was der Lauf getan hat",
-  "6bc7d41e095831d3": "Alle anzeigen",
-  "fab2b840662befd1": "zurück zur Entscheidung",
-  "10adc9b6e0f77f91": "zurück zum Lauf",
-  "63b70a451c08e1aa": "zurück zur Liste",
-  "0bfd940ca0057c26": "scrollen",
-  "4150fabf1c2ab1e0": "seine Bedienelemente",
-  "80c048a9aa342fd6": "bewegen",
-  "ad54b42fb39e5444": "zwischen Elementen wechseln",
-  "88e1a60a5763ae49": "drücken",
-  "6ae2c21c8ce9a9be": "Option wählen",
-  "ed21071d64e5b294": "bestätigen",
-  "de36e8073b449873": "abbrechen",
-  "de83551dc1d3e27f": "verknüpftes Element öffnen",
-  "0f2d3267c005ee86": "begründen",
-  "e5f0a740f34abf81": "Lauf öffnen",
-  "b64bad46b0393fcc": "Lauf lesen",
-  "8779da9f65deb1b4": "filtern",
-  "baafd874834e2074": "Zur Entscheidung",
-  "5b89593fcd070edf": "hängt möglicherweise",
-  "1cc2901cea59419c": "Anzeige der Workflows",
-  "5a91caa9e89d9378": "Definitionen",
-  "bf25ea7a59cfa33d": "Braucht dich",
-  "ff20ebd6cbe36638": "Alle Läufe",
-  "cfb5a6c51e948b3f": "Dieser Link nennt nicht die Ausführung, aus der das stammt.",
-  "c39d3d15fe08b066": "Diese Ausführung führt es nicht mehr auf.",
-  "e9afc8b777d5ad22": "Diesen Lauf gibt es hier nicht",
-  "145e1f7503ba3b2c": [
-    "Diese Umgebung hat keinen Lauf mit diesem Link.",
-    " ",
-    {
-      "t": "button",
-      "i": 1,
-      "c": "Zurück zu den Läufen"
-    }
-  ],
-  "53df0600313b6fc3": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " Lauf"],
-        "other": [["count"], " Läufe"]
-      }
-    ]
-  ],
-  "032890dd9de2a6a3": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " weiterer wartet außerhalb dieses Filters."],
-        "other": [["count"], " weitere warten außerhalb dieses Filters."]
-      }
-    ]
-  ]
+  "041d668d1f00b701": "Sort by recent (no groups)"
 }

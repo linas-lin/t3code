@@ -556,6 +556,199 @@ describe("personalTaskDb", () => {
       expect(stats.recentRuns.map((r) => r.outcome)).toEqual(["noop", "triage", "analyzed"]);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "records, sanitizes, filters, paginates, and prunes personal_activity_log (14-day retention & 2000-row cap)",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-personal-activity-" });
+        const db = createPersonalTaskDb(path.join(dir, "personal.db"));
+        yield* Effect.addFinalizer(() => Effect.sync(() => db.close()));
+
+        // Insert an old row (>14 days before reference time) — should be pruned on next insert
+        const oldRow = db.recordActivity(
+          {
+            kind: "heartbeat",
+            outcome: "noop",
+            title: "旧心跳",
+            summary: "15 天前的心跳记录",
+            reason: "定期巡检",
+            scope: "global",
+            createdAt: "2026-11-01T00:00:00.000Z",
+          },
+          "2026-11-01T00:00:00.000Z",
+        );
+        expect(oldRow.id).toBeGreaterThan(0);
+
+        const secret = "ghp_1234567890abcdef1234567890abcdef1234";
+        const row1 = db.recordActivity(
+          {
+            kind: "heartbeat",
+            outcome: "noop",
+            title: `巡检完成 ${secret}`,
+            summary: `无变化 ${secret}`,
+            reason: `例行检查 ${secret}`,
+            scope: "CT Studio",
+            contextJson: JSON.stringify({ token: secret }),
+            refsJson: JSON.stringify({ heartbeatRunId: 1 }),
+            model: null,
+            inputTokens: 0,
+            outputTokens: 0,
+            durationMs: 5,
+            error: `debug ${secret}`,
+            createdAt: "2026-11-20T10:00:00.000Z",
+          },
+          "2026-11-20T10:00:00.000Z",
+        );
+        expect(row1.title).toContain(REDACTED_VALUE);
+        expect(row1.title).not.toContain(secret);
+        expect(row1.summary).toContain(REDACTED_VALUE);
+        expect(row1.reason).toContain(REDACTED_VALUE);
+        expect(row1.contextJson).toContain(REDACTED_VALUE);
+        expect(row1.contextJson).not.toContain(secret);
+        expect(row1.error).toContain(REDACTED_VALUE);
+        expect(row1.scope).toBe("ct-studio");
+
+        // Old >14d row must have been pruned!
+        const testNowIso = "2026-11-20T12:00:00.000Z";
+        expect(
+          db
+            .listActivities({ includeNoop: true, nowIso: testNowIso })
+            .items.some((r) => r.id === oldRow.id),
+        ).toBe(false);
+
+        const row2 = db.recordActivity(
+          {
+            kind: "analyze",
+            outcome: "acted",
+            title: "后台分析完成",
+            summary: "已定位慢查询",
+            reason: "到期自动分析",
+            scope: "ct-studio",
+            createdAt: "2026-11-20T10:05:00.000Z",
+          },
+          "2026-11-20T10:05:00.000Z",
+        );
+        const row3 = db.recordActivity(
+          {
+            kind: "reflection",
+            outcome: "error",
+            title: "反思失败",
+            summary: "模型超时",
+            reason: "定时增量反思",
+            scope: "global",
+            error: "timeout",
+            createdAt: "2026-11-20T10:10:00.000Z",
+          },
+          "2026-11-20T10:10:00.000Z",
+        );
+
+        // includeNoop: false excludes row1
+        const nonNoop = db.listActivities({ includeNoop: false, nowIso: testNowIso });
+        expect(nonNoop.total).toBe(2);
+        expect(nonNoop.items.map((r) => r.id)).toEqual([row3.id, row2.id]);
+        expect(nonNoop.nextBeforeId).toBeNull();
+
+        // Filter by kind and outcome
+        const onlyAnalyze = db.listActivities({
+          kind: ["analyze"],
+          outcome: ["acted"],
+          nowIso: testNowIso,
+        });
+        expect(onlyAnalyze.total).toBe(1);
+        expect(onlyAnalyze.items[0]?.id).toBe(row2.id);
+
+        // Pagination with limit + beforeId
+        const page1 = db.listActivities({ includeNoop: true, limit: 2, nowIso: testNowIso });
+        expect(page1.total).toBe(3);
+        expect(page1.items.map((r) => r.id)).toEqual([row3.id, row2.id]);
+        expect(page1.nextBeforeId).toBe(row2.id);
+
+        const page2 = db.listActivities({
+          includeNoop: true,
+          limit: 2,
+          beforeId: page1.nextBeforeId!,
+          nowIso: testNowIso,
+        });
+        expect(page2.items.map((r) => r.id)).toEqual([row1.id]);
+        expect(page2.nextBeforeId).toBeNull();
+
+        // 2000-row cap: insert 2005 rows inside retention window and verify cap at 2000
+        for (let idx = 0; idx < 2005; idx += 1) {
+          db.recordActivity(
+            {
+              kind: "memory",
+              outcome: "acted",
+              title: `条目 ${idx}`,
+              summary: `摘要 ${idx}`,
+              reason: "批量写入验证上限",
+              scope: "global",
+              createdAt: "2026-11-20T11:00:00.000Z",
+            },
+            "2026-11-20T11:00:00.000Z",
+          );
+        }
+        const capped = db.listActivities({ includeNoop: true, limit: 1, nowIso: testNowIso });
+        expect(capped.total).toBe(2000);
+        expect(capped.items[0]?.title).toBe("条目 2004");
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces 14-day retention window on listActivities even without subsequent inserts",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "personal-activity-retention-" });
+        const db = createPersonalTaskDb(`${dir}/personal.sqlite`);
+        yield* Effect.addFinalizer(() => Effect.sync(() => db.close()));
+
+        const olderRow = db.recordActivity(
+          {
+            kind: "heartbeat",
+            outcome: "acted",
+            title: "旧记录",
+            summary: "15 天前写入的记录",
+            reason: "测试读时过期过滤",
+            scope: "global",
+            createdAt: "2026-11-01T10:00:00.000Z",
+          },
+          "2026-11-01T10:00:00.000Z",
+        );
+        const recentRow = db.recordActivity(
+          {
+            kind: "analyze",
+            outcome: "acted",
+            title: "近记录",
+            summary: "1 天前写入的记录",
+            reason: "测试读时保留",
+            scope: "global",
+            createdAt: "2026-11-15T10:00:00.000Z",
+          },
+          "2026-11-15T10:00:00.000Z",
+        );
+
+        // At 2026-11-16T10:00:00.000Z (15 days after olderRow, 1 day after recentRow),
+        // without any new insert triggering DELETE, listActivities must exclude olderRow from both items and total.
+        const listed = db.listActivities({
+          includeNoop: true,
+          nowIso: "2026-11-16T10:00:00.000Z",
+        });
+        expect(listed.total).toBe(1);
+        expect(listed.items.map((r) => r.id)).toEqual([recentRow.id]);
+        expect(listed.items.some((r) => r.id === olderRow.id)).toBe(false);
+
+        // At 2026-11-15T10:00:00.000Z (exactly 14 days after olderRow), both rows are still within retention.
+        const atBoundary = db.listActivities({
+          includeNoop: true,
+          nowIso: "2026-11-15T10:00:00.000Z",
+        });
+        expect(atBoundary.total).toBe(2);
+        expect(atBoundary.items.map((r) => r.id)).toEqual([recentRow.id, olderRow.id]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
 
 describe("personalStore working.md auto-migration & brief files", () => {
@@ -742,7 +935,42 @@ describe("personalStore working.md auto-migration & brief files", () => {
             (item) => item.id === "pt-snooze-redeliver",
           ),
         ).toBe(true);
+
+        // Verify readMemoryOverview returns guardrails, profile, lessons (global first), and state
+        yield* store.addNote({
+          target: "lesson",
+          scope: "t3code",
+          content: "先跑单测再提交",
+          reason: "避免回归",
+        });
+        const overview = yield* store.readMemoryOverview();
+        expect(overview.guardrails.length).toBeGreaterThan(0);
+        expect(overview.profile.length).toBeGreaterThan(0);
+        expect(overview.lessons[0]?.scope).toBe("global");
+        expect(overview.lessons.some((l) => l.scope === "t3code")).toBe(true);
+        expect(overview.state.version).toBe(1);
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("PersonalMemoryService.addNote records a kind='memory' activity row with reason", () =>
+    Effect.gen(function* () {
+      const memory = yield* PersonalMemoryService.PersonalMemoryService;
+      yield* memory.addNote({
+        target: "lesson",
+        scope: "ct-studio",
+        content: "不要在自动关闭规则外静默关掉 Inbox 条目",
+        reason: "用户在 Tracking 页纠偏",
+      });
+      const activities = yield* memory.listActivities({
+        kind: ["memory"],
+        includeNoop: true,
+      });
+      expect(activities.total).toBe(1);
+      expect(activities.items[0]?.outcome).toBe("acted");
+      expect(activities.items[0]?.scope).toBe("ct-studio");
+      expect(activities.items[0]?.reason).toBe("用户在 Tracking 页纠偏");
+      expect(activities.items[0]?.summary).toContain("不要在自动关闭规则外静默关掉");
+    }).pipe(Effect.provide(makeMcpTestLayer())),
   );
 });
 

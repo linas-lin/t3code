@@ -123,6 +123,8 @@ export interface ParsedReflectionOutput extends Omit<
   | "expectedBaseHashes"
   | "reflectedThreadIds"
 > {
+  readonly summary?: string | undefined;
+  readonly reason?: string | undefined;
   readonly workingClosures: ReadonlyArray<WorkingCloseDirective>;
   readonly hasContentChanges: boolean;
 }
@@ -765,6 +767,10 @@ export function buildIncrementalReflectionPrompt(params: {
   - **严格控制 \`priority="high"\`**：\`priority="high"\`（以及带 \`remindAt\` 的定时提醒）会持续显示在界面顶部提醒横幅直到用户手动处理，仅限紧急/必达提醒或用户明确要求强烈提醒的事项；常规待跟进统一使用 \`medium\`（次要参考用 \`low\`）。
 - \`<working_close id="W-xxx" status="done|dismissed" />\`
   - 若新对话表明下方某条 open working 已完成（\`done\`）或已取消/不再需要（\`dismissed\`），输出此标签关闭它。
+- \`<summary>...</summary>\`（可选）
+  - 用 1-2 句中文概括本次反思提炼或调整了什么；若无需更新记忆，可简述未发现需沉淀的新变化。
+- \`<reason>...</reason>\`（可选）
+  - 用 1 句中文说明为什么做出上述记忆更新（或为何无需更新）。
 
 ## 当前记忆快照
 <current_guardrails>
@@ -840,6 +846,10 @@ export function buildDailyCompactPrompt(params: {
   - 可输出多个（按 scope）；当某个 scope 的 lessons 存在重复、碎片化、相互冲突、纯代码常量/实现细节或异常格式（如 \`- # \` 嵌套标题）时，输出整理后的完整 Markdown（保留标题；每条单行且首句带清晰主题词，有日期标记的尽量保留）。无需调整的 scope 必须省略。
 - \`<working_close id="W-xxx" status="done|dismissed" />\`
   - 对明显已过期、重复、仅是常规进展流水账或已闭环的 \`open\` working 项输出关闭标签（已完成用 \`done\`，过期或冗余用 \`dismissed\`）。
+- \`<summary>...</summary>\`（可选）
+  - 用 1-2 句中文概括本次整理压缩了什么；若当前记忆已精炼无需调整，也可简述原因。
+- \`<reason>...</reason>\`（可选）
+  - 用 1 句中文说明为什么做出上述整理决定。
 
 ## 当前记忆快照
 <current_profile>
@@ -867,10 +877,14 @@ ${renderedWorking.text}
   };
 }
 
-function unwrapRawReflectionText(rawText: string): string {
+function unwrapRawReflectionEnvelope(rawText: string): {
+  readonly content: string;
+  readonly jsonSummary?: string | undefined;
+  readonly jsonReason?: string | undefined;
+} {
   let text = rawText.trim();
   if (text.length === 0) {
-    return "";
+    return { content: "" };
   }
 
   // Tolerate accidental outer markdown fence around XML tags or JSON.
@@ -879,24 +893,45 @@ function unwrapRawReflectionText(rawText: string): string {
     text = fenced[1].trim();
   }
 
-  // Tolerate double-wrapped JSON `{"transcription": "..."}`.
+  // Tolerate double-wrapped JSON `{"transcription": "...", "summary"?: "...", "reason"?: "..."}`.
   if (text.startsWith("{") && text.endsWith("}")) {
     try {
       const parsed: unknown = JSON.parse(text);
-      if (
-        parsed !== null &&
-        typeof parsed === "object" &&
-        "transcription" in parsed &&
-        typeof (parsed as { readonly transcription?: unknown }).transcription === "string"
-      ) {
-        return (parsed as { readonly transcription: string }).transcription.trim();
+      if (parsed !== null && typeof parsed === "object") {
+        const record = parsed as Record<string, unknown>;
+        const jsonSummary =
+          typeof record["summary"] === "string" && record["summary"].trim().length > 0
+            ? record["summary"].trim()
+            : undefined;
+        const jsonReason =
+          typeof record["reason"] === "string" && record["reason"].trim().length > 0
+            ? record["reason"].trim()
+            : undefined;
+        if (typeof record["transcription"] === "string") {
+          return {
+            content: record["transcription"].trim(),
+            ...(jsonSummary !== undefined ? { jsonSummary } : {}),
+            ...(jsonReason !== undefined ? { jsonReason } : {}),
+          };
+        }
+        if (jsonSummary !== undefined || jsonReason !== undefined) {
+          return {
+            content: "",
+            ...(jsonSummary !== undefined ? { jsonSummary } : {}),
+            ...(jsonReason !== undefined ? { jsonReason } : {}),
+          };
+        }
       }
     } catch {
       // Not valid JSON; proceed to XML tag extraction directly.
     }
   }
 
-  return text;
+  return { content: text };
+}
+
+function unwrapRawReflectionText(rawText: string): string {
+  return unwrapRawReflectionEnvelope(rawText).content;
 }
 
 function parseTagAttributes(rawAttributes: string): Readonly<Record<string, string>> {
@@ -963,12 +998,37 @@ function parseThreadIdsAttribute(raw: string | undefined): ReadonlyArray<string>
  * plus `workingClosures` for lossless status closure against existing working items.
  */
 export function parseReflectionOutput(rawText: string, nowIso: string): ParsedReflectionOutput {
-  const content = unwrapRawReflectionText(rawText);
+  const envelope = unwrapRawReflectionEnvelope(rawText);
+  const content = envelope.content;
   if (content.length === 0) {
     return {
+      ...(envelope.jsonSummary !== undefined ? { summary: envelope.jsonSummary } : {}),
+      ...(envelope.jsonReason !== undefined ? { reason: envelope.jsonReason } : {}),
       workingClosures: [],
       hasContentChanges: false,
     };
+  }
+
+  let summary: string | undefined = envelope.jsonSummary;
+  const summaryPattern = /<summary\b[^>]*>([\s\S]*?)<\/summary>/gi;
+  let summaryMatch = summaryPattern.exec(content);
+  while (summaryMatch !== null) {
+    const body = dedentBlock(summaryMatch[1] ?? "");
+    if (body.length > 0) {
+      summary = body;
+    }
+    summaryMatch = summaryPattern.exec(content);
+  }
+
+  let reason: string | undefined = envelope.jsonReason;
+  const reasonPattern = /<reason\b[^>]*>([\s\S]*?)<\/reason>/gi;
+  let reasonMatch = reasonPattern.exec(content);
+  while (reasonMatch !== null) {
+    const body = dedentBlock(reasonMatch[1] ?? "");
+    if (body.length > 0) {
+      reason = body;
+    }
+    reasonMatch = reasonPattern.exec(content);
   }
 
   let profile: string | undefined;
@@ -1065,6 +1125,8 @@ export function parseReflectionOutput(rawText: string, nowIso: string): ParsedRe
     workingClosures.length > 0;
 
   return {
+    ...(summary !== undefined ? { summary } : {}),
+    ...(reason !== undefined ? { reason } : {}),
     ...(profile !== undefined ? { profile } : {}),
     ...(lessonsAppend !== undefined ? { lessonsAppend } : {}),
     ...(lessonsReplace !== undefined ? { lessonsReplace } : {}),

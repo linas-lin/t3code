@@ -160,12 +160,13 @@ describe("searchSettings", () => {
     });
   });
 
-  it("finds Personal Agent in Labs and active/unread sidebar focus in Threads", () => {
-    expect(searchSettings("personal agent")[0]).toMatchObject({
+  it("finds Personal Agent in Personal settings and active/unread sidebar focus in Threads", () => {
+    const personalItem = searchSettings("personal agent")[0];
+    expect(personalItem).toMatchObject({
       id: "personal-agent",
-      to: "/settings/labs",
-      scope: "environment",
+      to: "/settings/personal",
     });
+    expect(personalItem?.scope).toBeUndefined();
     expect(searchSettings("active & unread")[0]).toMatchObject({
       id: "sidebar-focus-top",
       to: "/settings/threads",

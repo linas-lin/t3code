@@ -121,6 +121,84 @@ export const HeartbeatStatsSummary = Schema.Struct({
 });
 export type HeartbeatStatsSummary = typeof HeartbeatStatsSummary.Type;
 
+export const PersonalActivityKind = Schema.Literals([
+  "heartbeat",
+  "analyze",
+  "reflection",
+  "memory",
+]);
+export type PersonalActivityKind = typeof PersonalActivityKind.Type;
+
+export const PersonalActivityOutcome = Schema.Literals(["acted", "noop", "suppressed", "error"]);
+export type PersonalActivityOutcome = typeof PersonalActivityOutcome.Type;
+
+export interface PersonalActivityRefs {
+  readonly taskId?: string | undefined;
+  readonly threadId?: string | undefined;
+  readonly inboxItemIds?: ReadonlyArray<number> | undefined;
+  readonly detailPath?: string | undefined;
+  readonly heartbeatRunId?: number | undefined;
+}
+
+export const PersonalActivityRecord = Schema.Struct({
+  id: Schema.Number,
+  createdAt: Schema.String,
+  kind: PersonalActivityKind,
+  outcome: PersonalActivityOutcome,
+  title: Schema.String,
+  summary: Schema.String,
+  reason: Schema.String,
+  scope: Schema.String,
+  contextJson: Schema.NullOr(Schema.String),
+  refsJson: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+  inputTokens: Schema.Number,
+  outputTokens: Schema.Number,
+  durationMs: Schema.Number,
+  error: Schema.NullOr(Schema.String),
+});
+export type PersonalActivityRecord = typeof PersonalActivityRecord.Type;
+
+export interface PersonalActivityInput {
+  readonly createdAt?: string | undefined;
+  readonly kind: PersonalActivityKind;
+  readonly outcome: PersonalActivityOutcome;
+  readonly title: string;
+  readonly summary: string;
+  readonly reason: string;
+  readonly scope?: string | null | undefined;
+  readonly contextJson?: string | null | undefined;
+  readonly refsJson?: string | null | undefined;
+  readonly model?: string | null | undefined;
+  readonly inputTokens?: number | undefined;
+  readonly outputTokens?: number | undefined;
+  readonly durationMs?: number | undefined;
+  readonly error?: string | null | undefined;
+}
+
+export interface PersonalActivityListFilter {
+  readonly kind?: ReadonlyArray<PersonalActivityKind> | undefined;
+  readonly outcome?: ReadonlyArray<PersonalActivityOutcome> | undefined;
+  readonly includeNoop?: boolean | undefined;
+  readonly scope?: string | null | undefined;
+  readonly limit?: number | undefined;
+  readonly beforeId?: number | undefined;
+  readonly nowIso?: string | undefined;
+}
+
+export interface PersonalActivityListResult {
+  readonly items: ReadonlyArray<PersonalActivityRecord>;
+  readonly total: number;
+  readonly nextBeforeId: number | null;
+}
+
+export interface PersonalMemoryOverview {
+  readonly guardrails: string;
+  readonly profile: string;
+  readonly lessons: ReadonlyArray<{ readonly scope: string; readonly content: string }>;
+  readonly state: PersonalState;
+}
+
 export const ThreadReflectionCursor = Schema.Struct({
   lastMessageCount: Schema.Number,
   lastUpdatedAt: Schema.String,
@@ -197,6 +275,7 @@ export interface AddNoteInput {
   readonly expiresAt?: string | null | undefined;
   readonly remindAt?: string | null | undefined;
   readonly sourceThreadId?: string | null | undefined;
+  readonly reason?: string | undefined;
 }
 
 export interface AddNoteResult {

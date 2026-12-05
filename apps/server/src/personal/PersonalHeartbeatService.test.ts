@@ -2,6 +2,7 @@ import { it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
   ProjectId,
+  RunId,
   ThreadId,
   type OrchestrationV2ConversationMessage,
   type Project,
@@ -22,9 +23,13 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import {
+  DEFAULT_ANALYSIS_TIMEOUT_MS,
+  MAX_ANALYSIS_TIMEOUT_MS,
+  MIN_ANALYSIS_TIMEOUT_MS,
   PersonalHeartbeatService,
   layerTaskTriggerHook,
   makeLayer,
+  parseHeartbeatTriageOutput,
   type HeartbeatTickResult,
 } from "./PersonalHeartbeatService.ts";
 import * as PersonalMemoryService from "./PersonalMemoryService.ts";
@@ -159,6 +164,11 @@ interface HarnessOptions {
   }>;
   readonly analysisResponseText?: string;
   readonly analysisLaunchError?: string;
+  readonly analysisTimedOut?: boolean;
+  readonly analysisWaitError?: string;
+  readonly interruptThreadError?: string;
+  readonly interruptThreadResultType?: "interrupt_requested" | "already_terminal" | "no_active_run";
+  readonly analysisTimeoutMs?: number;
   readonly driftCheckMinIntervalMs?: number;
   readonly driftNudgeCooldownMs?: number;
 }
@@ -193,6 +203,7 @@ function makeHarness(options: HarnessOptions = {}) {
   }> = [];
   const launchedAnalyses: Array<{
     readonly threadId: ThreadId;
+    readonly runId: RunId;
     readonly messageId: string;
     readonly prompt: string;
     readonly projectId: ProjectId;
@@ -203,6 +214,13 @@ function makeHarness(options: HarnessOptions = {}) {
     };
   }> = [];
   const settledThreadIds: Array<ThreadId> = [];
+  const interruptedThreadIds: Array<ThreadId> = [];
+  const interruptedCalls: Array<{
+    readonly threadId: ThreadId;
+    readonly runId?: RunId | undefined;
+  }> = [];
+  const forceStoppedThreadIds: Array<ThreadId> = [];
+  const deletedThreadIds: Array<ThreadId> = [];
 
   const analysisThreads = new Map<
     ThreadId,
@@ -333,11 +351,35 @@ function makeHarness(options: HarnessOptions = {}) {
         })),
       ),
     waitForThread: (input: { readonly threadId: ThreadId }) =>
-      Effect.succeed({
-        threadId: input.threadId,
-        timedOut: false,
-        resultRun: { status: "completed" as const },
-        run: { status: "completed" as const },
+      Effect.suspend(() => {
+        if (options.analysisWaitError) {
+          return Effect.fail({ message: options.analysisWaitError });
+        }
+        return Effect.succeed({
+          threadId: input.threadId,
+          timedOut: options.analysisTimedOut === true,
+          resultRun: { status: "completed" as const },
+          run: { status: "completed" as const },
+        });
+      }),
+    interruptThread: (input: { readonly threadId: ThreadId; readonly runId?: RunId | undefined }) =>
+      Effect.suspend(() => {
+        interruptedThreadIds.push(input.threadId);
+        interruptedCalls.push({ threadId: input.threadId, runId: input.runId });
+        if (options.interruptThreadError) {
+          return Effect.fail({ message: options.interruptThreadError });
+        }
+        return Effect.succeed({
+          type: options.interruptThreadResultType ?? "interrupt_requested",
+        });
+      }),
+    forceStopThread: (input: { readonly threadId: ThreadId }) =>
+      Effect.sync(() => {
+        forceStoppedThreadIds.push(input.threadId);
+      }),
+    deleteThread: (input: { readonly threadId: ThreadId }) =>
+      Effect.sync(() => {
+        deletedThreadIds.push(input.threadId);
       }),
     settleThread: (input: { readonly threadId: ThreadId }) =>
       Effect.sync(() => {
@@ -364,8 +406,10 @@ function makeHarness(options: HarnessOptions = {}) {
         if (options.analysisLaunchError) {
           return Effect.fail({ message: options.analysisLaunchError });
         }
+        const runId = RunId.make(`run-${input.threadId}`);
         launchedAnalyses.push({
           threadId: input.threadId,
+          runId,
           messageId: String(input.initialMessage.messageId),
           prompt: input.initialMessage.text,
           projectId: input.projectId,
@@ -393,7 +437,12 @@ function makeHarness(options: HarnessOptions = {}) {
             },
           ],
         });
-        return Effect.succeed({ threadId: input.threadId });
+        return Effect.succeed({
+          threadId: input.threadId,
+          projection: {
+            runs: [{ id: runId }],
+          },
+        });
       }),
   } as unknown as ThreadLaunchService.ThreadLaunchService["Service"]);
 
@@ -405,6 +454,9 @@ function makeHarness(options: HarnessOptions = {}) {
     enableScheduler: false,
     inboxBridge: makeFakeInboxBridge(inboxState),
     now: getNowMs,
+    ...(options.analysisTimeoutMs !== undefined
+      ? { analysisTimeoutMs: options.analysisTimeoutMs }
+      : {}),
     ...(options.driftCheckMinIntervalMs !== undefined
       ? { driftCheckMinIntervalMs: options.driftCheckMinIntervalMs }
       : {}),
@@ -437,6 +489,10 @@ function makeHarness(options: HarnessOptions = {}) {
     triageModels,
     launchedAnalyses,
     settledThreadIds,
+    interruptedThreadIds,
+    interruptedCalls,
+    forceStoppedThreadIds,
+    deletedThreadIds,
     projMain,
     setNowMs,
     setActiveThreads,
@@ -1147,6 +1203,420 @@ describe("PersonalHeartbeatService", () => {
         const emptyTick = yield* heartbeat.runHeartbeatNow();
         expect(emptyTick.outcome).toBe("triage");
         expect(emptyTick.error).toBeUndefined();
+      }).pipe(Effect.provide(h.fullLayer));
+    },
+  );
+
+  it.effect(
+    "records heartbeat and analyze activity rows with optional summary/reason, fallback synthesis, suppressed, and error states",
+    () => {
+      const h = makeHarness({
+        activeHumanThreads: [
+          {
+            id: ThreadId.make("human-focus-act"),
+            projectId: ProjectId.make("proj-t3code"),
+            title: "开发 Personal Agent 追踪页",
+            branch: "linas-lab",
+            updatedAtMs: Date.parse("2026-04-20T11:55:00.000Z"),
+            userText: "正在实现 activity log 与追踪面板",
+          },
+        ],
+      });
+      return Effect.gen(function* () {
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+        const heartbeat = yield* PersonalHeartbeatService;
+
+        // Parse helper unit checks (backward-compatible + optional summary/reason/per-action reason)
+        const parsed = parseHeartbeatTriageOutput(
+          JSON.stringify({
+            summary: "推送了一条重点 PR 提醒并安排了后台分析。",
+            reason: "该 PR 涉及线上支付超时修复，需尽快关注。",
+            pushInbox: [
+              {
+                kind: "reminder",
+                title: "关注 PR #501",
+                summary: "支付超时修复待 review",
+                reason: "P0 线上回归相关",
+              },
+            ],
+            queueAnalyze: [
+              {
+                title: "后台预分析 PR #501",
+                scope: "t3code",
+                reason: "提前整理 diff 风险",
+              },
+            ],
+          }),
+        );
+        expect(parsed).not.toBeNull();
+        expect(parsed?.summary).toBe("推送了一条重点 PR 提醒并安排了后台分析。");
+        expect(parsed?.reason).toBe("该 PR 涉及线上支付超时修复，需尽快关注。");
+        expect(parsed?.pushInbox[0]?.reason).toBe("P0 线上回归相关");
+        expect(parsed?.queueAnalyze[0]?.reason).toBe("提前整理 diff 风险");
+
+        const legacyParsed = parseHeartbeatTriageOutput(JSON.stringify({ digests: [] }));
+        expect(legacyParsed).not.toBeNull();
+        expect(legacyParsed?.summary).toBeUndefined();
+        expect(legacyParsed?.reason).toBeUndefined();
+
+        // 1. Noop fast-path -> outcome: "noop" (mark drift check as recently run so fast-path triggers)
+        yield* memory.setKv("heartbeat_last_drift_check_at", "2026-04-20T11:55:00.000Z");
+        const noopTick = yield* heartbeat.runHeartbeatNow();
+        expect(noopTick.outcome).toBe("noop");
+        const afterNoop = yield* memory.listActivities({ kind: ["heartbeat"], includeNoop: true });
+        expect(afterNoop.total).toBe(1);
+        expect(afterNoop.items[0]?.outcome).toBe("noop");
+        expect(afterNoop.items[0]?.summary.length).toBeGreaterThan(0);
+        const noopCtx = JSON.parse(afterNoop.items[0]?.contextJson ?? "{}") as {
+          readonly activeFocusThreads?: ReadonlyArray<{ readonly title: string }>;
+        };
+        expect(noopCtx.activeFocusThreads?.[0]?.title).toBe("开发 Personal Agent 追踪页");
+
+        // 2. Acted triage + Capability B analyze success -> heartbeat(acted) + analyze(acted)
+        h.inboxState.externalItems.push(
+          makeInboxItem({
+            id: 901,
+            source: "github-assist",
+            title: "PR #501 payment timeout",
+            updatedAt: "2026-04-20T12:01:00.000Z",
+          }),
+        );
+        h.triageQueue.push(
+          JSON.stringify({
+            summary: "针对 PR #501 推送了提醒并触发了后台预分析。",
+            reason: "新增一条高优先级 PR 动态。",
+            pushInbox: [
+              {
+                kind: "reminder",
+                title: "跟进 PR #501",
+                summary: "支付超时相关改动",
+                reason: "高优先级线上相关",
+              },
+            ],
+            queueAnalyze: [
+              {
+                title: "深度分析 PR #501",
+                scope: "t3code",
+                priority: "high",
+                reason: "预先梳理风险点",
+              },
+            ],
+          }),
+        );
+        const actedTick = yield* heartbeat.runHeartbeatNow();
+        expect(actedTick.outcome).toBe("analyzed");
+
+        const allActs = yield* memory.listActivities({ includeNoop: true });
+        const hbActed = allActs.items.find((r) => r.kind === "heartbeat" && r.outcome === "acted");
+        const analyzeActed = allActs.items.find(
+          (r) => r.kind === "analyze" && r.outcome === "acted",
+        );
+        expect(hbActed?.summary).toBe("针对 PR #501 推送了提醒并触发了后台预分析。");
+        expect(hbActed?.reason).toBe("新增一条高优先级 PR 动态。");
+        const hbRefs = JSON.parse(hbActed?.refsJson ?? "{}") as {
+          readonly inboxItemIds?: ReadonlyArray<number>;
+        };
+        expect(hbRefs.inboxItemIds).toEqual([901]);
+        expect(analyzeActed?.title).toContain("深度分析 PR #501");
+        expect(analyzeActed?.reason).toBe("预先梳理风险点");
+        const analyzeRefs = JSON.parse(analyzeActed?.refsJson ?? "{}") as {
+          readonly taskId?: string;
+          readonly threadId?: string;
+          readonly detailPath?: string;
+        };
+        expect(analyzeRefs.taskId).toBeTruthy();
+        expect(analyzeRefs.threadId).toBe(h.launchedAnalyses[0]?.threadId);
+        expect(analyzeRefs.detailPath).toBeTruthy();
+
+        // 3. Suppressed triage (model only attempts blocked auto-close on a pinned/action item, without summary/reason -> fallback Chinese synthesis)
+        h.inboxState.externalItems.push(
+          makeInboxItem({
+            id: 902,
+            source: "slack-assist",
+            lane: "action",
+            priority: "high",
+            pinned: true,
+            title: "重要审批勿自动关闭",
+            updatedAt: "2026-04-20T12:02:00.000Z",
+          }),
+        );
+        h.triageQueue.push(
+          JSON.stringify({
+            autoClose: [{ inboxItemId: 902, action: "done", reason: "尝试自动关闭" }],
+          }),
+        );
+        const suppressedTick = yield* heartbeat.runHeartbeatNow();
+        expect(suppressedTick.blockedAutoCloseCount).toBe(1);
+        const suppressedList = yield* memory.listActivities({
+          kind: ["heartbeat"],
+          outcome: ["suppressed"],
+          includeNoop: true,
+        });
+        expect(suppressedList.total).toBe(1);
+        expect(suppressedList.items[0]?.summary).toContain("未对外生效");
+        expect(suppressedList.items[0]?.reason).toContain("保护规则");
+
+        // 4. Error triage (invalid JSON from model) -> outcome: "error"
+        h.inboxState.externalItems.push(
+          makeInboxItem({
+            id: 903,
+            source: "github-assist",
+            title: "Malformed response trigger",
+            updatedAt: "2026-04-20T12:03:00.000Z",
+          }),
+        );
+        h.triageQueue.push("{not-valid-json");
+        const errorTick = yield* heartbeat.runHeartbeatNow();
+        expect(errorTick.outcome).toBe("error");
+        const errList = yield* memory.listActivities({
+          kind: ["heartbeat"],
+          outcome: ["error"],
+          includeNoop: true,
+        });
+        expect(errList.total).toBe(1);
+        expect(errList.items[0]?.error).toBeTruthy();
+      }).pipe(Effect.provide(h.fullLayer));
+    },
+  );
+
+  it.effect("persists and validates analysisTimeoutMs config with options fallback", () => {
+    const h = makeHarness({ analysisTimeoutMs: 240_000 });
+    return Effect.gen(function* () {
+      const heartbeat = yield* PersonalHeartbeatService;
+
+      // Default falls back to options.analysisTimeoutMs when KV is unset
+      const initial = yield* heartbeat.getConfig();
+      expect(initial.analysisTimeoutMs).toBe(240_000);
+      expect(DEFAULT_ANALYSIS_TIMEOUT_MS).toBe(180_000);
+
+      // Valid update persists to KV
+      const updated = yield* heartbeat.updateConfig({ analysisTimeoutMs: 300_000 });
+      expect(updated.analysisTimeoutMs).toBe(300_000);
+      const reread = yield* heartbeat.getConfig();
+      expect(reread.analysisTimeoutMs).toBe(300_000);
+
+      // Out-of-range values fail cleanly
+      const tooLow = yield* Effect.exit(
+        heartbeat.updateConfig({ analysisTimeoutMs: MIN_ANALYSIS_TIMEOUT_MS - 1 }),
+      );
+      expect(tooLow._tag).toBe("Failure");
+      const tooHigh = yield* Effect.exit(
+        heartbeat.updateConfig({ analysisTimeoutMs: MAX_ANALYSIS_TIMEOUT_MS + 1 }),
+      );
+      expect(tooHigh._tag).toBe("Failure");
+    }).pipe(Effect.provide(h.fullLayer));
+  });
+
+  it.effect(
+    "interrupts orphan analyze thread on timeout with runId, handles already_terminal without forceStopThread, and falls back only on error",
+    () => {
+      const hTimeout = makeHarness({ analysisTimedOut: true });
+      const hAlreadyTerminal = makeHarness({
+        analysisTimedOut: true,
+        interruptThreadResultType: "already_terminal",
+      });
+      const hFallback = makeHarness({
+        analysisTimedOut: true,
+        interruptThreadError: "interrupt rpc timeout",
+      });
+      return Effect.gen(function* () {
+        // Case A: interruptThread succeeds with interrupt_requested and receives launched runId
+        yield* Effect.gen(function* () {
+          const memory = yield* PersonalMemoryService.PersonalMemoryService;
+          const heartbeat = yield* PersonalHeartbeatService;
+          const task = yield* memory.upsertTask({
+            source: "user",
+            title: "超时中断测试任务",
+            scope: "t3code",
+            triggerMode: "on_chat",
+            actionKind: "analyze",
+            priority: "high",
+          });
+
+          const res = yield* heartbeat.triggerTaskAnalysis({
+            taskId: task.id,
+            reason: "手动触发超时验证",
+            force: true,
+          });
+          expect(res.triggered).toBe(true);
+          expect(res.status).toBe("pending");
+          expect(hTimeout.launchedAnalyses).toHaveLength(1);
+          const launched = hTimeout.launchedAnalyses[0]!;
+          expect(res.analysisThreadId).toBe(launched.threadId);
+          expect(hTimeout.interruptedCalls).toEqual([
+            { threadId: launched.threadId, runId: launched.runId },
+          ]);
+          expect(hTimeout.forceStoppedThreadIds).toEqual([]);
+          expect(hTimeout.deletedThreadIds).toEqual([]);
+
+          const acts = yield* memory.listActivities({
+            kind: ["analyze"],
+            outcome: ["error"],
+            includeNoop: true,
+          });
+          expect(acts.total).toBe(1);
+          expect(acts.items[0]?.title).toContain("后台分析超时");
+          expect(acts.items[0]?.summary).toContain("已发送中断请求");
+          const ctx = JSON.parse(acts.items[0]?.contextJson ?? "{}") as {
+            readonly cleanupOutcome?: string;
+          };
+          expect(ctx.cleanupOutcome).toBe("interrupt_requested");
+          const refs = JSON.parse(acts.items[0]?.refsJson ?? "{}") as {
+            readonly taskId?: string;
+            readonly threadId?: string;
+          };
+          expect(refs.taskId).toBe(task.id);
+          expect(refs.threadId).toBe(launched.threadId);
+        }).pipe(Effect.provide(hTimeout.fullLayer));
+
+        // Case B: interruptThread returns already_terminal -> does NOT call forceStopThread and reports already_terminal
+        yield* Effect.gen(function* () {
+          const memory = yield* PersonalMemoryService.PersonalMemoryService;
+          const heartbeat = yield* PersonalHeartbeatService;
+          const task = yield* memory.upsertTask({
+            source: "user",
+            title: "已终止超时测试任务",
+            scope: "t3code",
+            triggerMode: "on_chat",
+            actionKind: "analyze",
+          });
+
+          const res = yield* heartbeat.triggerTaskAnalysis({
+            taskId: task.id,
+            force: true,
+          });
+          expect(res.triggered).toBe(true);
+          expect(res.status).toBe("pending");
+          const launched = hAlreadyTerminal.launchedAnalyses[0]!;
+          expect(hAlreadyTerminal.interruptedCalls).toEqual([
+            { threadId: launched.threadId, runId: launched.runId },
+          ]);
+          expect(hAlreadyTerminal.forceStoppedThreadIds).toEqual([]);
+          expect(hAlreadyTerminal.deletedThreadIds).toEqual([]);
+
+          const acts = yield* memory.listActivities({
+            kind: ["analyze"],
+            outcome: ["error"],
+            includeNoop: true,
+          });
+          expect(acts.total).toBe(1);
+          expect(acts.items[0]?.summary).toContain("等待结束时该运行已终止");
+          const ctx = JSON.parse(acts.items[0]?.contextJson ?? "{}") as {
+            readonly cleanupOutcome?: string;
+          };
+          expect(ctx.cleanupOutcome).toBe("already_terminal");
+        }).pipe(Effect.provide(hAlreadyTerminal.fullLayer));
+
+        // Case C: interruptThread fails -> falls back to forceStopThread without masking failAnalysis
+        yield* Effect.gen(function* () {
+          const memory = yield* PersonalMemoryService.PersonalMemoryService;
+          const heartbeat = yield* PersonalHeartbeatService;
+          const task = yield* memory.upsertTask({
+            source: "user",
+            title: "兜底强停测试任务",
+            scope: "t3code",
+            triggerMode: "on_chat",
+            actionKind: "analyze",
+          });
+
+          const res = yield* heartbeat.triggerTaskAnalysis({
+            taskId: task.id,
+            force: true,
+          });
+          expect(res.triggered).toBe(true);
+          expect(res.status).toBe("pending");
+          const launched = hFallback.launchedAnalyses[0]!;
+          expect(res.analysisThreadId).toBe(launched.threadId);
+          expect(hFallback.interruptedCalls).toEqual([
+            { threadId: launched.threadId, runId: launched.runId },
+          ]);
+          expect(hFallback.forceStoppedThreadIds).toEqual([launched.threadId]);
+          expect(hFallback.deletedThreadIds).toEqual([]);
+
+          const acts = yield* memory.listActivities({
+            kind: ["analyze"],
+            outcome: ["error"],
+            includeNoop: true,
+          });
+          expect(acts.total).toBe(1);
+          expect(acts.items[0]?.summary).toContain("已尝试强制停止");
+          const ctx = JSON.parse(acts.items[0]?.contextJson ?? "{}") as {
+            readonly cleanupOutcome?: string;
+          };
+          expect(ctx.cleanupOutcome).toBe("force_stopped");
+        }).pipe(Effect.provide(hFallback.fullLayer));
+      });
+    },
+  );
+
+  it.effect(
+    "does not double-count analyze budget across multiple queued tasks within the same heartbeat tick",
+    () => {
+      const h = makeHarness({});
+      return Effect.gen(function* () {
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+        const heartbeat = yield* PersonalHeartbeatService;
+        yield* heartbeat.updateConfig({ dailyAnalyzeLimit: 3 });
+
+        const task1 = yield* memory.upsertTask({
+          source: "user",
+          title: "同轮预算任务 1",
+          scope: "t3code",
+          triggerMode: "auto",
+          actionKind: "analyze",
+          priority: "high",
+        });
+        const task2 = yield* memory.upsertTask({
+          source: "user",
+          title: "同轮预算任务 2",
+          scope: "t3code",
+          triggerMode: "auto",
+          actionKind: "analyze",
+          priority: "high",
+        });
+        const task3 = yield* memory.upsertTask({
+          source: "user",
+          title: "同轮预算任务 3",
+          scope: "t3code",
+          triggerMode: "auto",
+          actionKind: "analyze",
+          priority: "high",
+        });
+        const task4 = yield* memory.upsertTask({
+          source: "user",
+          title: "同轮预算任务 4",
+          scope: "t3code",
+          triggerMode: "auto",
+          actionKind: "analyze",
+          priority: "high",
+        });
+
+        h.triageQueue.push(
+          JSON.stringify({
+            autoClose: [],
+            digests: [],
+            queueAnalyze: [
+              { taskId: task1.id, title: task1.title, reason: "第 1 个任务" },
+              { taskId: task2.id, title: task2.title, reason: "第 2 个任务" },
+              { taskId: task3.id, title: task3.title, reason: "第 3 个任务" },
+              { taskId: task4.id, title: task4.title, reason: "第 4 个任务（应超限被抑制）" },
+            ],
+            reminders: [],
+          }),
+        );
+
+        const tick = yield* heartbeat.runHeartbeatNow({ force: true });
+        expect(tick.analyzedTasksCount).toBe(3);
+        expect(h.launchedAnalyses).toHaveLength(3);
+
+        const refreshed1 = yield* memory.getTask(task1.id);
+        const refreshed2 = yield* memory.getTask(task2.id);
+        const refreshed3 = yield* memory.getTask(task3.id);
+        const refreshed4 = yield* memory.getTask(task4.id);
+        expect(refreshed1?.status).toBe("ready");
+        expect(refreshed2?.status).toBe("ready");
+        expect(refreshed3?.status).toBe("ready");
+        expect(refreshed4?.status).toBe("pending");
       }).pipe(Effect.provide(h.fullLayer));
     },
   );

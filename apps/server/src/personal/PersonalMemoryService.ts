@@ -5,6 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -22,7 +23,13 @@ import type {
   HeartbeatStatsSummary,
   MemorySearchInput,
   MemorySearchMatch,
+  PersonalActivityInput,
+  PersonalActivityListFilter,
+  PersonalActivityListResult,
+  PersonalActivityRecord,
+  PersonalActivityRefs,
   PersonalContextBuildInput,
+  PersonalMemoryOverview,
   PersonalState,
   PersonalStoreError,
   PersonalTask,
@@ -35,6 +42,8 @@ import type {
   WorkingItem,
   WorkingUpdateAction,
 } from "./personalTypes.ts";
+
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 export interface PersonalMemoryServiceShape {
   /** Returns whether Personal Agent is enabled in server settings (defaults to false). */
@@ -89,6 +98,13 @@ export interface PersonalMemoryServiceShape {
     nowIso?: string,
     recentLimit?: number,
   ) => Effect.Effect<HeartbeatStatsSummary, PersonalStoreError>;
+  readonly recordActivity: (
+    input: PersonalActivityInput,
+  ) => Effect.Effect<PersonalActivityRecord, PersonalStoreError>;
+  readonly listActivities: (
+    filter?: PersonalActivityListFilter,
+  ) => Effect.Effect<PersonalActivityListResult, PersonalStoreError>;
+  readonly readMemoryOverview: () => Effect.Effect<PersonalMemoryOverview, PersonalStoreError>;
   readonly getKv: (key: string) => Effect.Effect<string | null, PersonalStoreError>;
   readonly setKv: (key: string, value: string) => Effect.Effect<void, PersonalStoreError>;
   readonly writeTaskBriefFile: (
@@ -258,6 +274,38 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const result = yield* store.addNote(input);
         initialized = true;
+        const targetLabel =
+          input.target === "guardrails"
+            ? "规则红线"
+            : input.target === "profile"
+              ? "个人画像"
+              : input.target === "lesson"
+                ? "经验教训"
+                : "待办事项";
+        const snippet = input.content.trim().replace(/\s+/g, " ");
+        const summaryText = snippet.length > 160 ? `${snippet.slice(0, 159)}…` : snippet;
+        const refs: PersonalActivityRefs = {
+          ...(result.workingItem !== undefined ? { taskId: result.workingItem.id } : {}),
+          ...(input.sourceThreadId ? { threadId: input.sourceThreadId } : {}),
+        };
+        const hasRefs = Object.keys(refs).length > 0;
+        yield* store
+          .recordActivity({
+            kind: "memory",
+            outcome: "acted",
+            title: `记录${targetLabel}（${result.scope}）`,
+            summary: summaryText || `已写入${targetLabel}`,
+            reason: input.reason?.trim() || `写入 ${input.target} 记忆`,
+            scope: result.scope,
+            contextJson: encodeUnknownJson({
+              target: input.target,
+              scope: result.scope,
+              path: result.path,
+              redactedCount: result.redactedCount,
+            }),
+            refsJson: hasRefs ? encodeUnknownJson(refs) : null,
+          })
+          .pipe(Effect.ignore);
         return result;
       }),
     );
@@ -377,6 +425,30 @@ const make = Effect.gen(function* () {
     return yield* store.getHeartbeatStats(nowIso, recentLimit);
   });
 
+  const recordActivity = Effect.fn("PersonalMemoryService.recordActivity")(function* (
+    input: PersonalActivityInput,
+  ) {
+    return yield* writeLock.withPermit(
+      Effect.gen(function* () {
+        const result = yield* store.recordActivity(input);
+        initialized = true;
+        return result;
+      }),
+    );
+  });
+
+  const listActivities = Effect.fn("PersonalMemoryService.listActivities")(function* (
+    filter?: PersonalActivityListFilter,
+  ) {
+    yield* ensureReady();
+    return yield* store.listActivities(filter);
+  });
+
+  const readMemoryOverview = Effect.fn("PersonalMemoryService.readMemoryOverview")(function* () {
+    yield* ensureReady();
+    return yield* store.readMemoryOverview();
+  });
+
   const getKv = Effect.fn("PersonalMemoryService.getKv")(function* (key: string) {
     yield* ensureReady();
     return yield* store.getKv(key);
@@ -485,6 +557,9 @@ const make = Effect.gen(function* () {
     listDueAutoTasks,
     recordHeartbeatRun,
     getHeartbeatStats,
+    recordActivity,
+    listActivities,
+    readMemoryOverview,
     getKv,
     setKv,
     writeTaskBriefFile,

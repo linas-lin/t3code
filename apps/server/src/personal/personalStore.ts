@@ -39,6 +39,11 @@ import {
   type HeartbeatStatsSummary,
   type MemorySearchInput,
   type MemorySearchMatch,
+  type PersonalActivityInput,
+  type PersonalActivityListFilter,
+  type PersonalActivityListResult,
+  type PersonalActivityRecord,
+  type PersonalMemoryOverview,
   type PersonalTask,
   type PersonalTaskListFilter,
   type PersonalTaskPatchInput,
@@ -823,6 +828,13 @@ export interface PersonalStore {
     nowIso?: string,
     recentLimit?: number,
   ) => Effect.Effect<HeartbeatStatsSummary, PersonalStoreError>;
+  readonly recordActivity: (
+    input: PersonalActivityInput,
+  ) => Effect.Effect<PersonalActivityRecord, PersonalStoreError>;
+  readonly listActivities: (
+    filter?: PersonalActivityListFilter,
+  ) => Effect.Effect<PersonalActivityListResult, PersonalStoreError>;
+  readonly readMemoryOverview: () => Effect.Effect<PersonalMemoryOverview, PersonalStoreError>;
   readonly getKv: (key: string) => Effect.Effect<string | null, PersonalStoreError>;
   readonly setKv: (key: string, value: string) => Effect.Effect<void, PersonalStoreError>;
   readonly writeTaskBriefFile: (
@@ -1671,6 +1683,56 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     );
   });
 
+  const recordActivity = Effect.fn("personalStore.recordActivity")(function* (
+    input: PersonalActivityInput,
+  ) {
+    yield* ensureInitialized();
+    const nowIso = yield* nowIsoString();
+    return yield* withTaskDb("recordActivity", (db) => db.recordActivity(input, nowIso));
+  });
+
+  const listActivities = Effect.fn("personalStore.listActivities")(function* (
+    filter?: PersonalActivityListFilter,
+  ) {
+    yield* ensureInitialized();
+    const nowIso = filter?.nowIso ?? (yield* nowIsoString());
+    return yield* withTaskDb("listActivities", (db) => db.listActivities({ ...filter, nowIso }));
+  });
+
+  const readMemoryOverview = Effect.fn("personalStore.readMemoryOverview")(function* () {
+    yield* ensureInitialized();
+    const [guardrails, profile, state, lessonScopes] = yield* Effect.all(
+      [
+        readTextFileIfExists(paths.guardrailsPath, "readGuardrails"),
+        readTextFileIfExists(paths.profilePath, "readProfile"),
+        readStateRaw(),
+        listLessons(),
+      ],
+      { concurrency: "unbounded" },
+    );
+
+    const lessons = yield* Effect.forEach(
+      lessonScopes,
+      (scope) =>
+        readTextFileIfExists(lessonFilePath(paths, scope, path), "readLesson").pipe(
+          Effect.map((content) => ({ scope, content })),
+        ),
+      { concurrency: "unbounded" },
+    );
+    const sortedLessons = [...lessons].sort((a, b) => {
+      if (a.scope === GLOBAL_MEMORY_SCOPE && b.scope !== GLOBAL_MEMORY_SCOPE) return -1;
+      if (b.scope === GLOBAL_MEMORY_SCOPE && a.scope !== GLOBAL_MEMORY_SCOPE) return 1;
+      return a.scope.localeCompare(b.scope);
+    });
+
+    return {
+      guardrails,
+      profile,
+      lessons: sortedLessons,
+      state,
+    } satisfies PersonalMemoryOverview;
+  });
+
   const getKv = Effect.fn("personalStore.getKv")(function* (key: string) {
     yield* ensureInitialized();
     return yield* withTaskDb("getKv", (db) => db.getKv(key));
@@ -2286,6 +2348,9 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     listDueAutoTasks,
     recordHeartbeatRun,
     getHeartbeatStats,
+    recordActivity,
+    listActivities,
+    readMemoryOverview,
     getKv,
     setKv,
     writeTaskBriefFile,

@@ -120,6 +120,9 @@ const makeMemoryStub = (
   isThreadOptOut: () => Effect.die("unexpected isThreadOptOut"),
   readState: () => Effect.die("unexpected readState"),
   updateState: () => Effect.die("unexpected updateState"),
+  readMemoryOverview: () => Effect.die("unexpected readMemoryOverview"),
+  recordActivity: () => Effect.die("unexpected recordActivity"),
+  listActivities: () => Effect.die("unexpected listActivities"),
   readSnapshotForReflection: () => Effect.die("unexpected readSnapshotForReflection"),
   applyReflectionUpdates: () => Effect.die("unexpected applyReflectionUpdates"),
 });

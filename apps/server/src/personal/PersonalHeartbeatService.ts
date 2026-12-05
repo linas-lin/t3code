@@ -6,6 +6,7 @@ import {
   type ModelSelection,
   type OrchestrationV2ConversationMessage,
   type Project,
+  type RunId,
 } from "@t3tools/contracts";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import * as Cause from "effect/Cause";
@@ -47,6 +48,8 @@ import { GLOBAL_MEMORY_SCOPE, normalizeMemoryScope, toProjectSlug } from "./pers
 import { sanitizePersonalText } from "./personalSanitizer.ts";
 import type {
   HeartbeatOutcome,
+  PersonalActivityOutcome,
+  PersonalActivityRefs,
   PersonalState,
   PersonalTask,
   PersonalTaskActionKind,
@@ -59,7 +62,9 @@ const DEFAULT_HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
 const DEFAULT_DAILY_ANALYZE_LIMIT = 10;
 const DEFAULT_DRIFT_CHECK_MIN_INTERVAL_MS = 30 * 60 * 1000;
 const DEFAULT_DRIFT_NUDGE_COOLDOWN_MS = 4 * 60 * 60 * 1000;
-const DEFAULT_ANALYSIS_TIMEOUT_MS = 3 * 60 * 1000;
+export const DEFAULT_ANALYSIS_TIMEOUT_MS = 180_000;
+export const MIN_ANALYSIS_TIMEOUT_MS = 30_000;
+export const MAX_ANALYSIS_TIMEOUT_MS = 900_000;
 export const MIN_HEARTBEAT_INTERVAL_MS = 30_000;
 export const MAX_HEARTBEAT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const MAX_DAILY_ANALYZE_LIMIT = 100;
@@ -68,6 +73,7 @@ const MAX_PREPARED_BRIEF_CHARS = 480;
 const KV_CONFIG_AUTO_TRIAGE_MODE = "heartbeat_auto_triage_mode";
 const KV_CONFIG_INTERVAL_MS = "heartbeat_interval_ms";
 const KV_CONFIG_DAILY_ANALYZE_LIMIT = "heartbeat_daily_analyze_limit";
+const KV_CONFIG_ANALYSIS_TIMEOUT_MS = "heartbeat_analysis_timeout_ms";
 const KV_INBOX_CURSOR = "heartbeat_inbox_cursor";
 const KV_LAST_FOCUS_SIGNATURE = "heartbeat_last_focus_signature";
 const KV_LAST_DRIFT_CHECK_AT = "heartbeat_last_drift_check_at";
@@ -88,12 +94,14 @@ export interface HeartbeatConfig {
   readonly autoTriageMode: HeartbeatAutoTriageMode;
   readonly intervalMs: number;
   readonly dailyAnalyzeLimit: number;
+  readonly analysisTimeoutMs: number;
 }
 
 export interface HeartbeatConfigPatch {
   readonly autoTriageMode?: HeartbeatAutoTriageMode | undefined;
   readonly intervalMs?: number | undefined;
   readonly dailyAnalyzeLimit?: number | undefined;
+  readonly analysisTimeoutMs?: number | undefined;
 }
 
 export interface HeartbeatTickResult {
@@ -182,6 +190,7 @@ export interface TriageDigestAction {
   readonly surfaces?: ReadonlyArray<InboxSurface> | undefined;
   readonly tone?: InboxTone | undefined;
   readonly priority?: "low" | "normal" | undefined;
+  readonly reason?: string | undefined;
 }
 
 export interface TriageUpsertTaskAction {
@@ -197,6 +206,7 @@ export interface TriageUpsertTaskAction {
   readonly remindAt?: string | null | undefined;
   readonly nextRunAt?: string | null | undefined;
   readonly cooldownMinutes?: number | undefined;
+  readonly reason?: string | undefined;
 }
 
 export interface TriagePushInboxAction {
@@ -211,6 +221,7 @@ export interface TriagePushInboxAction {
   readonly tone?: InboxTone | undefined;
   readonly surfaces?: ReadonlyArray<InboxSurface> | undefined;
   readonly targetPrimaryThread?: boolean | undefined;
+  readonly reason?: string | undefined;
 }
 
 export interface TriageQueueAnalyzeAction {
@@ -222,6 +233,7 @@ export interface TriageQueueAnalyzeAction {
   readonly keywords?: ReadonlyArray<string> | undefined;
   readonly inboxItemId?: number | undefined;
   readonly priority?: WorkingPriority | undefined;
+  readonly reason?: string | undefined;
 }
 
 export interface TriageSnoozeTaskAction {
@@ -230,6 +242,8 @@ export interface TriageSnoozeTaskAction {
 }
 
 export interface ParsedHeartbeatTriageOutput {
+  readonly summary?: string | undefined;
+  readonly reason?: string | undefined;
   readonly autoClose: ReadonlyArray<TriageAutoCloseAction>;
   readonly digests: ReadonlyArray<TriageDigestAction>;
   readonly upsertTasks: ReadonlyArray<TriageUpsertTaskAction>;
@@ -304,7 +318,7 @@ function parseIsoOrNull(raw: unknown): string | null | undefined {
   return Option.isSome(parsed) ? DateTime.formatIso(parsed.value) : undefined;
 }
 
-function parseHeartbeatTriageOutput(rawText: string): ParsedHeartbeatTriageOutput | null {
+export function parseHeartbeatTriageOutput(rawText: string): ParsedHeartbeatTriageOutput | null {
   if (rawText.trim().length === 0) {
     return {
       autoClose: [],
@@ -329,6 +343,15 @@ function parseHeartbeatTriageOutput(rawText: string): ParsedHeartbeatTriageOutpu
   if (!isRecord(parsed)) {
     return null;
   }
+
+  const topSummary =
+    typeof parsed.summary === "string" && parsed.summary.trim().length > 0
+      ? parsed.summary.trim()
+      : undefined;
+  const topReason =
+    typeof parsed.reason === "string" && parsed.reason.trim().length > 0
+      ? parsed.reason.trim()
+      : undefined;
 
   const autoClose: Array<TriageAutoCloseAction> = [];
   if (Array.isArray(parsed.autoClose)) {
@@ -362,6 +385,10 @@ function parseHeartbeatTriageOutput(rawText: string): ParsedHeartbeatTriageOutpu
       const priority: "low" | "normal" | undefined =
         entry.priority === "low" || entry.priority === "normal" ? entry.priority : undefined;
       const surfaces = parseSurfaces(entry.surfaces);
+      const reason =
+        typeof entry.reason === "string" && entry.reason.trim().length > 0
+          ? entry.reason.trim()
+          : undefined;
       digests.push({
         title,
         ...(typeof entry.summary === "string" && entry.summary.trim().length > 0
@@ -374,6 +401,7 @@ function parseHeartbeatTriageOutput(rawText: string): ParsedHeartbeatTriageOutpu
         ...(surfaces ? { surfaces } : {}),
         ...(tone ? { tone } : {}),
         ...(priority ? { priority } : {}),
+        ...(reason ? { reason } : {}),
       });
     }
   }
@@ -407,6 +435,10 @@ function parseHeartbeatTriageOutput(rawText: string): ParsedHeartbeatTriageOutpu
         entry.cooldownMinutes >= 0
           ? entry.cooldownMinutes
           : undefined;
+      const reason =
+        typeof entry.reason === "string" && entry.reason.trim().length > 0
+          ? entry.reason.trim()
+          : undefined;
       upsertTasks.push({
         ...(typeof entry.id === "string" && entry.id.trim().length > 0
           ? { id: entry.id.trim() }
@@ -426,6 +458,7 @@ function parseHeartbeatTriageOutput(rawText: string): ParsedHeartbeatTriageOutpu
         ...(remindAt !== undefined ? { remindAt } : {}),
         ...(nextRunAt !== undefined ? { nextRunAt } : {}),
         ...(cooldownMinutes !== undefined ? { cooldownMinutes } : {}),
+        ...(reason ? { reason } : {}),
       });
     }
   }
@@ -452,6 +485,10 @@ function parseHeartbeatTriageOutput(rawText: string): ParsedHeartbeatTriageOutpu
           ? entry.tone
           : undefined;
       const surfaces = parseSurfaces(entry.surfaces);
+      const reason =
+        typeof entry.reason === "string" && entry.reason.trim().length > 0
+          ? entry.reason.trim()
+          : undefined;
       pushInbox.push({
         ...(typeof entry.taskId === "string" && entry.taskId.trim().length > 0
           ? { taskId: entry.taskId.trim() }
@@ -474,6 +511,7 @@ function parseHeartbeatTriageOutput(rawText: string): ParsedHeartbeatTriageOutpu
         ...(typeof entry.targetPrimaryThread === "boolean"
           ? { targetPrimaryThread: entry.targetPrimaryThread }
           : {}),
+        ...(reason ? { reason } : {}),
       });
     }
   }
@@ -490,6 +528,10 @@ function parseHeartbeatTriageOutput(rawText: string): ParsedHeartbeatTriageOutpu
       const priority: WorkingPriority | undefined =
         entry.priority === "high" || entry.priority === "medium" || entry.priority === "low"
           ? entry.priority
+          : undefined;
+      const reason =
+        typeof entry.reason === "string" && entry.reason.trim().length > 0
+          ? entry.reason.trim()
           : undefined;
       queueAnalyze.push({
         ...(typeof entry.taskId === "string" && entry.taskId.trim().length > 0
@@ -508,6 +550,7 @@ function parseHeartbeatTriageOutput(rawText: string): ParsedHeartbeatTriageOutpu
           ? { inboxItemId: entry.inboxItemId }
           : {}),
         ...(priority ? { priority } : {}),
+        ...(reason ? { reason } : {}),
       });
     }
   }
@@ -534,6 +577,8 @@ function parseHeartbeatTriageOutput(rawText: string): ParsedHeartbeatTriageOutpu
   }
 
   return {
+    ...(topSummary ? { summary: topSummary } : {}),
+    ...(topReason ? { reason: topReason } : {}),
     autoClose,
     digests,
     upsertTasks,
@@ -610,14 +655,16 @@ function buildHeartbeatTriagePrompt(input: {
 
 ## 严格输出协议（必须遵守）
 1. **只能输出一个合法的 JSON 对象**：\`{"transcription": "<内部JSON字符串>"}\`（外层必须且仅有 \`transcription\` 这一个字符串字段）。不要输出 Markdown 代码块（如 \`\`\`json）、不要输出任何 JSON 以外的解释文字或闲聊 P.S.。
-2. 若本次无需任何动作，直接输出 \`{"transcription": "{}"}\` 或 \`{"transcription": ""}\`。
-3. 当需要执行动作时，\`transcription\` 字段的值必须是一个合法的 JSON 字符串（注意双引号转义 \`\\"\`），其解析后的结构如下（所有数组字段均可选，空数组可省略）：
+2. 若本次无需任何动作，可直接输出 \`{"transcription": "{}"}\` 或 \`{"transcription": ""}\`，也可在内部 JSON 中仅填写简短的 \`summary\` 和 \`reason\` 说明为何无需处理。
+3. 当需要执行动作或说明判断依据时，\`transcription\` 字段的值必须是一个合法的 JSON 字符串（注意双引号转义 \`\\"\`），其解析后的结构如下（所有字段均可选，空数组可省略）：
 {
+  "summary": "1-2 句中文概括本次决策与执行了什么（可选，建议填写）",
+  "reason": "1 句中文说明为什么做出该判断（可选，建议填写）",
   "autoClose": [{ "inboxItemId": 123, "action": "done"|"mute", "reason": "简短原因" }],
-  "digests": [{ "title": "合并摘要标题", "summary": "一两句概括", "markdown": "要点列表", "closeInboxItemIds": [1, 2], "surfaces": ["inbox"], "tone": "info", "priority": "low"|"normal" }],
-  "upsertTasks": [{ "id"?: "已有taskId", "sourceRef"?: "唯一来源键", "title": "...", "detail": "...", "scope": "global或项目slug", "keywords": ["..."], "triggerMode": "auto"|"on_chat", "actionKind": "remind"|"analyze", "priority": "high"|"medium"|"low", "remindAt"?: "ISO", "nextRunAt"?: "ISO", "cooldownMinutes"?: 60 }],
-  "pushInbox": [{ "taskId"?: "...", "externalId"?: "...", "kind": "reminder"|"brief"|"drift_nudge", "title": "...", "summary": "...", "markdown"?: "...", "lane": "action"|"fyi", "priority": "high"|"normal"|"low", "tone": "neutral"|"info"|"warning"|"danger", "surfaces": ["inbox","threadPanel"]|["inbox","threadBanner"]|["inbox"], "targetPrimaryThread"?: true }],
-  "queueAnalyze": [{ "taskId"?: "...", "sourceRef"?: "...", "title": "...", "detail": "...", "scope": "...", "keywords": ["..."], "inboxItemId"?: 123, "priority"?: "high"|"medium"|"low" }],
+  "digests": [{ "title": "合并摘要标题", "summary": "一两句概括", "markdown": "要点列表", "closeInboxItemIds": [1, 2], "surfaces": ["inbox"], "tone": "info", "priority": "low"|"normal", "reason"?: "合并降噪原因" }],
+  "upsertTasks": [{ "id"?: "已有taskId", "sourceRef"?: "唯一来源键", "title": "...", "detail": "...", "scope": "global或项目slug", "keywords": ["..."], "triggerMode": "auto"|"on_chat", "actionKind": "remind"|"analyze", "priority": "high"|"medium"|"low", "remindAt"?: "ISO", "nextRunAt"?: "ISO", "cooldownMinutes"?: 60, "reason"?: "建项/更新原因" }],
+  "pushInbox": [{ "taskId"?: "...", "externalId"?: "...", "kind": "reminder"|"brief"|"drift_nudge", "title": "...", "summary": "...", "markdown"?: "...", "lane": "action"|"fyi", "priority": "high"|"normal"|"low", "tone": "neutral"|"info"|"warning"|"danger", "surfaces": ["inbox","threadPanel"]|["inbox","threadBanner"]|["inbox"], "targetPrimaryThread"?: true, "reason"?: "推送提醒原因" }],
+  "queueAnalyze": [{ "taskId"?: "...", "sourceRef"?: "...", "title": "...", "detail": "...", "scope": "...", "keywords": ["..."], "inboxItemId"?: 123, "priority"?: "high"|"medium"|"low", "reason"?: "派发后台分析原因" }],
   "completeTaskIds": ["..."],
   "snoozeTasks": [{ "taskId": "...", "nextRunAt": "ISO" }]
 }
@@ -792,6 +839,122 @@ function parsePositiveIntInRange(
   return parsed;
 }
 
+interface HeartbeatHighlight {
+  readonly action: string;
+  readonly label: string;
+  readonly reason?: string | undefined;
+}
+
+function compactActiveFocusThreads(activeFocus: ActiveFocusSnapshot) {
+  return activeFocus.threads.slice(0, 5).map((thread) => ({
+    title: trimCap(thread.title, 80),
+    scope: thread.projectSlug,
+  }));
+}
+
+function buildTriggerReasonText(input: {
+  readonly inboxDeltaCount: number;
+  readonly dueTasksCount: number;
+  readonly reopenFeedbackCount: number;
+  readonly driftCheckDue: boolean;
+  readonly force: boolean;
+}): string {
+  const parts: Array<string> = [];
+  if (input.inboxDeltaCount > 0) parts.push(`${input.inboxDeltaCount} 条外部 Inbox 增量`);
+  if (input.dueTasksCount > 0) parts.push(`${input.dueTasksCount} 条到期内部任务`);
+  if (input.reopenFeedbackCount > 0) parts.push(`${input.reopenFeedbackCount} 条用户恢复负反馈`);
+  if (input.driftCheckDue) parts.push("活跃重心变化触发偏航检查");
+  if (parts.length === 0) {
+    return input.force ? "由手动触发心跳检查" : "定时心跳检查";
+  }
+  return `触发依据：${parts.join("、")}`;
+}
+
+function buildSynthesizedHeartbeatText(input: {
+  readonly outcome: PersonalActivityOutcome;
+  readonly inboxDeltaCount: number;
+  readonly dueTasksCount: number;
+  readonly reopenFeedbackCount: number;
+  readonly syncedAgentTasks: number;
+  readonly driftCheckDue: boolean;
+  readonly force: boolean;
+  readonly autoClosedCount: number;
+  readonly blockedAutoCloseCount: number;
+  readonly digestCount: number;
+  readonly upsertedTasksCount: number;
+  readonly completedTasksCount: number;
+  readonly snoozedTasksCount: number;
+  readonly pushedInboxCount: number;
+  readonly driftNudgesPushed: number;
+  readonly driftNudgesSuppressed: number;
+  readonly analyzedTasksCount: number;
+  readonly offModeSkippedCount: number;
+  readonly analyzeSuppressedCount: number;
+  readonly highlights: ReadonlyArray<HeartbeatHighlight>;
+}): { readonly title: string; readonly summary: string; readonly reason: string } {
+  const triggerReason = buildTriggerReasonText(input);
+  const doneParts: Array<string> = [];
+  if (input.autoClosedCount > 0) doneParts.push(`自动关闭 ${input.autoClosedCount} 条通知`);
+  if (input.digestCount > 0) doneParts.push(`合并 ${input.digestCount} 条摘要`);
+  if (input.pushedInboxCount > 0) doneParts.push(`推送 ${input.pushedInboxCount} 条 Inbox 提醒`);
+  if (input.upsertedTasksCount > 0) doneParts.push(`更新 ${input.upsertedTasksCount} 条任务`);
+  if (input.completedTasksCount > 0) doneParts.push(`完成 ${input.completedTasksCount} 条任务`);
+  if (input.snoozedTasksCount > 0) doneParts.push(`延后 ${input.snoozedTasksCount} 条任务`);
+  if (input.analyzedTasksCount > 0) doneParts.push(`完成 ${input.analyzedTasksCount} 项后台分析`);
+  if (input.syncedAgentTasks > 0) doneParts.push(`同步 ${input.syncedAgentTasks} 条任务状态`);
+  if (input.reopenFeedbackCount > 0) {
+    doneParts.push(`记录 ${input.reopenFeedbackCount} 条误关校准`);
+  }
+
+  const suppressedParts: Array<string> = [];
+  if (input.blockedAutoCloseCount > 0) {
+    suppressedParts.push(`${input.blockedAutoCloseCount} 条自动关闭被保护规则拦截`);
+  }
+  if (input.driftNudgesSuppressed > 0) {
+    suppressedParts.push(`${input.driftNudgesSuppressed} 条偏航提醒因冷却或暂停规则被抑制`);
+  }
+  if (input.offModeSkippedCount > 0) {
+    suppressedParts.push(`${input.offModeSkippedCount} 条分诊动作因当前处于 off 模式未执行`);
+  }
+  if (input.analyzeSuppressedCount > 0) {
+    suppressedParts.push(`${input.analyzeSuppressedCount} 项后台分析因预算或冷却未执行`);
+  }
+
+  if (input.outcome === "acted") {
+    const headline = doneParts.slice(0, 2).join("，");
+    const summaryParts = [`本次心跳已完成：${doneParts.join("、")}。`];
+    if (suppressedParts.length > 0) {
+      summaryParts.push(`另有${suppressedParts.join("，")}。`);
+    }
+    const highlightReasons = input.highlights
+      .map((highlight) => highlight.reason)
+      .filter((reason): reason is string => typeof reason === "string" && reason.length > 0)
+      .slice(0, 2);
+    return {
+      title: `心跳分诊：${headline || "已执行分诊动作"}`,
+      summary: summaryParts.join(""),
+      reason:
+        highlightReasons.length > 0
+          ? `${triggerReason}；${highlightReasons.join("；")}`
+          : triggerReason,
+    };
+  }
+
+  if (input.outcome === "suppressed") {
+    return {
+      title: "心跳分诊：动作被保护规则拦截",
+      summary: `本次心跳生成了待执行动作，但均未对外生效：${suppressedParts.join("，")}。`,
+      reason: `${triggerReason}；保护规则、冷却窗口或当前模式阻止了执行`,
+    };
+  }
+
+  return {
+    title: "心跳分诊：评估后无需动作",
+    summary: "已结合当前记忆与活跃重心评估本轮输入，暂无需关闭通知、推送提醒或派发后台分析。",
+    reason: `${triggerReason}；无满足动作阈值的事项`,
+  };
+}
+
 const make = Effect.fn("PersonalHeartbeatService.make")(function* (
   options: PersonalHeartbeatServiceOptions = {},
 ) {
@@ -819,7 +982,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
   const driftCheckMinIntervalMs =
     options.driftCheckMinIntervalMs ?? DEFAULT_DRIFT_CHECK_MIN_INTERVAL_MS;
   const driftNudgeCooldownMs = options.driftNudgeCooldownMs ?? DEFAULT_DRIFT_NUDGE_COOLDOWN_MS;
-  const analysisTimeoutMs = options.analysisTimeoutMs ?? DEFAULT_ANALYSIS_TIMEOUT_MS;
+  const defaultAnalysisTimeoutMs = options.analysisTimeoutMs ?? DEFAULT_ANALYSIS_TIMEOUT_MS;
 
   const tickLock = yield* Semaphore.make(1);
   const analyzeLock = yield* Semaphore.make(1);
@@ -828,10 +991,11 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
     HeartbeatConfig,
     PersonalHeartbeatError
   > {
-    const [rawMode, rawInterval, rawDailyLimit] = yield* Effect.all([
+    const [rawMode, rawInterval, rawDailyLimit, rawAnalysisTimeout] = yield* Effect.all([
       memory.getKv(KV_CONFIG_AUTO_TRIAGE_MODE),
       memory.getKv(KV_CONFIG_INTERVAL_MS),
       memory.getKv(KV_CONFIG_DAILY_ANALYZE_LIMIT),
+      memory.getKv(KV_CONFIG_ANALYSIS_TIMEOUT_MS),
     ]).pipe(Effect.mapError(heartbeatError("getConfig", "Failed to read heartbeat config.")));
 
     return {
@@ -847,6 +1011,12 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         DEFAULT_DAILY_ANALYZE_LIMIT,
         0,
         MAX_DAILY_ANALYZE_LIMIT,
+      ),
+      analysisTimeoutMs: parsePositiveIntInRange(
+        rawAnalysisTimeout,
+        defaultAnalysisTimeoutMs,
+        MIN_ANALYSIS_TIMEOUT_MS,
+        MAX_ANALYSIS_TIMEOUT_MS,
       ),
     };
   });
@@ -898,6 +1068,21 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       yield* memory
         .setKv(KV_CONFIG_DAILY_ANALYZE_LIMIT, String(patch.dailyAnalyzeLimit))
         .pipe(Effect.mapError(heartbeatError("updateConfig", "Failed to save dailyAnalyzeLimit.")));
+    }
+    if (patch.analysisTimeoutMs !== undefined) {
+      if (
+        !Number.isInteger(patch.analysisTimeoutMs) ||
+        patch.analysisTimeoutMs < MIN_ANALYSIS_TIMEOUT_MS ||
+        patch.analysisTimeoutMs > MAX_ANALYSIS_TIMEOUT_MS
+      ) {
+        return yield* new PersonalHeartbeatError({
+          operation: "updateConfig",
+          detail: `analysisTimeoutMs must be an integer between ${MIN_ANALYSIS_TIMEOUT_MS} and ${MAX_ANALYSIS_TIMEOUT_MS}.`,
+        });
+      }
+      yield* memory
+        .setKv(KV_CONFIG_ANALYSIS_TIMEOUT_MS, String(patch.analysisTimeoutMs))
+        .pipe(Effect.mapError(heartbeatError("updateConfig", "Failed to save analysisTimeoutMs.")));
     }
     return yield* getConfig();
   });
@@ -1155,12 +1340,39 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
     const commandId = CommandId.make(`personal-heartbeat:launch:${launchUuid}`);
     const messageId = MessageId.make(`personal-heartbeat:msg:${msgUuid}`);
 
+    type TimeoutCleanupOutcome =
+      | "interrupt_requested"
+      | "already_terminal"
+      | "no_active_run"
+      | "force_stopped"
+      | "failed";
+
+    const formatTimeoutSummary = (cleanupOutcome: TimeoutCleanupOutcome | undefined): string => {
+      const title = trimCap(task.title, 60);
+      switch (cleanupOutcome) {
+        case "interrupt_requested":
+          return `后台分析任务「${title}」超过 ${config.analysisTimeoutMs}ms 未完成，已发送中断请求并保留分析线程供排查。`;
+        case "already_terminal":
+          return `后台分析任务「${title}」超过 ${config.analysisTimeoutMs}ms 未完成，等待结束时该运行已终止，已保留分析线程供排查。`;
+        case "no_active_run":
+          return `后台分析任务「${title}」超过 ${config.analysisTimeoutMs}ms 未完成，等待结束时未发现活跃运行，已保留分析线程供排查。`;
+        case "force_stopped":
+          return `后台分析任务「${title}」超过 ${config.analysisTimeoutMs}ms 未完成，中断请求失败，已尝试强制停止并保留分析线程供排查。`;
+        case "failed":
+        default:
+          return `后台分析任务「${title}」超过 ${config.analysisTimeoutMs}ms 未完成，中断失败，请手动查看分析线程。`;
+      }
+    };
+
     const failAnalysis = Effect.fn("PersonalHeartbeatService.failAnalysis")(function* (
       errMsg: string,
       launchedThreadId: ThreadId | null,
+      isTimeout = false,
+      cleanupOutcome?: TimeoutCleanupOutcome,
     ) {
       const finishedMs = yield* currentNowMs();
       const finishedIso = formatIsoFromMs(finishedMs);
+      const durationMs = Math.max(0, finishedMs - startedMs);
       const nextRunAt = formatIsoFromMs(
         finishedMs + Math.max(1, task.cooldownMinutes || 60) * 60_000,
       );
@@ -1173,7 +1385,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
           nextRunAt,
         })
         .pipe(Effect.ignore);
-      yield* memory
+      const runRecord = yield* memory
         .recordHeartbeatRun({
           ranAt: finishedIso,
           outcome: "error",
@@ -1181,7 +1393,38 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
           inputTokens,
           outputTokens: 0,
           tokensEstimated: true,
-          durationMs: Math.max(0, finishedMs - startedMs),
+          durationMs,
+          error: errMsg,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      const refs: PersonalActivityRefs = {
+        taskId: task.id,
+        ...(launchedThreadId !== null ? { threadId: launchedThreadId } : {}),
+        ...(runRecord !== null ? { heartbeatRunId: runRecord.id } : {}),
+      };
+      yield* memory
+        .recordActivity({
+          kind: "analyze",
+          outcome: "error",
+          title: `${isTimeout ? "后台分析超时" : "后台分析失败"}：${trimCap(task.title, 80)}`,
+          summary: isTimeout
+            ? formatTimeoutSummary(cleanupOutcome)
+            : `后台分析任务「${trimCap(task.title, 60)}」执行失败：${trimCap(errMsg, 160)}`,
+          reason: input.reason?.trim() || "触发后台只读调研分析",
+          scope: task.scope,
+          contextJson: encodeUnknownJson({
+            taskId: task.id,
+            taskTitle: trimCap(task.title, 100),
+            projectId: project.id,
+            timedOut: isTimeout,
+            analysisTimeoutMs: config.analysisTimeoutMs,
+            ...(cleanupOutcome !== undefined ? { cleanupOutcome } : {}),
+          }),
+          refsJson: encodeUnknownJson(refs),
+          model: modelUsed,
+          inputTokens,
+          outputTokens: 0,
+          durationMs,
           error: errMsg,
         })
         .pipe(Effect.ignore);
@@ -1199,6 +1442,71 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         pushedInbox: false,
         modelUsed,
       };
+    });
+
+    const interruptOrphanAnalysisThread = Effect.fn(
+      "PersonalHeartbeatService.interruptOrphanAnalysisThread",
+    )(function* (
+      targetThreadId: ThreadId,
+      targetRunId: RunId | null,
+      reason: string,
+    ): Effect.fn.Return<TimeoutCleanupOutcome> {
+      return yield* Effect.gen(function* (): Effect.fn.Return<TimeoutCleanupOutcome> {
+        const interruptUuid = yield* randomUuidV4;
+        if (typeof threadManagement.interruptThread === "function") {
+          const interruptRes = yield* threadManagement
+            .interruptThread({
+              projectId: project.id,
+              commandId: CommandId.make(`personal-heartbeat:interrupt:${interruptUuid}`),
+              threadId: targetThreadId,
+              ...(targetRunId !== null ? { runId: targetRunId } : {}),
+              reason,
+            })
+            .pipe(Effect.result);
+          if (interruptRes._tag === "Success") {
+            const resultType = interruptRes.success?.type;
+            if (resultType === "already_terminal") {
+              return "already_terminal";
+            }
+            if (resultType === "no_active_run") {
+              return "no_active_run";
+            }
+            return "interrupt_requested";
+          }
+          yield* Effect.logWarning(
+            "Failed to interrupt orphan personal analysis thread; attempting forceStopThread.",
+            {
+              threadId: targetThreadId,
+              ...(targetRunId !== null ? { runId: targetRunId } : {}),
+              cause: interruptRes.failure,
+            },
+          );
+        }
+        if (typeof threadManagement.forceStopThread === "function") {
+          const forceStopRes = yield* threadManagement
+            .forceStopThread({ threadId: targetThreadId })
+            .pipe(Effect.result);
+          if (forceStopRes._tag === "Success") {
+            return "force_stopped";
+          }
+          yield* Effect.logWarning("Failed to force-stop orphan personal analysis thread.", {
+            threadId: targetThreadId,
+            cause: forceStopRes.failure,
+          });
+          return "failed";
+        }
+        return "failed";
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            "Unexpected error while interrupting orphan personal analysis thread.",
+            {
+              threadId: targetThreadId,
+              cause: Cause.pretty(cause),
+            },
+          ).pipe(Effect.as<TimeoutCleanupOutcome>("failed")),
+        ),
+      );
     });
 
     const launchRes = yield* threadLaunch
@@ -1230,25 +1538,41 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
     }
 
     const launchedThreadId = launchRes.success.threadId;
+    const launchedRuns = launchRes.success.projection?.runs;
+    const launchedRunId: RunId | null = launchedRuns?.[0]?.id ?? launchedRuns?.at(-1)?.id ?? null;
 
     const waitRes = yield* threadManagement
       .waitForThread({
         projectId: project.id,
         threadId: launchedThreadId,
-        timeoutMs: analysisTimeoutMs,
+        timeoutMs: config.analysisTimeoutMs,
       })
       .pipe(Effect.result);
 
     if (waitRes._tag === "Failure") {
+      const cleanupOutcome = yield* interruptOrphanAnalysisThread(
+        launchedThreadId,
+        launchedRunId,
+        `Personal Agent background analysis wait failed: ${waitRes.failure.message}`,
+      );
       return yield* failAnalysis(
         `Failed while waiting for analysis thread: ${waitRes.failure.message}`,
         launchedThreadId,
+        false,
+        cleanupOutcome,
       );
     }
     if (waitRes.success.timedOut) {
-      return yield* failAnalysis(
-        `Background analysis timed out after ${analysisTimeoutMs}ms.`,
+      const cleanupOutcome = yield* interruptOrphanAnalysisThread(
         launchedThreadId,
+        launchedRunId,
+        `Personal Agent background analysis timed out after ${config.analysisTimeoutMs}ms`,
+      );
+      return yield* failAnalysis(
+        `Background analysis timed out after ${config.analysisTimeoutMs}ms.`,
+        launchedThreadId,
+        true,
+        cleanupOutcome,
       );
     }
     const terminalRun = waitRes.success.resultRun ?? waitRes.success.run;
@@ -1367,8 +1691,10 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       })
       .pipe(Effect.ignore);
 
+    const durationMs = Math.max(0, finishedMs - startedMs);
+    let standaloneRunId: number | undefined;
     if (input.recordStandaloneRun) {
-      yield* memory
+      const runRecord = yield* memory
         .recordHeartbeatRun({
           ranAt: finishedIso,
           outcome: "analyzed",
@@ -1381,10 +1707,40 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
           inputTokens,
           outputTokens,
           tokensEstimated: true,
-          durationMs: Math.max(0, finishedMs - startedMs),
+          durationMs,
         })
-        .pipe(Effect.ignore);
+        .pipe(Effect.orElseSucceed(() => null));
+      standaloneRunId = runRecord?.id;
     }
+
+    const successRefs: PersonalActivityRefs = {
+      taskId: task.id,
+      threadId: launchedThreadId,
+      detailPath,
+      ...(standaloneRunId !== undefined ? { heartbeatRunId: standaloneRunId } : {}),
+    };
+    yield* memory
+      .recordActivity({
+        kind: "analyze",
+        outcome: "acted",
+        title: `后台分析完成：${trimCap(task.title, 80)}`,
+        summary: preparedBrief || "后台只读分析已完成并生成报告。",
+        reason: input.reason?.trim() || "触发后台只读调研分析",
+        scope: task.scope,
+        contextJson: encodeUnknownJson({
+          taskId: task.id,
+          taskTitle: trimCap(task.title, 100),
+          projectId: project.id,
+          pushedInbox,
+          callerThreadId: input.callerThreadId ?? null,
+        }),
+        refsJson: encodeUnknownJson(successRefs),
+        model: modelUsed,
+        inputTokens,
+        outputTokens,
+        durationMs,
+      })
+      .pipe(Effect.ignore);
 
     return {
       result: {
@@ -1578,7 +1934,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       !driftCheckDue
     ) {
       const durationMs = Math.max(0, (yield* currentNowMs()) - startedMs);
-      yield* memory
+      const runRecord = yield* memory
         .recordHeartbeatRun({
           ranAt: nowIso,
           outcome: "noop",
@@ -1587,6 +1943,39 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
           inputTokens: 0,
           outputTokens: 0,
           tokensEstimated: false,
+          durationMs,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      const noopRefs: PersonalActivityRefs =
+        runRecord !== null ? { heartbeatRunId: runRecord.id } : {};
+      yield* memory
+        .recordActivity({
+          kind: "heartbeat",
+          outcome: "noop",
+          title:
+            syncedAgentTasks > 0
+              ? `心跳检查：同步 ${syncedAgentTasks} 条任务状态（跳过模型）`
+              : "心跳检查：无新变化（跳过模型）",
+          summary:
+            syncedAgentTasks > 0
+              ? `已同步 ${syncedAgentTasks} 条 Inbox 任务状态；当前无外部 Inbox 增量、到期任务或偏航检查需求，0 token 快速跳过。`
+              : "当前无外部 Inbox 增量、到期任务或偏航检查需求，0 token 快速跳过。",
+          reason: "未检测到新的外部 Inbox 增量、到期内部任务或活跃重心变化",
+          scope: activeFocus.primaryTarget?.projectSlug ?? GLOBAL_MEMORY_SCOPE,
+          contextJson: encodeUnknownJson({
+            inboxAvailable,
+            inboxDeltaCount: 0,
+            dueTasksCount: 0,
+            reopenFeedbackCount: 0,
+            syncedAgentTasks,
+            driftCheckDue: false,
+            autoTriageMode: config.autoTriageMode,
+            activeFocusThreads: compactActiveFocusThreads(activeFocus),
+          }),
+          refsJson: Object.keys(noopRefs).length > 0 ? encodeUnknownJson(noopRefs) : null,
+          model: null,
+          inputTokens: 0,
+          outputTokens: 0,
           durationMs,
         })
         .pipe(Effect.ignore);
@@ -1616,6 +2005,17 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       };
     }
 
+    const activeScope = activeFocus.primaryTarget?.projectSlug ?? GLOBAL_MEMORY_SCOPE;
+    const focusThreadsContext = compactActiveFocusThreads(activeFocus);
+    const deltaInboxIds = inboxDelta.slice(0, 20).map((item) => item.id);
+    const triggerReasonText = buildTriggerReasonText({
+      inboxDeltaCount: inboxDelta.length,
+      dueTasksCount: dueTasks.length,
+      reopenFeedbackCount: newReopenFeedback.length,
+      driftCheckDue,
+      force,
+    });
+
     // Step 4: Capability A — Lightweight Triage
     const modelSelectionRes = yield* resolveTriageModelSelection(snapshot.state).pipe(
       Effect.result,
@@ -1623,7 +2023,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
     if (modelSelectionRes._tag === "Failure") {
       const errMsg = modelSelectionRes.failure.message;
       const durationMs = Math.max(0, (yield* currentNowMs()) - startedMs);
-      yield* memory
+      const runRecord = yield* memory
         .recordHeartbeatRun({
           ranAt: nowIso,
           outcome: "error",
@@ -1632,6 +2032,35 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
           inputTokens: 0,
           outputTokens: 0,
           tokensEstimated: false,
+          durationMs,
+          error: errMsg,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      const errRefs: PersonalActivityRefs = {
+        ...(deltaInboxIds.length > 0 ? { inboxItemIds: deltaInboxIds } : {}),
+        ...(runRecord !== null ? { heartbeatRunId: runRecord.id } : {}),
+      };
+      yield* memory
+        .recordActivity({
+          kind: "heartbeat",
+          outcome: "error",
+          title: "心跳分诊失败：模型配置不可用",
+          summary: `无法解析心跳分诊模型配置，本轮分诊中止：${trimCap(errMsg, 160)}`,
+          reason: triggerReasonText,
+          scope: activeScope,
+          contextJson: encodeUnknownJson({
+            inboxDeltaCount: inboxDelta.length,
+            dueTasksCount: dueTasks.length,
+            reopenFeedbackCount: newReopenFeedback.length,
+            syncedAgentTasks,
+            driftCheckDue,
+            autoTriageMode: config.autoTriageMode,
+            activeFocusThreads: focusThreadsContext,
+          }),
+          refsJson: Object.keys(errRefs).length > 0 ? encodeUnknownJson(errRefs) : null,
+          model: null,
+          inputTokens: 0,
+          outputTokens: 0,
           durationMs,
           error: errMsg,
         })
@@ -1686,7 +2115,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
     if (modelCallRes._tag === "Failure") {
       const errMsg = modelCallRes.failure.message;
       const durationMs = Math.max(0, (yield* currentNowMs()) - startedMs);
-      yield* memory
+      const runRecord = yield* memory
         .recordHeartbeatRun({
           ranAt: nowIso,
           outcome: "error",
@@ -1696,6 +2125,35 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
           inputTokens,
           outputTokens: 0,
           tokensEstimated: true,
+          durationMs,
+          error: errMsg,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      const errRefs: PersonalActivityRefs = {
+        ...(deltaInboxIds.length > 0 ? { inboxItemIds: deltaInboxIds } : {}),
+        ...(runRecord !== null ? { heartbeatRunId: runRecord.id } : {}),
+      };
+      yield* memory
+        .recordActivity({
+          kind: "heartbeat",
+          outcome: "error",
+          title: "心跳分诊失败：模型调用异常",
+          summary: `调用模型 ${modelUsed} 执行轻量分诊失败，游标未推进：${trimCap(errMsg, 160)}`,
+          reason: triggerReasonText,
+          scope: activeScope,
+          contextJson: encodeUnknownJson({
+            inboxDeltaCount: inboxDelta.length,
+            dueTasksCount: dueTasks.length,
+            reopenFeedbackCount: newReopenFeedback.length,
+            syncedAgentTasks,
+            driftCheckDue,
+            autoTriageMode: config.autoTriageMode,
+            activeFocusThreads: focusThreadsContext,
+          }),
+          refsJson: Object.keys(errRefs).length > 0 ? encodeUnknownJson(errRefs) : null,
+          model: modelUsed,
+          inputTokens,
+          outputTokens: 0,
           durationMs,
           error: errMsg,
         })
@@ -1732,7 +2190,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
     if (parsedTriage === null) {
       const errMsg = "Malformed JSON output from heartbeat triage model.";
       const durationMs = Math.max(0, (yield* currentNowMs()) - startedMs);
-      yield* memory
+      const runRecord = yield* memory
         .recordHeartbeatRun({
           ranAt: nowIso,
           outcome: "error",
@@ -1742,6 +2200,35 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
           inputTokens,
           outputTokens,
           tokensEstimated: true,
+          durationMs,
+          error: errMsg,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      const errRefs: PersonalActivityRefs = {
+        ...(deltaInboxIds.length > 0 ? { inboxItemIds: deltaInboxIds } : {}),
+        ...(runRecord !== null ? { heartbeatRunId: runRecord.id } : {}),
+      };
+      yield* memory
+        .recordActivity({
+          kind: "heartbeat",
+          outcome: "error",
+          title: "心跳分诊失败：模型输出格式异常",
+          summary: `模型 ${modelUsed} 返回的 JSON 无法解析，本轮未执行动作且未推进游标。`,
+          reason: triggerReasonText,
+          scope: activeScope,
+          contextJson: encodeUnknownJson({
+            inboxDeltaCount: inboxDelta.length,
+            dueTasksCount: dueTasks.length,
+            reopenFeedbackCount: newReopenFeedback.length,
+            syncedAgentTasks,
+            driftCheckDue,
+            autoTriageMode: config.autoTriageMode,
+            activeFocusThreads: focusThreadsContext,
+          }),
+          refsJson: Object.keys(errRefs).length > 0 ? encodeUnknownJson(errRefs) : null,
+          model: modelUsed,
+          inputTokens,
+          outputTokens,
           durationMs,
           error: errMsg,
         })
@@ -1787,7 +2274,18 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
     let driftNudgesPushed = 0;
     let driftNudgesSuppressed = 0;
     let analyzedTasksCount = 0;
+    let offModeSkippedCount = 0;
+    let analyzeSuppressedCount = 0;
     const closedItemIds = new Set<number>();
+    const highlights: Array<HeartbeatHighlight> = [];
+    const referencedInboxIds = new Set<number>();
+    let firstReferencedTaskId: string | undefined;
+
+    const pushHighlight = (highlight: HeartbeatHighlight) => {
+      if (highlights.length < 12) {
+        highlights.push(highlight);
+      }
+    };
 
     // 4a. Execute autoClose (strictly honoring autoTriageMode and code guardrails)
     if (config.autoTriageMode === "auto") {
@@ -1795,12 +2293,23 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         if (closedItemIds.has(action.inboxItemId)) continue;
         const item = inboxItemById.get(action.inboxItemId);
         if (!item) continue;
+        referencedInboxIds.add(item.id);
         const res = yield* inboxBridge.closeItemAsAgent(item, action.action, action.reason);
         if (res.blocked) {
           blockedAutoCloseCount += 1;
+          pushHighlight({
+            action: "auto_close_blocked",
+            label: `#${item.id} ${trimCap(item.title, 60)}`,
+            reason: res.blockedReason ?? (action.reason || "受红线规则保护"),
+          });
         } else if (res.closed) {
           autoClosedCount += 1;
           closedItemIds.add(item.id);
+          pushHighlight({
+            action: `auto_${action.action}`,
+            label: `#${item.id} ${trimCap(item.title, 60)}`,
+            ...(action.reason ? { reason: trimCap(action.reason, 120) } : {}),
+          });
         }
       }
     } else if (config.autoTriageMode === "suggest" && parsedTriage.autoClose.length > 0) {
@@ -1808,6 +2317,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       for (const action of parsedTriage.autoClose) {
         const item = inboxItemById.get(action.inboxItemId);
         if (!item) continue;
+        referencedInboxIds.add(item.id);
         lines.push(
           `- [#${item.id}] (${item.source}) ${trimCap(item.title, 100)} (建议 ${action.action}：${action.reason || "低优先级噪音"})`,
         );
@@ -1828,8 +2338,20 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         ]);
         if (ingestSuggest.available && ingestSuggest.ok) {
           pushedInboxCount += 1;
+          pushHighlight({
+            action: "suggest_close",
+            label: `建议清理 ${lines.length} 条低优通知`,
+            reason: "suggest 模式下改为推送建议",
+          });
         }
       }
+    } else if (config.autoTriageMode === "off" && parsedTriage.autoClose.length > 0) {
+      offModeSkippedCount += parsedTriage.autoClose.length;
+      pushHighlight({
+        action: "auto_close_skipped_off",
+        label: `${parsedTriage.autoClose.length} 条自动关闭建议`,
+        reason: "autoTriageMode=off 已禁用自动清理",
+      });
     }
 
     // 4b. Execute digests (digest_and_close in auto mode; digest-only in suggest mode; skip in off mode)
@@ -1851,11 +2373,17 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         if (ingestDigest.available && ingestDigest.ok) {
           digestCount += 1;
           pushedInboxCount += 1;
+          pushHighlight({
+            action: "digest",
+            label: trimCap(digest.title, 60),
+            ...(digest.reason ? { reason: trimCap(digest.reason, 120) } : {}),
+          });
           if (config.autoTriageMode === "auto") {
             for (const itemId of digest.closeInboxItemIds) {
               if (closedItemIds.has(itemId)) continue;
               const item = inboxItemById.get(itemId);
               if (!item) continue;
+              referencedInboxIds.add(item.id);
               const closeRes = yield* inboxBridge.closeItemAsAgent(
                 item,
                 "done",
@@ -1871,6 +2399,13 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
           }
         }
       }
+    } else if (parsedTriage.digests.length > 0) {
+      offModeSkippedCount += parsedTriage.digests.length;
+      pushHighlight({
+        action: "digest_skipped_off",
+        label: `${parsedTriage.digests.length} 条合并摘要`,
+        reason: "autoTriageMode=off 已禁用自动摘要",
+      });
     }
 
     // 4c. Execute upsertTasks
@@ -1896,6 +2431,12 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         .pipe(Effect.result);
       if (upserted._tag === "Success") {
         upsertedTasksCount += 1;
+        firstReferencedTaskId ??= upserted.success.id;
+        pushHighlight({
+          action: "upsert_task",
+          label: trimCap(upserted.success.title, 60),
+          ...(taskInput.reason ? { reason: trimCap(taskInput.reason, 120) } : {}),
+        });
       }
     }
 
@@ -1906,6 +2447,11 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         .pipe(Effect.orElseSucceed(() => null));
       if (updated !== null) {
         completedTasksCount += 1;
+        firstReferencedTaskId ??= updated.id;
+        pushHighlight({
+          action: "complete_task",
+          label: trimCap(updated.title, 60),
+        });
       }
     }
 
@@ -1920,6 +2466,12 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         .pipe(Effect.orElseSucceed(() => null));
       if (updated !== null) {
         snoozedTasksCount += 1;
+        firstReferencedTaskId ??= updated.id;
+        pushHighlight({
+          action: "snooze_task",
+          label: trimCap(updated.title, 60),
+          reason: `延后至 ${snooze.nextRunAt}`,
+        });
       }
     }
 
@@ -1938,9 +2490,14 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
 
     for (const [idx, push] of parsedTriage.pushInbox.entries()) {
       if (push.kind === "drift_nudge") {
-        const activeScope = activeFocus.primaryTarget?.projectSlug ?? null;
-        if (isScopePaused(activeScope)) {
+        const currentFocusScope = activeFocus.primaryTarget?.projectSlug ?? null;
+        if (isScopePaused(currentFocusScope)) {
           driftNudgesSuppressed += 1;
+          pushHighlight({
+            action: "drift_nudge_suppressed",
+            label: trimCap(push.title, 60),
+            reason: "命中 Guardrails 暂停提醒规则",
+          });
           continue;
         }
         const inCooldown =
@@ -1949,6 +2506,11 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
             startedMs - lastDriftNudgeMs < driftNudgeCooldownMs);
         if (inCooldown) {
           driftNudgesSuppressed += 1;
+          pushHighlight({
+            action: "drift_nudge_suppressed",
+            label: trimCap(push.title, 60),
+            reason: "处于 4 小时偏航提醒冷却窗口内",
+          });
           continue;
         }
       }
@@ -1988,6 +2550,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       if (ingestRes.available && ingestRes.ok) {
         pushedInboxCount += 1;
         if (push.taskId) {
+          firstReferencedTaskId ??= push.taskId;
           yield* memory
             .updateTask(push.taskId, {
               deliveredInboxExternalId: externalId,
@@ -2000,6 +2563,11 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
           driftNudgesPushed += 1;
           yield* memory.setKv(KV_LAST_DRIFT_NUDGE_AT, nowIso).pipe(Effect.ignore);
         }
+        pushHighlight({
+          action: `push_${push.kind}`,
+          label: trimCap(push.title, 60),
+          ...(push.reason ? { reason: trimCap(push.reason, 120) } : {}),
+        });
       }
       // If ct-inbox is unavailable, deliberately leave deliveredInboxExternalId unset so
       // PersonalReminderBanner serves as a fallback for due reminders.
@@ -2058,15 +2626,21 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       if (targetTask === null) {
         continue;
       }
+      if (queued.inboxItemId !== undefined) {
+        referencedInboxIds.add(queued.inboxItemId);
+      }
+      firstReferencedTaskId ??= targetTask.id;
 
       const analysisOut = yield* analyzeLock
         .withPermit(
           executeTaskAnalysisInternal({
             taskId: targetTask.id,
-            reason: "Queued by heartbeat triage",
+            reason: queued.reason ?? "Queued by heartbeat triage",
             activeFocus,
             recordStandaloneRun: false,
-            additionalAnalyzedCountInTick: analyzedTasksCount,
+            // Run #1 in this tick is not written to heartbeat_runs until the tick's final row,
+            // whereas runs #2..N are persisted immediately below and already included in stats.last24h.analyzedRuns.
+            additionalAnalyzedCountInTick: analyzedTasksCount >= 1 ? 1 : 0,
           }),
         )
         .pipe(Effect.result);
@@ -2074,6 +2648,11 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       if (analysisOut._tag === "Success") {
         if (analysisOut.success.analyzed) {
           analyzedTasksCount += 1;
+          pushHighlight({
+            action: "queue_analyze",
+            label: trimCap(targetTask.title, 60),
+            ...(queued.reason ? { reason: trimCap(queued.reason, 120) } : {}),
+          });
           if (analysisOut.success.pushedInbox) {
             pushedInboxCount += 1;
           }
@@ -2096,13 +2675,20 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
               })
               .pipe(Effect.ignore);
           }
+        } else if (!analysisOut.success.result.triggered) {
+          analyzeSuppressedCount += 1;
+          pushHighlight({
+            action: "queue_analyze_suppressed",
+            label: trimCap(targetTask.title, 60),
+            reason: trimCap(analysisOut.success.result.message, 120),
+          });
         }
       }
     }
 
     const durationMs = Math.max(0, (yield* currentNowMs()) - startedMs);
     const outcome: HeartbeatOutcome = analyzedTasksCount > 0 ? "analyzed" : "triage";
-    yield* memory
+    const runRecord = yield* memory
       .recordHeartbeatRun({
         ranAt: nowIso,
         outcome,
@@ -2124,6 +2710,90 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         inputTokens: tickRecordInputTokens,
         outputTokens: tickRecordOutputTokens,
         tokensEstimated: true,
+        durationMs,
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+
+    const actedCount =
+      autoClosedCount +
+      digestCount +
+      upsertedTasksCount +
+      completedTasksCount +
+      snoozedTasksCount +
+      pushedInboxCount +
+      analyzedTasksCount +
+      syncedAgentTasks +
+      newReopenFeedback.length;
+    const suppressedCount =
+      blockedAutoCloseCount + driftNudgesSuppressed + offModeSkippedCount + analyzeSuppressedCount;
+    const activityOutcome: PersonalActivityOutcome =
+      actedCount > 0 ? "acted" : suppressedCount > 0 ? "suppressed" : "noop";
+
+    const synthesized = buildSynthesizedHeartbeatText({
+      outcome: activityOutcome,
+      inboxDeltaCount: inboxDelta.length,
+      dueTasksCount: dueTasks.length,
+      reopenFeedbackCount: newReopenFeedback.length,
+      syncedAgentTasks,
+      driftCheckDue,
+      force,
+      autoClosedCount,
+      blockedAutoCloseCount,
+      digestCount,
+      upsertedTasksCount,
+      completedTasksCount,
+      snoozedTasksCount,
+      pushedInboxCount,
+      driftNudgesPushed,
+      driftNudgesSuppressed,
+      analyzedTasksCount,
+      offModeSkippedCount,
+      analyzeSuppressedCount,
+      highlights,
+    });
+    const finalInboxIds =
+      referencedInboxIds.size > 0 ? [...referencedInboxIds].slice(0, 20) : deltaInboxIds;
+    const activityRefs: PersonalActivityRefs = {
+      ...(firstReferencedTaskId ? { taskId: firstReferencedTaskId } : {}),
+      ...(finalInboxIds.length > 0 ? { inboxItemIds: finalInboxIds } : {}),
+      ...(runRecord !== null ? { heartbeatRunId: runRecord.id } : {}),
+    };
+    yield* memory
+      .recordActivity({
+        kind: "heartbeat",
+        outcome: activityOutcome,
+        title: synthesized.title,
+        summary: parsedTriage.summary ?? synthesized.summary,
+        reason: parsedTriage.reason ?? synthesized.reason,
+        scope: activeScope,
+        contextJson: encodeUnknownJson({
+          inboxDeltaCount: inboxDelta.length,
+          dueTasksCount: dueTasks.length,
+          reopenFeedbackCount: newReopenFeedback.length,
+          syncedAgentTasks,
+          driftCheckDue,
+          autoTriageMode: config.autoTriageMode,
+          activeFocusThreads: focusThreadsContext,
+          actions: {
+            autoClosedCount,
+            blockedAutoCloseCount,
+            digestCount,
+            upsertedTasksCount,
+            completedTasksCount,
+            snoozedTasksCount,
+            pushedInboxCount,
+            driftNudgesPushed,
+            driftNudgesSuppressed,
+            analyzedTasksCount,
+            offModeSkippedCount,
+            analyzeSuppressedCount,
+          },
+          highlights,
+        }),
+        refsJson: Object.keys(activityRefs).length > 0 ? encodeUnknownJson(activityRefs) : null,
+        model: modelUsed,
+        inputTokens,
+        outputTokens,
         durationMs,
       })
       .pipe(Effect.ignore);
@@ -2177,6 +2847,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
             autoTriageMode: "auto",
             intervalMs: defaultIntervalMs,
             dailyAnalyzeLimit: DEFAULT_DAILY_ANALYZE_LIMIT,
+            analysisTimeoutMs: defaultAnalysisTimeoutMs,
           })),
         );
         yield* Effect.sleep(Duration.millis(cfg.intervalMs));

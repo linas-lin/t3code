@@ -20,7 +20,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as PersonalHeartbeatService from "./PersonalHeartbeatService.ts";
 import * as PersonalHttp from "./personalHttp.ts";
 import * as PersonalMemoryService from "./PersonalMemoryService.ts";
-import type { WorkingItem } from "./personalTypes.ts";
+import * as PersonalReflectionService from "./PersonalReflectionService.ts";
+import type { PersonalActivityRecord, WorkingItem } from "./personalTypes.ts";
 
 function makeAuthLayer(scopes: ReadonlyArray<AuthEnvironmentScope>) {
   return Layer.succeed(EnvironmentAuth.EnvironmentAuth, {
@@ -42,6 +43,7 @@ function createTestWebHandler(options?: {
   readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
   readonly enablePersonalAgent?: boolean;
   readonly heartbeatService?: PersonalHeartbeatService.PersonalHeartbeatServiceShape;
+  readonly reflectionService?: PersonalReflectionService.PersonalReflectionServiceShape;
 }) {
   const baseLayer = NodeServices.layer;
   const configLayer = ServerConfig.layerTest(
@@ -57,9 +59,12 @@ function createTestWebHandler(options?: {
   const heartbeatLayer = options?.heartbeatService
     ? Layer.succeed(PersonalHeartbeatService.PersonalHeartbeatService, options.heartbeatService)
     : Layer.empty;
+  const reflectionLayer = options?.reflectionService
+    ? Layer.succeed(PersonalReflectionService.PersonalReflectionService, options.reflectionService)
+    : Layer.empty;
 
   const appLayer = Layer.mergeAll(
-    PersonalHttp.layer.pipe(Layer.provide(heartbeatLayer)),
+    PersonalHttp.layer.pipe(Layer.provide(Layer.mergeAll(heartbeatLayer, reflectionLayer))),
     ServerHttp.layerBrowserApiCors,
     makeAuthLayer(options?.scopes ?? [AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
   ).pipe(Layer.provide(memoryLayer), Layer.provide(configLayer), Layer.provide(baseLayer));
@@ -76,6 +81,7 @@ function acquireTestWebHandler(options?: {
   readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
   readonly enablePersonalAgent?: boolean;
   readonly heartbeatService?: PersonalHeartbeatService.PersonalHeartbeatServiceShape;
+  readonly reflectionService?: PersonalReflectionService.PersonalReflectionServiceShape;
 }) {
   return Effect.acquireRelease(
     Effect.sync(() => createTestWebHandler(options)),
@@ -431,6 +437,7 @@ describe("personalHttp", () => {
           autoTriageMode: "auto",
           intervalMs: 300_000,
           dailyAnalyzeLimit: 10,
+          analysisTimeoutMs: 180_000,
         };
         const fakeHeartbeat: PersonalHeartbeatService.PersonalHeartbeatServiceShape = {
           runHeartbeatNow: (input) =>
@@ -473,8 +480,12 @@ describe("personalHttp", () => {
                 ...(patch.autoTriageMode !== undefined
                   ? { autoTriageMode: patch.autoTriageMode }
                   : {}),
+                ...(patch.intervalMs !== undefined ? { intervalMs: patch.intervalMs } : {}),
                 ...(patch.dailyAnalyzeLimit !== undefined
                   ? { dailyAnalyzeLimit: patch.dailyAnalyzeLimit }
+                  : {}),
+                ...(patch.analysisTimeoutMs !== undefined
+                  ? { analysisTimeoutMs: patch.analysisTimeoutMs }
                   : {}),
               };
               return configState;
@@ -575,15 +586,359 @@ describe("personalHttp", () => {
             new Request("http://127.0.0.1:3773/api/personal/heartbeat/config", {
               method: "PATCH",
               headers: { "content-type": "application/json" },
-              body: JSON.stringify({ autoTriageMode: "suggest", dailyAnalyzeLimit: 5 }),
+              body: JSON.stringify({
+                autoTriageMode: "suggest",
+                dailyAnalyzeLimit: 5,
+                analysisTimeoutMs: 240_000,
+              }),
             }),
           ),
         );
         expect(cfgPatch.status).toBe(200);
         expect(yield* Effect.promise(() => cfgPatch.json())).toMatchObject({
-          config: { autoTriageMode: "suggest", dailyAnalyzeLimit: 5 },
+          config: { autoTriageMode: "suggest", dailyAnalyzeLimit: 5, analysisTimeoutMs: 240_000 },
         });
+
+        const cfgInvalidTimeout = yield* Effect.promise(() =>
+          webHandler.handler(
+            new Request("http://127.0.0.1:3773/api/personal/heartbeat/config", {
+              method: "PATCH",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ analysisTimeoutMs: 10_000 }),
+            }),
+          ),
+        );
+        expect(cfgInvalidTimeout.status).toBe(400);
       }).pipe(Effect.provide(NodeServices.layer)),
     ),
+  );
+
+  it.live(
+    "supports /activity, /overview, /model, /reflect/run, and /notes routes across enabled and disabled states",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "personal-http-tracking-",
+          });
+
+          const configState: PersonalHeartbeatService.HeartbeatConfig = {
+            autoTriageMode: "auto",
+            intervalMs: 300_000,
+            dailyAnalyzeLimit: 10,
+            analysisTimeoutMs: 180_000,
+          };
+          const fakeHeartbeat: PersonalHeartbeatService.PersonalHeartbeatServiceShape = {
+            runHeartbeatNow: () =>
+              Effect.succeed({
+                skipped: false,
+                outcome: "noop",
+                inboxAvailable: true,
+                inboxDeltaCount: 0,
+                dueTasksCount: 0,
+                reopenFeedbackCount: 0,
+                syncedAgentTasks: 0,
+                driftCheckDue: false,
+                autoClosedCount: 0,
+                blockedAutoCloseCount: 0,
+                digestCount: 0,
+                upsertedTasksCount: 0,
+                completedTasksCount: 0,
+                snoozedTasksCount: 0,
+                pushedInboxCount: 0,
+                driftNudgesPushed: 0,
+                driftNudgesSuppressed: 0,
+                analyzedTasksCount: 0,
+                inputTokens: 0,
+                outputTokens: 0,
+                durationMs: 1,
+              }),
+            triggerTaskAnalysis: (input) =>
+              Effect.succeed({
+                taskId: input.taskId,
+                triggered: true,
+                status: "ready" as const,
+                analysisThreadId: null,
+                message: "ok",
+              }),
+            getConfig: () => Effect.succeed(configState),
+            updateConfig: () => Effect.succeed(configState),
+          };
+
+          const reflectCalls: Array<{
+            readonly mode?: "incremental" | "daily_compact";
+            readonly lookbackDays?: number;
+          }> = [];
+          const fakeReflection: PersonalReflectionService.PersonalReflectionServiceShape = {
+            reflectNow: (opts) =>
+              Effect.sync(() => {
+                reflectCalls.push({
+                  ...(opts?.mode !== undefined ? { mode: opts.mode } : {}),
+                  ...(opts?.lookbackDays !== undefined ? { lookbackDays: opts.lookbackDays } : {}),
+                });
+                return {
+                  mode: opts?.mode ?? "incremental",
+                  skipped: false,
+                  scannedThreads: 2,
+                  reflectedThreads: 1,
+                  updatedFiles: ["global.md"],
+                  redactedCount: 0,
+                };
+              }),
+          };
+
+          const { webHandler, memoryLayer } = yield* acquireTestWebHandler({
+            baseDir,
+            enablePersonalAgent: true,
+            heartbeatService: fakeHeartbeat,
+            reflectionService: fakeReflection,
+          });
+
+          // 1. POST /api/personal/notes (default target=lesson, scope=global + custom reason)
+          const badNote = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/notes", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ content: "   " }),
+              }),
+            ),
+          );
+          expect(badNote.status).toBe(400);
+
+          const noteRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/notes", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  content: "遇到并发改动先确认锁粒度",
+                  reason: "追踪页一键纠偏",
+                }),
+              }),
+            ),
+          );
+          expect(noteRes.status).toBe(200);
+          expect(yield* Effect.promise(() => noteRes.json())).toMatchObject({
+            result: { target: "lesson", scope: "global" },
+          });
+
+          // Seed another activity row (noop heartbeat) so we can verify filters + pagination
+          yield* PersonalMemoryService.PersonalMemoryService.use((memory) =>
+            memory.recordActivity({
+              kind: "heartbeat",
+              outcome: "noop",
+              title: "心跳巡检无变化",
+              summary: "无新增动态",
+              reason: "定期巡检",
+              scope: "global",
+            }),
+          ).pipe(Effect.provide(memoryLayer));
+
+          // 2. GET /api/personal/activity with filters
+          const actAll = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/activity?includeNoop=true&limit=1"),
+            ),
+          );
+          expect(actAll.status).toBe(200);
+          const actAllBody = (yield* Effect.promise(() => actAll.json())) as {
+            readonly enabled: boolean;
+            readonly items: ReadonlyArray<PersonalActivityRecord>;
+            readonly total: number;
+            readonly nextBeforeId: number | null;
+          };
+          expect(actAllBody.enabled).toBe(true);
+          expect(actAllBody.total).toBe(2);
+          expect(actAllBody.items).toHaveLength(1);
+          expect(actAllBody.nextBeforeId).not.toBeNull();
+
+          const actMem = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(
+                "http://127.0.0.1:3773/api/personal/activity?kind=memory&outcome=acted&includeNoop=false",
+              ),
+            ),
+          );
+          expect(actMem.status).toBe(200);
+          const actMemBody = (yield* Effect.promise(() => actMem.json())) as {
+            readonly items: ReadonlyArray<PersonalActivityRecord>;
+          };
+          expect(actMemBody.items).toHaveLength(1);
+          expect(actMemBody.items[0]?.reason).toBe("追踪页一键纠偏");
+
+          const actBadQuery = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/activity?kind=bogus"),
+            ),
+          );
+          expect(actBadQuery.status).toBe(400);
+
+          // 3. GET & PATCH /api/personal/model
+          const validModel = {
+            instanceId: "claudeAgent",
+            model: "claude-sonnet-4-6",
+          };
+          const patchModel = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/model", {
+                method: "PATCH",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ modelSelection: validModel }),
+              }),
+            ),
+          );
+          expect(patchModel.status).toBe(200);
+          expect(yield* Effect.promise(() => patchModel.json())).toEqual({
+            modelSelection: validModel,
+          });
+
+          const getModel = yield* Effect.promise(() =>
+            webHandler.handler(new Request("http://127.0.0.1:3773/api/personal/model")),
+          );
+          expect(getModel.status).toBe(200);
+          expect(yield* Effect.promise(() => getModel.json())).toEqual({
+            enabled: true,
+            modelSelection: validModel,
+          });
+
+          const badModel = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/model", {
+                method: "PATCH",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ modelSelection: { provider: "unknown", model: "" } }),
+              }),
+            ),
+          );
+          expect(badModel.status).toBe(400);
+
+          // 4. GET /api/personal/overview (enabled)
+          const overviewRes = yield* Effect.promise(() =>
+            webHandler.handler(new Request("http://127.0.0.1:3773/api/personal/overview")),
+          );
+          expect(overviewRes.status).toBe(200);
+          const overviewBody = (yield* Effect.promise(() => overviewRes.json())) as {
+            readonly enabled: boolean;
+            readonly config: PersonalHeartbeatService.HeartbeatConfig | null;
+            readonly reflectionModelSelection: unknown;
+            readonly stats: unknown;
+            readonly memory: {
+              readonly guardrails: string;
+              readonly profile: string;
+              readonly lessons: ReadonlyArray<{ readonly scope: string; readonly content: string }>;
+              readonly optOutThreadCount: number;
+            } | null;
+          };
+          expect(overviewBody.enabled).toBe(true);
+          expect(overviewBody.config).toEqual(configState);
+          expect(overviewBody.reflectionModelSelection).toEqual(validModel);
+          expect(overviewBody.stats).not.toBeNull();
+          expect(overviewBody.memory?.lessons.some((l) => l.scope === "global")).toBe(true);
+          expect(overviewBody.memory?.optOutThreadCount).toBe(0);
+
+          // 5. POST /api/personal/reflect/run
+          const reflectRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/reflect/run", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ mode: "daily_compact", lookbackDays: 3 }),
+              }),
+            ),
+          );
+          expect(reflectRes.status).toBe(200);
+          expect(reflectCalls).toEqual([{ mode: "daily_compact", lookbackDays: 3 }]);
+          expect(yield* Effect.promise(() => reflectRes.json())).toMatchObject({
+            result: { mode: "daily_compact", skipped: false, updatedFiles: ["global.md"] },
+          });
+
+          // 6. 503 when PersonalReflectionService is not provided
+          const noReflect = yield* acquireTestWebHandler({
+            baseDir,
+            enablePersonalAgent: true,
+            heartbeatService: fakeHeartbeat,
+          });
+          const reflect503 = yield* Effect.promise(() =>
+            noReflect.webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/reflect/run", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({}),
+              }),
+            ),
+          );
+          expect(reflect503.status).toBe(503);
+
+          // 7. Disabled-state behavior: /activity returns empty list; /overview keeps saved
+          // config + reflectionModelSelection with null stats/memory; PATCH /model stays
+          // allowed (including resetting to null); POST /reflect/run & POST /notes return 409.
+          const disabled = yield* acquireTestWebHandler({
+            baseDir,
+            enablePersonalAgent: false,
+            heartbeatService: fakeHeartbeat,
+            reflectionService: fakeReflection,
+          });
+          const disAct = yield* Effect.promise(() =>
+            disabled.webHandler.handler(new Request("http://127.0.0.1:3773/api/personal/activity")),
+          );
+          expect(disAct.status).toBe(200);
+          expect(yield* Effect.promise(() => disAct.json())).toEqual({
+            enabled: false,
+            items: [],
+            total: 0,
+            nextBeforeId: null,
+          });
+
+          const disOverview = yield* Effect.promise(() =>
+            disabled.webHandler.handler(new Request("http://127.0.0.1:3773/api/personal/overview")),
+          );
+          expect(disOverview.status).toBe(200);
+          expect(yield* Effect.promise(() => disOverview.json())).toEqual({
+            enabled: false,
+            config: configState,
+            reflectionModelSelection: validModel,
+            stats: null,
+            memory: null,
+          });
+
+          const disPatchModel = yield* Effect.promise(() =>
+            disabled.webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/model", {
+                method: "PATCH",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ modelSelection: null }),
+              }),
+            ),
+          );
+          expect(disPatchModel.status).toBe(200);
+          expect(yield* Effect.promise(() => disPatchModel.json())).toEqual({
+            modelSelection: null,
+          });
+
+          const disReflect = yield* Effect.promise(() =>
+            disabled.webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/reflect/run", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({}),
+              }),
+            ),
+          );
+          expect(disReflect.status).toBe(409);
+
+          const disNote = yield* Effect.promise(() =>
+            disabled.webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/notes", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ content: "测试禁用拦截" }),
+              }),
+            ),
+          );
+          expect(disNote.status).toBe(409);
+        }).pipe(Effect.provide(NodeServices.layer)),
+      ),
   );
 });

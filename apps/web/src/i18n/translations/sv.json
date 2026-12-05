@@ -6326,6 +6326,7 @@
     ]
   ],
   "e45dcf348dd8213e": "Den här anslutningen kan inte ändra trådar.",
+  "4cf9f622f256004d": "Arbetsmappen saknas",
   "4a57287a5c4bd4c6": "Förbereder dator",
   "0d6d366bbbfd7ebe": "Spolar tillbaka konversationen",
   "5fe8a6634a3529f6": "Skickar feedback",
@@ -6410,6 +6411,9 @@
   "e4bcec8832791e02": "Det gick inte att öppna projektet",
   "2ec3448d40aa5a90": "Kan inte lägga till projekt",
   "5082405bb2a3d920": "Den här anslutningen kan inte lägga till projekt.",
+  "fcd156036dc2d6e9": "Det gick inte att byta arbetsyta.",
+  "a4c53bf5d0a7ed47": "Projektmappen uppdaterades",
+  "89b07083f1587c13": "Trådens arbetsyta uppdaterades",
   "e6aeb62f76f62ea7": "Reponamnet är ofullständigt",
   "981cff7e9d5799b3": "Uppslagningen av repot misslyckades",
   "24f2dbfdf9fed41a": "Kloning är inte tillgänglig",
@@ -6422,6 +6426,8 @@
   "ad9786acbc987855": "Skapa privat repo",
   "6e384a750c45e36f": ["Skapa privat repo på ", ["host"]],
   "8fba2e6a4e322633": ["Ditt ", ["host"], "-konto"],
+  "e7bd97e7e42f893c": "Välj en arbetsmapp",
+  "39db243430e8a76e": "Använd mapp",
   "afeb64b247fd2852": "Skapa och klona",
   "5af4328e261126f1": "Klona",
   "81afb4e119ef782b": "Skapa och lägg till",
@@ -6432,6 +6438,7 @@
   "e830dd7964291ac8": "Uppdatera servern för att aktivera den.",
   "e42d269c5e4530d6": "Det gick inte att köra kommandot",
   "e0e454ea066773e1": "Ett oväntat fel uppstod.",
+  "58dcadb35e8e5fce": "Välj en mapp på trådens dator.",
   "cf90179b9f9ca510": "Kunde inte lägga till WSL-projekt",
   "8d2f1c8737f1706f": "Starta den matchande WSL-backenden och välj sedan mappen igen.",
   "8d74df14454ea6d5": "Välj en mapp i miljön som repot klonas till.",
@@ -8221,6 +8228,8 @@
     "-versioner. Granska uppdateringsspåret i Inställningar för att slutföra bytet."
   ],
   "da7dbb06eb0521bc": "Uppdaterad",
+  "1d45e88138b4a837": "Uppdatering redo att laddas ned",
+  "f44a122983fb1952": "Uppdatering redo att installeras",
   "3ac5c5f3a546423a": [
     "Installera uppdateringen ",
     ["version"],
@@ -8312,6 +8321,7 @@
   "3c857a9759c68dc6": "Genererar om…",
   "a63790d180d14271": "Generera om titel",
   "9d28d58651b90271": "Markera som oläst",
+  "37217296b2d03faf": "Flytta till projekt…",
   "73b1134b02efda15": "Fortsätt på en annan dator…",
   "c3f232dde5df8094": "Visa alla projekt",
   "67e4f470a455ad23": ["Filtrera efter ", ["project"]],
@@ -10573,7 +10583,18 @@
   "3c7763243445b28d": "Stoppa server",
   "98221e86b713e652": "Kontrollerar…",
   "82bae19370780d87": "Kontrollera igen",
+  "16a8dea865f34121": "Målprojekt",
+  "0ee67c40e79362f8": "Arbetsmappen saknas",
+  "32cfc1bf9dd250a7": "Byt projektmapp",
+  "23e7449cfd05fb45": "Välj mapp",
+  "9f7c800f44d9f94c": "Fortsätt utan projekt",
+  "8c9cb890056dbc1b": "Flytta tråden till ett projekt",
+  "2df76011417604dd": "Tråden fortsätter i en tom mapp. Konversationen finns kvar här.",
+  "9ed416604a3e6a5f": "Konversationen följer med tråden. Filerna ligger kvar i den nuvarande mappen.",
+  "6837963e9a802a65": "Nuvarande mapp",
+  "cf13d3cec58613fb": "Inget projekt",
   "7ac4455553fe632a": "Fortsätt",
+  "dbdefddd97dbdbac": "Flytta tråd",
   "2eb5dc55455e0d27": "(tomt svar)",
   "afe99176d9110617": "Forka från det här svaret",
   "11fc20f20336b19a": "Svara på det här svaret",
@@ -11081,6 +11102,7 @@
   "0a58171324dc365f": "Kunde inte öppna förhandsvisningen",
   "d20f79d41609a48e": "Kodblock i chatten",
   "31b60d3150b19482": "Den här frågan kan inte ta emot bilagor.",
+  "ae7c801438d57a3c": ["”", ["name"], "” kunde inte läsas som en bild."],
   "422734bb99eac85f": ["Du kan bifoga upp till ", ["max"], " filer per meddelande."],
   "e6fe89c225496515": [
     "'",
@@ -11095,7 +11117,6 @@
     ["shortcut"],
     " för att behålla en stor inklistring i texten."
   ],
-  "ae7c801438d57a3c": ["”", ["name"], "” kunde inte läsas som en bild."],
   "019717b4c58809c6": ["”", ["name"], "” är för stor att bifoga, även efter komprimering."],
   "0fcedfe017ea763a": [
     ["names"],
@@ -11878,8 +11899,8 @@
   "f3722f25e8b86480": "Ta bort kommentar",
   "af7899e312a4e8a6": "Lägg till en kommentar…",
   "2460963f1dc69e20": ["Kommentera raderna ", ["rangeLabel"]],
-  "e0148ba13fb4142d": "Kommentera",
   "be7ff035ead03fdb": [["shortcut"], " för att skicka"],
+  "e0148ba13fb4142d": "Kommentera",
   "fb7f161a96a63695": "Läser in diff…",
   "b69b7d542a6b90d3": "Försök läsa in diffen igen",
   "77b6eadd6d957a32": "Partiell diffförhandsvisning",
@@ -12246,6 +12267,14 @@
   "46cff07dcff340b3": "Det här arkivet har inga läsbara poster.",
   "2880df3937daae2b": "Den här posten i arkivet är inte tillgänglig.",
   "a94654682a3c939c": "Förhandsvisning av poster är begränsad till 10 MB.",
+  "ce02217e83bceb77": "Den här skivavbilden är skadad.",
+  "e18015e452847023": "Förhandsvisningen stöder skivavbilder med en HFS+-volym.",
+  "9e9790c111ff47b6": "Den här skivavbilden använder APFS, som ännu inte kan förhandsvisas.",
+  "77d412cf9a4857cc": "Den här skivavbilden är krypterad.",
+  "08ec49219b8af68b": "Att lista den här skivavbilden kräver mer än 128 MB data.",
+  "4759a926847895e6": "Den här skivavbilden innehåller fler än 100 000 poster.",
+  "329513aa4f6f5551": "Den här skivavbilden använder ett komprimeringsformat som inte kan förhandsvisas. Zlib- och ADC-avbilder stöds.",
+  "9f09c8b236bb151d": "Den här filen är lagrad komprimerad och kan inte förhandsvisas.",
   "64c08ade8fee2cbe": "Den här tabellen är inte tillgänglig.",
   "c721b2d1d3a71b6e": "Förhandsvisning av databaser är begränsad till 100 tabeller.",
   "1dee3d6aebe912dd": "Textförhandsvisning stöder filer på upp till 256 MB.",
@@ -12951,6 +12980,278 @@
   "1e7b4149d3782564": "Personlig påminnelse",
   "7b639c72736cc5a4": "Påminnelse",
   "cd0f7275b0c275db": "Hantera",
+  "bad8d825cfbc6c4c": "Auto",
+  "061065633a38364e": "Automatically close low-risk inbox items and merge noisy items into digests while heartbeat monitors tasks, reminders, and background analyses.",
+  "e0b6f35b68da10c7": "Suggest",
+  "dd04df7eb079ef20": "Post inbox cleanup suggestions and digest summaries without closing original items while heartbeat monitors tasks, reminders, and background analyses.",
+  "30744965b7824336": "Av",
+  "077d1351cf8a5ec1": "Disable automatic inbox cleanup and digest merging while heartbeat still monitors tasks, reminders, and background analyses.",
+  "9ec2536c33297940": "Failed to load Personal Agent settings.",
+  "6442b18d15afc656": "Heartbeat settings saved",
+  "8a423ee48addc247": "Failed to update heartbeat settings",
+  "9648901f5a177469": "Primary local environment is unavailable.",
+  "31e9d82709b452e1": "This model is unavailable on the primary local environment.",
+  "4ed0d721eb7c358a": "Personal Agent model reset to default",
+  "62149c259872a499": "Personal Agent model saved",
+  "8e926f026a682d88": "Failed to update Personal Agent model",
+  "72efd5f476013656": "Heartbeat skipped",
+  "f561613b718cef10": "Heartbeat completed",
+  "3621b68bdaed7854": "Skipped",
+  "cb51460460fd1ee6": [
+    "Outcome: ",
+    ["outcome"],
+    " · Inbox delta: ",
+    ["delta"],
+    " · Analyzed: ",
+    ["analyzed"]
+  ],
+  "5405954a2d501dd5": "Heartbeat run failed",
+  "cfe6b62d162de764": "Reflection skipped",
+  "81db6fa732e59d2e": "Reflection completed",
+  "5b4af056a0ba1d8f": "No new thread activity to reflect on.",
+  "10f14ac524100f4d": [
+    "Reflected ",
+    ["reflected"],
+    " of ",
+    ["scanned"],
+    " threads · Updated ",
+    ["files"],
+    " files"
+  ],
+  "fb1199717a83fa28": "Reflection run failed",
+  "f9f3f5a213e56730": "Aldrig",
+  "7b10a19cc49c614e": "Personal Agent",
+  "2e40069d837987e1": "Enable cross-thread personal memory injection, personal memory MCP tools, heartbeat triage, and scheduled background reflection. Disabled by default.",
+  "c031fcdbb3bff8d7": "Activity tracking",
+  "ac626e971e4abab2": "Inspect heartbeat decisions, background analyses, reflection history, tasks, and current cognition.",
+  "55fe9170ca5a9b47": "Heartbeat & background analysis",
+  "c3e87e374b24df64": "Auto-triage mode",
+  "e0d91e1109ff00ed": "How often Personal Agent checks inbox deltas and due tasks in the background.",
+  "c2cafdad31b4e8b9": "Heartbeat interval",
+  "08cb0e8549097ae5": "Maximum automatic background analyses allowed per 24-hour window (0 disables auto-analysis; server cap is 100).",
+  "9d5662d2e7527369": "Daily analyze limit",
+  "f73d9ae67c72b86f": "Maximum runtime per background task analysis session (30s to 15m).",
+  "84c75980558dbffd": "Analysis timeout",
+  "7191f7be26cb79a4": "Model selection",
+  "5d0cd48c3c4c683d": "Dedicated model for reflection, heartbeat triage, and background analysis fallback. Turn off to automatically inherit the default text generation model.",
+  "ad0521b4ec240299": "Personal Agent model",
+  "ac61a9246ff1fd9b": "Personal Agent model not saved",
+  "0485c4108a0074c6": "Use dedicated Personal Agent model",
+  "367d0041eb0e241b": "Status & manual triggers",
+  "44ad75ab8645e4bf": "Refresh status",
+  "1128daa3d2a3c63e": "Background status",
+  "ebe8b1d39ee10608": "Recent reflection checkpoints, opt-out threads, and 24-hour background analysis budget.",
+  "ec17b36cc3936d03": "Trigger an immediate heartbeat check or incremental memory reflection without waiting for the next scheduled interval.",
+  "797eeee35802f53f": "Personal Agent runs on the primary local environment. Connect to your primary local server to configure or trigger Personal Agent.",
+  "cd0714ef1ae79d8b": "Open Activity Tracking",
+  "1c1ddbbd4567f2ab": "Disabled",
+  "dddd90e1e7529bca": "Enable Personal Agent above to edit heartbeat settings. Saved values are shown below.",
+  "a41e8d2e33ac81d9": "Primary local environment is unavailable.",
+  "3d39e15c0b9a542c": "Auto (inherit default)",
+  "2543655df54b5176": "Active",
+  "8e73b883d41d4102": "Av",
+  "866bca3c5e9bc5b4": "Last incremental reflection",
+  "207d35e54563fcb0": "Last daily compact",
+  "2617ac5342aaeebd": "Opt-out threads",
+  "9e6bca35e699f942": "24h analyze budget",
+  "d444e2b921fc4f94": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " / ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "de38e83d468832a3": "Run heartbeat now",
+  "9559c58c6b995dc4": "Run reflection now",
+  "cc61c0e08d01bcfe": "All",
+  "b7eb6832f3e3e905": "Heartbeat",
+  "fbeb9b4678f857fe": "Analyze",
+  "2fa8530807fa1288": "Reflection",
+  "9a7160012020a576": "Minne",
+  "d2d24151b1e16ff0": "All outcomes",
+  "abaa6e5ab2e86896": "Acted",
+  "825a6804cb8749d6": "Suppressed",
+  "921e608e5fef7ef6": "Fel",
+  "6467f21c75644d91": "Noop",
+  "915c92ecde05b381": "Väntar",
+  "5d91deb6e6c5cb88": "Ready",
+  "0308bab3285da649": "Snoozed",
+  "58d2f89f470f1f63": "Dismissed",
+  "b8a476b047eed214": "High",
+  "1385dbf1d12edecf": "Medium",
+  "864a3c4e018e6a72": "Low",
+  "cd1c9801669c0677": "Lesson (scope guidance)",
+  "c0c6bda5eed20ad5": "Guardrails (hard boundary)",
+  "c616ffdf6ba0b95d": "Profile (focus & preferences)",
+  "7fb4adf9bc4b69f5": "Failed to load Personal Agent overview.",
+  "8a5f61b63e516f6f": "Failed to load Personal Agent activities.",
+  "f659c8940dcc27ee": "Failed to load tasks",
+  "243cefd37ffb1812": "Feedback recorded",
+  "c1041ce2e8156abb": "Personal Agent cognition has been updated.",
+  "77adff800b2c06a8": "Failed to record feedback",
+  "fb0aef82ee5fd16d": "Task analysis completed",
+  "07acb9795fc6fbf4": "Task analysis started",
+  "d17b1e729873d4be": "Task analysis failed",
+  "508806f776a5c724": "Task analysis skipped",
+  "85732ccaba3b0778": "Failed to trigger task analysis",
+  "6b88239955730c95": "Task marked done",
+  "b6985680078fcd23": "Task dismissed",
+  "30b5e29c70063429": "Failed to update task",
+  "014380982f052842": "Refresh Personal Agent data",
+  "f484e885942729c4": "Personal Agent settings",
+  "21a828f228db88c2": "Add guidance or guardrail",
+  "740efbbf6ab2eae9": "Filter by outcome",
+  "20b7f0c401c9065c": "Collapse silent heartbeats",
+  "1393841522991148": "Steer Personal Agent",
+  "66e9e7b1d88e039a": "Mark task done",
+  "4fe1786b9285363a": "Dismiss task",
+  "c3bb2569df19decb": "Add feedback or rule",
+  "063404cd5a667474": "Profile",
+  "811491f5b9caeec0": "Current focus and personal preferences",
+  "4099e9b2b4ea08ac": "No profile notes recorded yet.",
+  "a8d21aeb41b375b0": "Add profile note",
+  "27168c3d86bb03dd": "Guardrails",
+  "972d14b9c97cdc63": "Hard boundaries and pause rules",
+  "d91a268da4472090": "No guardrails recorded yet.",
+  "65642ad2cd0cb713": "Add guardrail rule",
+  "21a33d4b1992891a": "Add scoped lesson",
+  "52583457fc8242be": "Memory target",
+  "d290cf921347d28d": "Scope",
+  "e12643418d4d7341": "global or project slug",
+  "77f3e6ece84df9f0": "e.g. Never auto-close Slack alerts mentioning production incidents; always flag them for me.",
+  "a47be9c54bc4d7f6": "Guidance content",
+  "5f59e60e666133d7": "Why you are adding this rule",
+  "147624ebfa1d262d": "Context reason",
+  "304abd2a50560786": "Personal Agent",
+  "c6a278029cdabaf7": "Run heartbeat",
+  "a0821611e1e7ded2": "Run reflection",
+  "7eb206acecf60420": "Personal Agent is turned off",
+  "188455f8376665a7": "Enable Personal Agent in Settings to track heartbeat decisions, background analyses, reflection runs, tasks, and evolving personal cognition.",
+  "de415bb55fa02e5d": "Open Personal Agent Settings",
+  "98121304760b59b3": "Activity & Cognition Tracking",
+  "53796bf41f5885f6": "Review what Personal Agent decided, why it acted or stayed silent, manage background tasks, and steer its guardrails and lessons.",
+  "08c4a618dcaaeecd": "Add feedback / rule",
+  "bc64b1c4fe9890cc": "24h Heartbeat runs",
+  "fdf438f413dbfbb2": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " errors"
+  ],
+  "8b94bc6174a298b1": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " triaged"
+  ],
+  "8849b4f6e1f7ef14": "24h Tokens",
+  "646d6cd0f2df0ce1": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " in ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " out"
+  ],
+  "10b61ae8794df8cb": "Limit reached",
+  "30ac21e9b1db4695": "Auto-triage mode",
+  "768891d60edcd010": [
+    "every ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "24c647bd13658922": "Activity Timeline",
+  "94739ee705ebc5a1": "Tasks & Cognition",
+  "64dc1edfb4e75c13": "Collapse silent heartbeats",
+  "6eb612f0116332e4": "Loading activity timeline...",
+  "3eb0e6e1f42e19a5": "No activity matches these filters",
+  "a9cd3caba2654c0a": "Trigger a manual heartbeat or reflection above, or widen the kind and outcome filters.",
+  "c5924ba6c90a7151": "Background Tasks Queue",
+  "32819fdd4d5e85ef": "Pending, running, snoozed, and prepared tasks managed by Personal Agent.",
+  "6db759f60943abd3": "Open & snoozed",
+  "a65ad03dda72be9a": "All",
+  "58b07acb212b6787": "Loading tasks...",
+  "bedfc2a28c157936": "No tasks in queue",
+  "33d96380721f6602": "Heartbeat triage and reflections will queue reminders and background analyses here when relevant work appears.",
+  "17491a702e63984a": "Open analysis thread",
+  "df5f0254ca56996f": "Trigger analyze",
+  "2fda486ce7e64d4e": "Prepared brief",
+  "8d1b5f1831672ff4": [
+    "Updated",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "56305318bfc5f5f4": [
+    "Remind at",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "fef3939a76c85e43": [
+    "Runs: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3fa4418b5c202423": "Current Cognition",
+  "7758691052e37ddb": "Live profile, guardrails, and scoped lessons shaping Personal Agent behavior.",
+  "07c76e6da7e5d4b8": "Lessons by scope",
+  "b0a3564622631f3e": "Add lesson",
+  "776766173411c7c8": "No scoped lessons recorded yet.",
+  "6b5737c57dbccdbc": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " chars"
+  ],
+  "b95f9dd9306ef8e5": "Write 1–2 sentences of guidance. Personal Agent stores this in its cognition and records a memory activity entry immediately.",
+  "9a3418943fa54189": "Target",
+  "5932e39f562fbbdf": "Scope",
+  "bc2264ca587a71af": "Guardrails and Profile are always global.",
+  "2205ac1f0f848883": "Guidance",
+  "9bd81231a255f3a3": "Context / reason (optional)",
+  "459c19b9b2ed4288": "Save guidance",
+  "e53f909310ebfa07": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " silent heartbeats"
+  ],
+  "89e4f55f2e81f88a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " tokens"
+  ],
+  "cdbfd7c5a9b0755d": "Why:",
+  "0576593ca7d1f8d3": "Context details",
+  "a1dc7fedbdc7d0e6": "Feedback",
+  "d9464664fbbe124d": "Model:",
+  "c73f21314f0b5e2b": "References",
+  "e398ffac9e373fe3": "Context",
+  "2c5c798252f91fdc": "Lägg till",
   "15bd966d824003d2": "Search plugins or switch...",
   "05a839076d14fdb4": "Search CT Plugins",
   "7396d44bd1e6a2d7": "Rensa sökning",
@@ -13157,7 +13458,6 @@
   "bfae343a55e1f42a": "Composer action",
   "69bbd567bc6f5e51": "Thread panel",
   "bc13b9ae736e4bfd": "Thread banner",
-  "bad8d825cfbc6c4c": "Auto",
   "7da2d0e11985176a": "Full page (mainView)",
   "0df032d5ea552e91": "Allow this plugin to appear in the right-side drawer.",
   "56a2bd897e605cc8": "Show this plugin's quick action button in the chat header.",
@@ -15389,14 +15689,28 @@
     "+ resultat i ",
     ["files"],
     " ",
-    ["fileCount", "plural", { "one": "fil", "other": "filer" }]
+    [
+      "fileCount",
+      "plural",
+      {
+        "one": "fil",
+        "other": "filer"
+      }
+    ]
   ],
   "3a11ba8042e776cd": [
     ["results"],
     " resultat i ",
     ["files"],
     " ",
-    ["fileCount", "plural", { "one": "fil", "other": "filer" }]
+    [
+      "fileCount",
+      "plural",
+      {
+        "one": "fil",
+        "other": "filer"
+      }
+    ]
   ],
   "3f7cc599f76d9a2b": "Kontrollerar filåtkomst…",
   "1dba319be363366f": "Inga resultat hittades.",
@@ -16597,7 +16911,6 @@
   "f12e33ac6932d443": "Underordnade processer",
   "ba2773577c0b84a6": "CPU",
   "943e8f73326031c1": "Total CPU för aktiva underordnade processer till den aktuella serverprocessen. Skrivbordsskalet och andra överordnade processer ingår inte.",
-  "9a7160012020a576": "Minne",
   "63bef48529d7bdb4": "Totalt residentminne för aktiva underordnade processer till den aktuella serverprocessen. Skrivbordsskalet och andra överordnade processer ingår inte.",
   "7497c00d5a23b600": "Serverns PID",
   "a62a2e067932d7f9": "Läser in aktiva processer...",
@@ -17298,7 +17611,6 @@
   "d3866ead082d14e5": "Lägg till kortkommando",
   "d4345c90894a3220": "Öppna keybindings.json",
   "e56a8d51219efaa0": "Inga kortkommandon matchar sökningen.",
-  "30744965b7824336": "Av",
   "67b629d0f2dcabdb": "När jag ber om det",
   "7649181bd2173f19": "Automatisk",
   "a0027242afc82925": "Agenter skickar ingen återkoppling till T3-teamet.",
@@ -17323,8 +17635,6 @@
   "a9a30551ce8c448f": "Simlock-enhetsvärdar",
   "852caba091be79ab": "På en Mac klonas nya worktrees från en utcheckning som cachas i T3-hemmappen i stället för att varje fil skrivs. Använder Gits vanliga utcheckning när det inte går. Om du stänger av det tas cachen bort.",
   "eaa192350a5a77de": "Snabb utcheckning av worktree",
-  "3a3df75c74fe05ca": "Enable cross-thread personal memory injection, personal memory MCP tools, and scheduled background reflection. Disabled by default.",
-  "7b10a19cc49c614e": "Personal Agent",
   "c883c4e2a030429c": "De valda datorerna använder olika lägen för återkoppling från agenter.",
   "81db114dcfa23e26": "Återkoppling från agenter",
   "ec7623deed751c05": [
@@ -17681,7 +17991,6 @@
   "b7820a37d8ff1918": "Repon i den här mappen ingår i projektet så snart de finns där. Lägg till en mapp för att ta med ett från en annan plats.",
   "111a44209dc6e701": "Ta bort",
   "daafb41c2b3c066f": "I arbetsytefilen",
-  "2c5c798252f91fdc": "Lägg till",
   "7e4d1ce9725c2327": "Spåra ett repo eller en mapp var som helst på projektets dator.",
   "477d4252dc7c3df4": "Mappsökväg",
   "d00aa47a947923ee": "Läser in mappar…",
@@ -17765,7 +18074,6 @@
     },
     " förbereder worktree-trådar med egna kommandon. De körs på den här miljöns dator med dina behörigheter, och bara så som de godkänts här: ett kommando vars text ändras behöver godkännas igen."
   ],
-  "8e73b883d41d4102": "Av",
   "f6a91589456cca50": "Godkänt",
   "c92657bb7f2293ff": "Behöver godkännande",
   "f1e5c1be1ac92361": "Godkänn",
@@ -18049,6 +18357,7 @@
   "e466d65f3252de93": ["Kunde inte uppdatera ", ["provider"]],
   "f3d22b20bb1626fd": "Leverantörens uppdateringskommando kunde inte startas.",
   "bf8dc75bfb03ff52": "Kunde inte uppdatera leverantörsinstansen",
+  "1e152e52e1854268": "Miljön stöder inte den här inställningen. Uppdatera T3 Code där.",
   "169deb753849aaea": ["Ta bort leverantörsinstansen ", ["provider"], "?"],
   "c7cbf68c5346e288": "Kunde inte ta bort leverantörsinstansen",
   "e2b388715f77b641": "Leverantören togs bort, men hanterade filer finns kvar",
@@ -18660,7 +18969,6 @@
   "26fa470bd81ee396": "De här behörigheterna gäller den här klientens aktuella anslutning.",
   "1782dacf498be3dc": "Repokonventioner",
   "06365705636b0fb8": "Conventional Commits",
-  "f9f3f5a213e56730": "Aldrig",
   "747a2a601e144c99": "Modell för textgenerering",
   "a0eb7688cfcce321": "Modell för versionshanteringstexter",
   "efc2eb36edee473b": "Ärv",
@@ -20124,7 +20432,6 @@
   "93bcc448d9f131d0": "Sidofältets kontroller",
   "5351d8c32e601f49": "Sidofältets markering",
   "4206a8260db40259": "Terminalens bakgrund",
-  "921e608e5fef7ef6": "Fel",
   "f9dacebb4b0c056b": [
     "”",
     ["label"],
@@ -20476,6 +20783,12 @@
   "d3b8e536205dde84": "Modell för rensning av transkriptioner, till exempel en billigare eller snabbare. När den är inaktiverad används modellen för textgenerering som konfigurerats för miljön.",
   "cb68cc443bde7c35": "Använd en separat rensningsmodell",
   "75449ad90d0c0de2": "Kunde inte läsa in transkriberingsmodeller",
+  "64b7380f4187297c": "Taligenkänningen är upptagen.",
+  "0f9626425493a0bf": "Ingen taligenkänningsmodell är inläst.",
+  "2dcf064bdd98aea1": "Det går inte att kontrollera modellens minnesstatus.",
+  "7a04546cd84a02fd": "Modellen läses in igen nästa gång du transkriberar.",
+  "dc6f407ba5e69d41": "Modell i minnet",
+  "eeb001ea5e6cefc8": "Det gick inte att frigöra modellen",
   "ab732b0fa2fbcd09": "Strömmande transkribering",
   "ee06631d954671d1": "Transkribera under inspelningen. Stäng av för att transkribera efter att du stoppat, vilket kan hjälpa när direkttranskriberingen ligger efter.",
   "8fa4062d32019264": "Den här modellen stöder inte inbyggd strömning.",
@@ -20486,13 +20799,6 @@
   "5c46bffea2df776d": "Vald GPU",
   "41672160686ac197": "Ladda ur modellen",
   "df473787d3255703": "Frigör modellens minne i miljön när den har varit inaktiv.",
-  "64b7380f4187297c": "Taligenkänningen är upptagen.",
-  "0f9626425493a0bf": "Ingen taligenkänningsmodell är inläst.",
-  "2dcf064bdd98aea1": "Det går inte att kontrollera modellens minnesstatus.",
-  "7a04546cd84a02fd": "Modellen läses in igen nästa gång du transkriberar.",
-  "dc6f407ba5e69d41": "Modell i minnet",
-  "eeb001ea5e6cefc8": "Det gick inte att frigöra modellen",
-  "adbdddea9a7ee3ec": "Frigör nu",
   "8b1eae2b2d097c84": "Kunde inte ändra när modellen laddas ur",
   "4c322a734555389a": "Minsta",
   "7093490e3e3d7f13": "Mest exakt",
@@ -20575,6 +20881,7 @@
   "f4c5cba0cd5dbb68": "Använd modell",
   "38b344bfa7d50343": "Alias",
   "c893707203cb6aee": "Anslut en miljö först.",
+  "adbdddea9a7ee3ec": "Frigör nu",
   "a4f43ec3d6dbdef6": "Auto",
   "dc4980666a27677e": "Alla språk",
   "111dbc8f88feacff": "Inga språk matchar.",
@@ -20718,7 +21025,6 @@
   "12036a935185b94f": "Anslut en miljö för att spara inställningen.",
   "a13bf104e9658b64": "Anslut de valda utcheckningarna, eller uppdatera deras miljöer, för att återställa åsidosättningen.",
   "ccbf9b85953438d9": "Anslut miljöerna för att återställa åsidosättningarna.",
-  "1e152e52e1854268": "Miljön stöder inte den här inställningen. Uppdatera T3 Code där.",
   "bb07d11abf370eed": "Detaljer om bakgrundspolicy",
   "0a8e9faa011e7f80": ["Återställ ", ["title"], " till standard"],
   "c0b6755ebd063022": "Återställ åsidosättning till standard",
@@ -20813,6 +21119,14 @@
   "6c09c8eca7fa5da8": "Simlock-enhetsvärdar (alfa)",
   "f64cfb78d6194173": "beta alpha simlock callstack simulator emulator ios android pool lån gateway",
   "031dad5f1f2bd859": "beta personal agent memory context injection reflection guardrails mcp",
+  "877864de8fc8cb56": "personal agent heartbeat auto triage suggest off inbox",
+  "abd22b4fb4e18371": "personal agent heartbeat frequency schedule minutes",
+  "a8d26acfdc1ae9a9": "personal agent background analysis budget quota limit",
+  "e8e0b047974d0f98": "personal agent background analysis duration timeout",
+  "dfaf8e4135740864": "Reflection & triage model",
+  "1b3342808aafe1a4": "personal agent reflection triage model selection inherit default",
+  "b254eedb43fc8078": "Manual heartbeat & reflection",
+  "87a828f529ecf373": "personal agent run heartbeat reflection now manual trigger",
   "53893f6abff70b43": "beta snabb worktree utcheckning klon apfs copy-on-write cache macos hastighet",
   "7980d0b2268783f3": "skicka mikrofonljud diktering mål tal röst stt transkribering miljö dator samtycke integritet moln OpenAI Grok OpenRouter",
   "3645943f4c91d7ff": "mikrofon indata ljud enhet ordning prioritet föredragen",
@@ -21137,7 +21451,6 @@
   "f2c2d92538d121a6": "Misslyckades",
   "615d2fdc0a93bb24": "Väckt",
   "3289313a9cc92802": "Klar",
-  "915c92ecde05b381": "Väntar",
   "231c9f85d96ddef0": ["Ärende ", ["key"], ": ", ["title"], ", ", ["state"]],
   "aa39617918698ec0": [
     [
@@ -21345,6 +21658,18 @@
     ]
   ],
   "14eb31f3eb6dda11": "Uppdatera",
+  "c8bac68c57d8335f": [
+    "Servrar till",
+    " ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    }
+  ],
   "3d9a2f6b9c114039": "Leverantörer",
   "f4baf8deafbb227d": "Överhoppad",
   "f938bb483eb3d189": "startar om sist",
@@ -21948,7 +22273,182 @@
   "8e97cf734b4463e7": "Skapa",
   "2ec0d5108fd6cebe": "Inga arbetsflöden än. Skapa den första filen här, eller be en agent skriva en i den mappen.",
   "5601350626e8cfe9": "Går inte att läsa in",
+  "4ac409f8bf70ce6e": "Övrigt",
+  "7d6347e616f3d1dd": "Kunde inte läsa in arbetsflödeskörningarna",
+  "e9afc8b777d5ad22": "Den här körningen finns inte här",
+  "cfb5a6c51e948b3f": "Länken säger inte vilken körning det kommer från.",
+  "c39d3d15fe08b066": "Körningen listar det inte längre.",
+  "fe37795066feca8e": "Inga arbetsflödeskörningar än",
+  "7f9ba1635ae9dda1": "Arbetsflödeskörningar",
+  "7782481f5c90d8ae": "Frågor som väntar på dig",
+  "929542200fbf35bf": "Filtrera",
+  "6ab17ee6d574224b": "Filtrera körningar",
+  "d3f471b112c784d1": "Filtrera frågor",
+  "7a14fd27fb7d2023": "Arbetsflöde",
+  "1f234f546c8cb9d5": "Alla arbetsflöden",
+  "1678039af0cea7ea": "Typ av fråga",
+  "543a3951db444a35": "Alla typer",
+  "a38e1ea592180dcf": "Ordning",
+  "ac0aa5d12ede894b": "Läser in arbetsflödeskörningar",
+  "cbffef669b8d6c8f": "Har inte körts än.",
+  "3c5913885f50099a": "Ingen körning matchar filtret.",
+  "faddd2cd3785f761": "Inget väntar på dig.",
+  "42db5ac20ca78625": "Ingen fråga matchar filtret.",
+  "9df234c85ea4dd13": "Körningar",
+  "cf89c8609f7d9be1": "Frågor",
+  "ddb4eff81475fcdd": "Stängd någon annanstans",
+  "53df0600313b6fc3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " körning"],
+        "other": [["count"], " körningar"]
+      }
+    ]
+  ],
+  "6e273cbecdaed47a": [["count"], " väntar på dig"],
+  "eea200a1bede92b3": [["count"], " väntar"],
+  "417e75621733422e": [["count"], " besvarade"],
+  "63b544ca065ab8d5": "Dölj överhoppade",
+  "8ee0c7ef7b01eb58": ["Visa överhoppade (", ["count"], ")"],
+  "db71c0643c33a4eb": "Den valda körningen",
+  "1a0156884c000be7": "Den valda frågan",
+  "e9a2106deb26d981": "Tillbaka till listan",
+  "60fbd9ca94b40a70": ["Skäl för ", ["title"]],
+  "f12c220132c148da": "Motivering (r). Följer med svaret du väljer.",
+  "df319c2f329d9589": "Körningen",
   "e9fa2a9e07bc739a": "Öppna på en egen sida",
+  "43940245d18474c4": "Öppna på webben",
+  "5b2d286c615193ef": "Länkat objekt",
+  "3b1102df77761fb7": "Inget här väntar på dig.",
+  "6abe01667275d0ab": "Kön är tom.",
+  "98c3e3f0f7430d74": [["count"], " besvarade i den här sessionen. "],
+  "032890dd9de2a6a3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " till väntar utanför det här filtret."],
+        "other": [["count"], " till väntar utanför det här filtret."]
+      }
+    ]
+  ],
+  "ca238566fb4e2e4a": "Kortkommandon",
+  "cae5c3205c01d062": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": "En arbetsflödesfil har ett problem."
+    },
+    " ",
+    "Den senaste versionen som gick att läsa in körs vidare."
+  ],
+  "ed8ce6ebc73dc12d": "Öppna filen",
+  "145e1f7503ba3b2c": [
+    "Den här miljön har ingen körning med den länken.",
+    " ",
+    {
+      "t": "button",
+      "i": 1,
+      "c": "Tillbaka till körningarna"
+    }
+  ],
+  "7934a79b6cf5cf3e": "Tillbaka till listan",
+  "783e616cb0476c17": [
+    "Ett arbetsflöde knyter ihop agenter, kod, scheman och frågor till dig i en enda körning som överlever omstarter. Skriv ett under",
+    " ",
+    {
+      "t": "button",
+      "i": 1,
+      "c": "Definitioner"
+    },
+    ", eller be en agent göra det.",
+    " ",
+    {
+      "t": "a",
+      "i": 2,
+      "c": "Läs guiden"
+    }
+  ],
+  "4af0894e3bf41cce": "Läser in körningen…",
+  "5d8d278ff828102d": "Alla arbetsflöden",
+  "3b0f1659172107e4": "Alla typer",
+  "33f61ceb98a7f91d": "Äldsta först",
+  "fafb84c35e1cd95d": "Nyaste först",
+  "5609160185fd6322": [
+    "ställd",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "c98009be9a273b31": "Öppna körning",
+  "92b3fd4692be3196": "Frågan stängdes någon annanstans, så den kan inte besvaras här. Tryck på J för nästa.",
+  "4533c2667c3e567d": [
+    "Besvarad: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Körningen fortsätter utan dig."
+  ],
+  "77073122a060f708": [
+    "Skickar ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "…"
+  ],
+  "04d149d37bd64a45": [
+    "Inte besvarad: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Inget ändrades; försök igen."
+  ],
+  "0dba2de5d251a13e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " kräver en motivering. Skriv den och tryck sedan på"
+  ],
+  "6e6338dff630da85": [
+    "Svara ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "? Tryck på"
+  ],
+  "5dcc608130058a91": "Du kan läsa frågan men inte besvara den här.",
+  "5a67b54b4d3b5e88": "Välj med en siffra och bekräfta med Enter, eller klicka på ett alternativ.",
+  "2c88228dcf68136f": "Klicka på ett alternativ, eller tryck på Esc och välj med en siffra.",
+  "a0853e7a9b995cd3": "Tillbaka till beslutet",
+  "1513a15edb785f58": "Tillbaka till körningen",
+  "a9daa49a2cea608e": "Tillbaka till frågan",
+  "b46c8cabe10d10dc": "Vad körningen gjorde",
+  "6bc7d41e095831d3": "Visa alla",
+  "fab2b840662befd1": "tillbaka till beslutet",
+  "10adc9b6e0f77f91": "tillbaka till körningen",
+  "63b70a451c08e1aa": "tillbaka till listan",
+  "0bfd940ca0057c26": "scrolla",
+  "4150fabf1c2ab1e0": "dess kontroller",
+  "80c048a9aa342fd6": "flytta",
+  "ad54b42fb39e5444": "flytta mellan kontroller",
+  "88e1a60a5763ae49": "tryck",
+  "6ae2c21c8ce9a9be": "välj ett alternativ",
+  "ed21071d64e5b294": "bekräfta",
+  "de36e8073b449873": "avbryt",
+  "de83551dc1d3e27f": "öppna länkat objekt",
+  "0f2d3267c005ee86": "motivering",
+  "e5f0a740f34abf81": "öppna körning",
+  "b64bad46b0393fcc": "läs körningen",
+  "8779da9f65deb1b4": "filtrera",
   "115c69de3202f664": "Öppna",
   "a7cada74ffde72c4": [
     [
@@ -22024,7 +22524,6 @@
   "00bca85ab38e38e2": "Varför den pausades",
   "8c4411e98c9b2ba2": ["Pausad vid ", ["step"]],
   "cd3a5d96dda4cc72": "Kunde inte svara på frågan",
-  "60fbd9ca94b40a70": ["Skäl för ", ["title"]],
   "b309ef79a47395cb": "Varför, i en mening. Det följer med vilket svar du än väljer.",
   "004c41aff9c97873": "Körningar",
   "2996e0b92cb5a68f": [
@@ -22121,7 +22620,6 @@
       "v": "v"
     }
   ],
-  "c98009be9a273b31": "Öppna körning",
   "1c8fbdd3d75ac3ae": [
     "Tråd på ",
     {
@@ -22132,6 +22630,7 @@
   "3d9761e81798fcd8": "Återuppta",
   "8cebd63fc4c967d5": "Bara det misslyckade steget körs igen; det som blev klart före det behålls.",
   "bc1e0a2a0f1e9552": "Behöver dig",
+  "baafd874834e2074": "Gå till beslutet",
   "5ff658b6115e1070": [
     "frågade",
     " ",
@@ -22151,55 +22650,22 @@
     },
     " kräver en anledning."
   ],
-  "7f9ba1635ae9dda1": "Arbetsflödeskörningar",
-  "faddd2cd3785f761": "Inget väntar på dig.",
-  "4ac409f8bf70ce6e": "Övrigt",
-  "7d6347e616f3d1dd": "Kunde inte läsa in arbetsflödeskörningarna",
-  "fe37795066feca8e": "Inga arbetsflödeskörningar än",
-  "7a14fd27fb7d2023": "Arbetsflöde",
-  "543a3951db444a35": "Alla typer",
-  "cbffef669b8d6c8f": "Har inte körts än.",
-  "63b544ca065ab8d5": "Dölj överhoppade",
-  "8ee0c7ef7b01eb58": ["Visa överhoppade (", ["count"], ")"],
-  "cae5c3205c01d062": [
-    {
-      "t": "span",
-      "i": 1,
-      "c": "En arbetsflödesfil har ett problem."
-    },
-    " ",
-    "Den senaste versionen som gick att läsa in körs vidare."
-  ],
-  "ed8ce6ebc73dc12d": "Öppna filen",
-  "2400254d362de84d": "Läser in arbetsflödeskörningar…",
-  "783e616cb0476c17": [
-    "Ett arbetsflöde knyter ihop agenter, kod, scheman och frågor till dig i en enda körning som överlever omstarter. Skriv ett under",
-    " ",
-    {
-      "t": "button",
-      "i": 1,
-      "c": "Definitioner"
-    },
-    ", eller be en agent göra det.",
-    " ",
-    {
-      "t": "a",
-      "i": 2,
-      "c": "Läs guiden"
-    }
-  ],
-  "5d8d278ff828102d": "Alla arbetsflöden",
-  "3b0f1659172107e4": "Alla typer",
+  "5b89593fcd070edf": "kan ha fastnat",
   "16f1a3f1b6ae2035": "Den här tråden finns inte längre.",
   "4963c6955bddfb92": "Läser in tråden…",
   "11dd359b78813cb2": "Brödsmulor för arbetsflöden",
   "6dee991a67aeabcf": "Miljö",
+  "1cc2901cea59419c": "Visning av arbetsflöden",
+  "5a91caa9e89d9378": "Definitioner",
   "97c2f81dfd3f97c7": "Arbetsflöden är avstängda",
   "6b3d4937bd201f1a": "Ingen miljö ansluten",
   "1f4cbbe2dbf718ea": "Anslut en miljö för att se dess arbetsflödeskörningar.",
   "2d6107cb78382d08": "Arbetsflöden",
   "16f7df687349b399": "Definitioner",
+  "bf25ea7a59cfa33d": "Behöver dig",
+  "ff20ebd6cbe36638": "Alla körningar",
   "f0a212aadfe1257b": "Läser in redigeraren…",
+  "2400254d362de84d": "Läser in arbetsflödeskörningar…",
   "20f194e003885e95": [
     "Slå på dem för den här servern i",
     " ",
@@ -22563,187 +23029,5 @@
   "4860e2c9341ebe65": "Settle all in group",
   "17e0c36ea42f4608": ["Move to group (", ["count"], ")"],
   "90c2b212708c3aa5": "Group threads",
-  "041d668d1f00b701": "Sort by recent (no groups)",
-  "4cf9f622f256004d": "Arbetsmappen saknas",
-  "fcd156036dc2d6e9": "Det gick inte att byta arbetsyta.",
-  "a4c53bf5d0a7ed47": "Projektmappen uppdaterades",
-  "89b07083f1587c13": "Trådens arbetsyta uppdaterades",
-  "e7bd97e7e42f893c": "Välj en arbetsmapp",
-  "39db243430e8a76e": "Använd mapp",
-  "58dcadb35e8e5fce": "Välj en mapp på trådens dator.",
-  "37217296b2d03faf": "Flytta till projekt…",
-  "16a8dea865f34121": "Målprojekt",
-  "0ee67c40e79362f8": "Arbetsmappen saknas",
-  "32cfc1bf9dd250a7": "Byt projektmapp",
-  "23e7449cfd05fb45": "Välj mapp",
-  "9f7c800f44d9f94c": "Fortsätt utan projekt",
-  "8c9cb890056dbc1b": "Flytta tråden till ett projekt",
-  "2df76011417604dd": "Tråden fortsätter i en tom mapp. Konversationen finns kvar här.",
-  "9ed416604a3e6a5f": "Konversationen följer med tråden. Filerna ligger kvar i den nuvarande mappen.",
-  "6837963e9a802a65": "Nuvarande mapp",
-  "cf13d3cec58613fb": "Inget projekt",
-  "dbdefddd97dbdbac": "Flytta tråd",
-  "1d45e88138b4a837": "Uppdatering redo att laddas ned",
-  "f44a122983fb1952": "Uppdatering redo att installeras",
-  "c8bac68c57d8335f": [
-    "Servrar till",
-    " ",
-    {
-      "t": "span",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "v": "v"
-      }
-    }
-  ],
-  "ce02217e83bceb77": "Den här skivavbilden är skadad.",
-  "e18015e452847023": "Förhandsvisningen stöder skivavbilder med en HFS+-volym.",
-  "9e9790c111ff47b6": "Den här skivavbilden använder APFS, som ännu inte kan förhandsvisas.",
-  "77d412cf9a4857cc": "Den här skivavbilden är krypterad.",
-  "08ec49219b8af68b": "Att lista den här skivavbilden kräver mer än 128 MB data.",
-  "4759a926847895e6": "Den här skivavbilden innehåller fler än 100 000 poster.",
-  "329513aa4f6f5551": "Den här skivavbilden använder ett komprimeringsformat som inte kan förhandsvisas. Zlib- och ADC-avbilder stöds.",
-  "9f09c8b236bb151d": "Den här filen är lagrad komprimerad och kan inte förhandsvisas.",
-  "7782481f5c90d8ae": "Frågor som väntar på dig",
-  "929542200fbf35bf": "Filtrera",
-  "6ab17ee6d574224b": "Filtrera körningar",
-  "d3f471b112c784d1": "Filtrera frågor",
-  "1f234f546c8cb9d5": "Alla arbetsflöden",
-  "1678039af0cea7ea": "Typ av fråga",
-  "a38e1ea592180dcf": "Ordning",
-  "ac0aa5d12ede894b": "Läser in arbetsflödeskörningar",
-  "3c5913885f50099a": "Ingen körning matchar filtret.",
-  "42db5ac20ca78625": "Ingen fråga matchar filtret.",
-  "9df234c85ea4dd13": "Körningar",
-  "cf89c8609f7d9be1": "Frågor",
-  "ddb4eff81475fcdd": "Stängd någon annanstans",
-  "6e273cbecdaed47a": [["count"], " väntar på dig"],
-  "eea200a1bede92b3": [["count"], " väntar"],
-  "417e75621733422e": [["count"], " besvarade"],
-  "db71c0643c33a4eb": "Den valda körningen",
-  "1a0156884c000be7": "Den valda frågan",
-  "e9a2106deb26d981": "Tillbaka till listan",
-  "f12c220132c148da": "Motivering (r). Följer med svaret du väljer.",
-  "df319c2f329d9589": "Körningen",
-  "43940245d18474c4": "Öppna på webben",
-  "5b2d286c615193ef": "Länkat objekt",
-  "3b1102df77761fb7": "Inget här väntar på dig.",
-  "6abe01667275d0ab": "Kön är tom.",
-  "98c3e3f0f7430d74": [["count"], " besvarade i den här sessionen. "],
-  "ca238566fb4e2e4a": "Kortkommandon",
-  "4af0894e3bf41cce": "Läser in körningen…",
-  "33f61ceb98a7f91d": "Äldsta först",
-  "fafb84c35e1cd95d": "Nyaste först",
-  "7934a79b6cf5cf3e": "Tillbaka till listan",
-  "5609160185fd6322": [
-    "ställd",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "92b3fd4692be3196": "Frågan stängdes någon annanstans, så den kan inte besvaras här. Tryck på J för nästa.",
-  "4533c2667c3e567d": [
-    "Besvarad: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ". Körningen fortsätter utan dig."
-  ],
-  "77073122a060f708": [
-    "Skickar ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    "…"
-  ],
-  "04d149d37bd64a45": [
-    "Inte besvarad: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ". Inget ändrades; försök igen."
-  ],
-  "0dba2de5d251a13e": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " kräver en motivering. Skriv den och tryck sedan på"
-  ],
-  "6e6338dff630da85": [
-    "Svara ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    "? Tryck på"
-  ],
-  "5dcc608130058a91": "Du kan läsa frågan men inte besvara den här.",
-  "5a67b54b4d3b5e88": "Välj med en siffra och bekräfta med Enter, eller klicka på ett alternativ.",
-  "2c88228dcf68136f": "Klicka på ett alternativ, eller tryck på Esc och välj med en siffra.",
-  "a0853e7a9b995cd3": "Tillbaka till beslutet",
-  "1513a15edb785f58": "Tillbaka till körningen",
-  "a9daa49a2cea608e": "Tillbaka till frågan",
-  "b46c8cabe10d10dc": "Vad körningen gjorde",
-  "6bc7d41e095831d3": "Visa alla",
-  "fab2b840662befd1": "tillbaka till beslutet",
-  "10adc9b6e0f77f91": "tillbaka till körningen",
-  "63b70a451c08e1aa": "tillbaka till listan",
-  "0bfd940ca0057c26": "scrolla",
-  "4150fabf1c2ab1e0": "dess kontroller",
-  "80c048a9aa342fd6": "flytta",
-  "ad54b42fb39e5444": "flytta mellan kontroller",
-  "88e1a60a5763ae49": "tryck",
-  "6ae2c21c8ce9a9be": "välj ett alternativ",
-  "ed21071d64e5b294": "bekräfta",
-  "de36e8073b449873": "avbryt",
-  "de83551dc1d3e27f": "öppna länkat objekt",
-  "0f2d3267c005ee86": "motivering",
-  "e5f0a740f34abf81": "öppna körning",
-  "b64bad46b0393fcc": "läs körningen",
-  "8779da9f65deb1b4": "filtrera",
-  "baafd874834e2074": "Gå till beslutet",
-  "5b89593fcd070edf": "kan ha fastnat",
-  "1cc2901cea59419c": "Visning av arbetsflöden",
-  "5a91caa9e89d9378": "Definitioner",
-  "bf25ea7a59cfa33d": "Behöver dig",
-  "ff20ebd6cbe36638": "Alla körningar",
-  "cfb5a6c51e948b3f": "Länken säger inte vilken körning det kommer från.",
-  "c39d3d15fe08b066": "Körningen listar det inte längre.",
-  "e9afc8b777d5ad22": "Den här körningen finns inte här",
-  "145e1f7503ba3b2c": [
-    "Den här miljön har ingen körning med den länken.",
-    " ",
-    {
-      "t": "button",
-      "i": 1,
-      "c": "Tillbaka till körningarna"
-    }
-  ],
-  "53df0600313b6fc3": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " körning"],
-        "other": [["count"], " körningar"]
-      }
-    ]
-  ],
-  "032890dd9de2a6a3": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " till väntar utanför det här filtret."],
-        "other": [["count"], " till väntar utanför det här filtret."]
-      }
-    ]
-  ]
+  "041d668d1f00b701": "Sort by recent (no groups)"
 }

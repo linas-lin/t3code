@@ -5,6 +5,7 @@ import {
   type ProjectId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -45,6 +46,7 @@ import {
 } from "./personalReflector.ts";
 import { sanitizePersonalText } from "./personalSanitizer.ts";
 import type {
+  PersonalActivityOutcome,
   PersonalState,
   ReflectionSnapshot,
   ReflectionUpdatesInput,
@@ -74,6 +76,19 @@ const DEFAULT_INITIAL_DELAY_MS = 2 * 60 * 1000;
 const DEFAULT_INCREMENTAL_INTERVAL_MS = 3 * 60 * 60 * 1000;
 const DEFAULT_DAILY_COMPACT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/g;
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+function estimateTokens(text: string): number {
+  if (!text || text.length === 0) {
+    return 0;
+  }
+  const cjkMatches = text.match(CJK_CHAR_RE);
+  const cjkCount = cjkMatches ? cjkMatches.length : 0;
+  const otherCount = Math.max(0, text.length - cjkCount);
+  return Math.ceil(cjkCount * 1.5 + otherCount / 4);
+}
 
 function formatModelUsed(selection: ModelSelection): string {
   return `${selection.instanceId}:${selection.model}`;
@@ -243,6 +258,7 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
     snapshot: ReflectionSnapshot,
     now: DateTime.Utc,
     nowIso: string,
+    startedMs: number,
     lookbackDays?: number,
   ): Effect.fn.Return<ReflectionRunResult, PersonalReflectionError> {
     const hasLookback =
@@ -508,21 +524,51 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
       };
     }
 
+    const modelUsed = formatModelUsed(modelSelection);
+    const inputTokens = estimateTokens(finalPromptSanitized.text);
     const generated = yield* invokeReflectionModel(
       "generateIncrementalReflection",
       finalPromptSanitized.text,
       modelSelection,
     );
+    const outputTokens = estimateTokens(generated.transcription);
 
     const parsed = parseReflectionOutput(generated.transcription, nowIso);
     if (isMalformedReflectionOutput(generated.transcription, parsed)) {
+      const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedMs);
+      const errMsg = "Malformed XML tags in incremental reflection output.";
       yield* Effect.logWarning(
         "Personal incremental reflection returned malformed XML tags; skipping persistence and cursor advance.",
         {
-          modelUsed: formatModelUsed(modelSelection),
+          modelUsed,
           reflectedThreads: reflectedThreadIds.length,
         },
       );
+      yield* memory
+        .recordActivity({
+          kind: "reflection",
+          outcome: "error",
+          title: "增量记忆反思失败：输出格式异常",
+          summary: `模型 ${modelUsed} 返回的反思标签格式异常，未写入记忆文件且未推进游标。`,
+          reason: `增量反思审查 ${reflectedThreadIds.length} 个会话`,
+          scope: "global",
+          contextJson: encodeUnknownJson({
+            mode: "incremental",
+            scannedThreads,
+            reflectedThreads: reflectedThreadIds.length,
+            updatedFiles: [],
+          }),
+          refsJson:
+            reflectedThreadIds.length === 1
+              ? encodeUnknownJson({ threadId: reflectedThreadIds[0] })
+              : null,
+          model: modelUsed,
+          inputTokens,
+          outputTokens,
+          durationMs,
+          error: errMsg,
+        })
+        .pipe(Effect.ignore);
       return {
         mode: "incremental",
         skipped: true,
@@ -531,7 +577,7 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
         reflectedThreads: 0,
         updatedFiles: [],
         redactedCount: includedSliceRedactedCount + promptRedactedCount,
-        modelUsed: formatModelUsed(modelSelection),
+        modelUsed,
       };
     }
 
@@ -581,6 +627,47 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
         ),
       );
 
+    const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedMs);
+    const changedFiles = applied.updatedFiles
+      .filter((filePath) => path.basename(filePath) !== "state.json")
+      .map((filePath) => path.basename(filePath));
+    const activityOutcome: PersonalActivityOutcome = changedFiles.length > 0 ? "acted" : "noop";
+    yield* memory
+      .recordActivity({
+        kind: "reflection",
+        outcome: activityOutcome,
+        title:
+          activityOutcome === "acted"
+            ? `增量记忆反思：更新 ${changedFiles.length} 个文件`
+            : "增量记忆反思：审查后无需更新",
+        summary:
+          parsed.summary ??
+          (activityOutcome === "acted"
+            ? `已反思 ${reflectedThreadIds.length} 个会话并更新 ${changedFiles.join("、")}。`
+            : `已反思 ${reflectedThreadIds.length} 个会话，未发现需沉淀的新长期记忆或待办。`),
+        reason:
+          parsed.reason ??
+          (hasLookback
+            ? `执行回溯 ${lookbackDays} 天的增量记忆反思`
+            : `检测到 ${reflectedThreadIds.length} 个会话存在新增对话`),
+        scope: "global",
+        contextJson: encodeUnknownJson({
+          mode: "incremental",
+          scannedThreads,
+          reflectedThreads: reflectedThreadIds.length,
+          updatedFiles: changedFiles,
+        }),
+        refsJson:
+          reflectedThreadIds.length === 1
+            ? encodeUnknownJson({ threadId: reflectedThreadIds[0] })
+            : null,
+        model: modelUsed,
+        inputTokens,
+        outputTokens,
+        durationMs,
+      })
+      .pipe(Effect.ignore);
+
     return {
       mode: "incremental",
       skipped: false,
@@ -588,13 +675,14 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
       reflectedThreads: reflectedThreadIds.length,
       updatedFiles: applied.updatedFiles,
       redactedCount: includedSliceRedactedCount + promptRedactedCount + applied.redactedCount,
-      modelUsed: formatModelUsed(modelSelection),
+      modelUsed,
     };
   });
 
   const runDailyCompact = Effect.fn("PersonalReflectionService.runDailyCompact")(function* (
     snapshot: ReflectionSnapshot,
     nowIso: string,
+    startedMs: number,
   ): Effect.fn.Return<ReflectionRunResult, PersonalReflectionError> {
     const pruned = pruneExpiredWorkingItems(snapshot.workingItems, nowIso);
     const effectiveSnapshot: ReflectionSnapshot = pruned.changed
@@ -621,6 +709,33 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
           );
         updatedFiles = appliedPrune.updatedFiles;
         redactedCount = appliedPrune.redactedCount;
+        const changedFiles = updatedFiles
+          .filter((filePath) => path.basename(filePath) !== "state.json")
+          .map((filePath) => path.basename(filePath));
+        if (changedFiles.length > 0) {
+          const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedMs);
+          yield* memory
+            .recordActivity({
+              kind: "reflection",
+              outcome: "acted",
+              title: "每日记忆整理：清理过期待办",
+              summary: `已清理过期工作项并更新 ${changedFiles.join("、")}，其余长期记忆暂无可压缩内容。`,
+              reason: "每日例行记忆整理",
+              scope: "global",
+              contextJson: encodeUnknownJson({
+                mode: "daily_compact",
+                scannedThreads: 0,
+                reflectedThreads: 0,
+                updatedFiles: changedFiles,
+              }),
+              refsJson: null,
+              model: null,
+              inputTokens: 0,
+              outputTokens: 0,
+              durationMs,
+            })
+            .pipe(Effect.ignore);
+        }
       }
       return {
         mode: "daily_compact",
@@ -634,22 +749,49 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
     }
 
     const modelSelection = yield* resolveReflectionModelSelection(snapshot.state);
+    const modelUsed = formatModelUsed(modelSelection);
     const promptResult = buildDailyCompactPrompt({ snapshot: effectiveSnapshot, nowIso });
     const finalPromptSanitized = sanitizePersonalText(promptResult.prompt);
     const promptRedactedCount = promptResult.redactedCount + finalPromptSanitized.redactedCount;
+    const inputTokens = estimateTokens(finalPromptSanitized.text);
 
     const generated = yield* invokeReflectionModel(
       "generateDailyCompact",
       finalPromptSanitized.text,
       modelSelection,
     );
+    const outputTokens = estimateTokens(generated.transcription);
 
     const parsed = parseReflectionOutput(generated.transcription, nowIso);
     if (isMalformedReflectionOutput(generated.transcription, parsed)) {
+      const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedMs);
+      const errMsg = "Malformed XML tags in daily compact reflection output.";
       yield* Effect.logWarning(
         "Personal daily compact returned malformed XML tags; skipping persistence.",
-        { modelUsed: formatModelUsed(modelSelection) },
+        { modelUsed },
       );
+      yield* memory
+        .recordActivity({
+          kind: "reflection",
+          outcome: "error",
+          title: "每日记忆整理失败：输出格式异常",
+          summary: `模型 ${modelUsed} 返回的整理标签格式异常，未写入任何改动。`,
+          reason: "执行每日记忆去重与压缩",
+          scope: "global",
+          contextJson: encodeUnknownJson({
+            mode: "daily_compact",
+            scannedThreads: 0,
+            reflectedThreads: 0,
+            updatedFiles: [],
+          }),
+          refsJson: null,
+          model: modelUsed,
+          inputTokens,
+          outputTokens,
+          durationMs,
+          error: errMsg,
+        })
+        .pipe(Effect.ignore);
       return {
         mode: "daily_compact",
         skipped: true,
@@ -658,7 +800,7 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
         reflectedThreads: 0,
         updatedFiles: [],
         redactedCount: promptRedactedCount,
-        modelUsed: formatModelUsed(modelSelection),
+        modelUsed,
       };
     }
 
@@ -705,6 +847,40 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
         ),
       );
 
+    const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedMs);
+    const changedFiles = applied.updatedFiles
+      .filter((filePath) => path.basename(filePath) !== "state.json")
+      .map((filePath) => path.basename(filePath));
+    const activityOutcome: PersonalActivityOutcome = changedFiles.length > 0 ? "acted" : "noop";
+    yield* memory
+      .recordActivity({
+        kind: "reflection",
+        outcome: activityOutcome,
+        title:
+          activityOutcome === "acted"
+            ? `每日记忆整理：优化 ${changedFiles.length} 个文件`
+            : "每日记忆整理：当前记忆已精炼",
+        summary:
+          parsed.summary ??
+          (activityOutcome === "acted"
+            ? `已完成每日记忆去重与瘦身，更新了 ${changedFiles.join("、")}。`
+            : "已审查当前长期记忆与待办，结构清晰无需调整。"),
+        reason: parsed.reason ?? "执行每日记忆去重与瘦身",
+        scope: "global",
+        contextJson: encodeUnknownJson({
+          mode: "daily_compact",
+          scannedThreads: 0,
+          reflectedThreads: 0,
+          updatedFiles: changedFiles,
+        }),
+        refsJson: null,
+        model: modelUsed,
+        inputTokens,
+        outputTokens,
+        durationMs,
+      })
+      .pipe(Effect.ignore);
+
     return {
       mode: "daily_compact",
       skipped: false,
@@ -712,7 +888,7 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
       reflectedThreads: 0,
       updatedFiles: applied.updatedFiles,
       redactedCount: promptRedactedCount + applied.redactedCount,
-      modelUsed: formatModelUsed(modelSelection),
+      modelUsed,
     };
   });
 
@@ -740,20 +916,54 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
         redactedCount: 0,
       };
     }
+    const startedMs = yield* Clock.currentTimeMillis;
     const now = yield* DateTime.now;
     const nowIso = DateTime.formatIso(now);
-    const snapshot = yield* memory
-      .readSnapshotForReflection()
-      .pipe(
-        Effect.mapError(
-          reflectionError("readSnapshot", "Failed to read personal memory snapshot."),
-        ),
-      );
 
-    if (mode === "daily_compact") {
-      return yield* runDailyCompact(snapshot, nowIso);
-    }
-    return yield* runIncremental(snapshot, now, nowIso, input?.lookbackDays);
+    const runEffect = Effect.gen(function* () {
+      const snapshot = yield* memory
+        .readSnapshotForReflection()
+        .pipe(
+          Effect.mapError(
+            reflectionError("readSnapshot", "Failed to read personal memory snapshot."),
+          ),
+        );
+
+      if (mode === "daily_compact") {
+        return yield* runDailyCompact(snapshot, nowIso, startedMs);
+      }
+      return yield* runIncremental(snapshot, now, nowIso, startedMs, input?.lookbackDays);
+    });
+
+    return yield* runEffect.pipe(
+      Effect.tapError((err) =>
+        Effect.gen(function* () {
+          const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedMs);
+          yield* memory
+            .recordActivity({
+              kind: "reflection",
+              outcome: "error",
+              title: mode === "daily_compact" ? "每日记忆整理失败" : "增量记忆反思失败",
+              summary: `执行记忆反思时发生错误：${err.message}`,
+              reason: mode === "daily_compact" ? "执行每日记忆去重与压缩" : "执行增量记忆反思",
+              scope: "global",
+              contextJson: encodeUnknownJson({
+                mode,
+                scannedThreads: 0,
+                reflectedThreads: 0,
+                updatedFiles: [],
+              }),
+              refsJson: null,
+              model: null,
+              inputTokens: 0,
+              outputTokens: 0,
+              durationMs,
+              error: err.message,
+            })
+            .pipe(Effect.ignore);
+        }),
+      ),
+    );
   });
 
   const reflectNow: PersonalReflectionServiceShape["reflectNow"] = Effect.fn(

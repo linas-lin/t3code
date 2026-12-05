@@ -14,6 +14,12 @@ import type {
   HeartbeatRunRecord,
   HeartbeatStatsSummary,
   HeartbeatWindowStats,
+  PersonalActivityInput,
+  PersonalActivityKind,
+  PersonalActivityListFilter,
+  PersonalActivityListResult,
+  PersonalActivityOutcome,
+  PersonalActivityRecord,
   PersonalTask,
   PersonalTaskActionKind,
   PersonalTaskListFilter,
@@ -31,6 +37,10 @@ export const MAX_PREPARED_BRIEF_CHARS = 1500;
 const DEFAULT_COOLDOWN_MINUTES = 60;
 const DEFAULT_RECENT_HEARTBEAT_LIMIT = 20;
 const MAX_FALLBACK_KEYWORDS = 8;
+const ACTIVITY_RETENTION_DAYS = 14;
+const ACTIVITY_MAX_ROWS = 2000;
+const DEFAULT_ACTIVITY_LIST_LIMIT = 50;
+const MAX_ACTIVITY_LIST_LIMIT = 200;
 
 const ENGLISH_STOP_WORDS = new Set([
   "a",
@@ -148,6 +158,28 @@ interface KvRow {
   value: string;
 }
 
+interface PersonalActivityRow {
+  id: number;
+  created_at: string;
+  kind: string;
+  outcome: string;
+  title: string;
+  summary: string;
+  reason: string;
+  scope: string;
+  context_json: string | null;
+  refs_json: string | null;
+  model: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  duration_ms: number;
+  error: string | null;
+}
+
+interface CountRow {
+  count: number;
+}
+
 export interface PersonalTaskStatusUpdateOptions {
   readonly reminded?: boolean | undefined;
   readonly remindAt?: string | null | undefined;
@@ -196,6 +228,8 @@ export interface PersonalTaskDb {
   readonly listDueBannerTasks: (nowIso: string) => ReadonlyArray<PersonalTask>;
   readonly recordHeartbeatRun: (run: HeartbeatRunInput) => HeartbeatRunRecord;
   readonly getHeartbeatStats: (nowIso: string, recentLimit?: number) => HeartbeatStatsSummary;
+  readonly recordActivity: (input: PersonalActivityInput, nowIso: string) => PersonalActivityRecord;
+  readonly listActivities: (filter?: PersonalActivityListFilter) => PersonalActivityListResult;
   readonly getKv: (key: string) => string | null;
   readonly setKv: (key: string, value: string, nowIso: string) => void;
   readonly close: () => void;
@@ -372,6 +406,50 @@ function normalizeOutcome(value: string): HeartbeatOutcome {
     default:
       return "error";
   }
+}
+
+function normalizeActivityKind(value: string): PersonalActivityKind {
+  switch (value) {
+    case "heartbeat":
+    case "analyze":
+    case "reflection":
+    case "memory":
+      return value;
+    default:
+      return "heartbeat";
+  }
+}
+
+function normalizeActivityOutcome(value: string): PersonalActivityOutcome {
+  switch (value) {
+    case "acted":
+    case "noop":
+    case "suppressed":
+    case "error":
+      return value;
+    default:
+      return "error";
+  }
+}
+
+function rowToActivityRecord(row: PersonalActivityRow): PersonalActivityRecord {
+  return {
+    id: row.id,
+    createdAt: row.created_at,
+    kind: normalizeActivityKind(row.kind),
+    outcome: normalizeActivityOutcome(row.outcome),
+    title: row.title,
+    summary: row.summary ?? "",
+    reason: row.reason ?? "",
+    scope: normalizeMemoryScope(row.scope),
+    contextJson: row.context_json ?? null,
+    refsJson: row.refs_json ?? null,
+    model: row.model ?? null,
+    inputTokens: row.input_tokens ?? 0,
+    outputTokens: row.output_tokens ?? 0,
+    durationMs: row.duration_ms ?? 0,
+    error: row.error ?? null,
+  };
 }
 
 function rowToPersonalTask(row: PersonalTaskRow): PersonalTask {
@@ -693,6 +771,30 @@ function initializeSchema(db: NodeSqlite.DatabaseSync): void {
       value TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS personal_activity_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      outcome TEXT NOT NULL,
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL DEFAULT '',
+      reason TEXT NOT NULL DEFAULT '',
+      scope TEXT NOT NULL DEFAULT 'global',
+      context_json TEXT,
+      refs_json TEXT,
+      model TEXT,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      error TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_personal_activity_log_created_at
+      ON personal_activity_log (created_at DESC, id DESC);
+
+    CREATE INDEX IF NOT EXISTS idx_personal_activity_log_kind
+      ON personal_activity_log (kind, id DESC);
   `);
 }
 
@@ -1439,6 +1541,204 @@ export function createPersonalTaskDb(dbPath: string): PersonalTaskDb {
     };
   };
 
+  const recordActivity = (input: PersonalActivityInput, nowIso: string): PersonalActivityRecord => {
+    const conn = ensureDb();
+    const createdAt =
+      input.createdAt !== undefined && input.createdAt.trim().length > 0
+        ? input.createdAt.trim()
+        : nowIso;
+    const title = sanitizePersonalText(input.title.trim()).text;
+    const summary = sanitizePersonalText(input.summary.trim()).text;
+    const reason = sanitizePersonalText(input.reason.trim()).text;
+    const scope = normalizeMemoryScope(input.scope);
+    const contextJson = sanitizeOptionalString(input.contextJson).text;
+    const refsJson =
+      input.refsJson !== undefined && input.refsJson !== null && input.refsJson.trim().length > 0
+        ? input.refsJson.trim()
+        : null;
+    const model =
+      input.model !== undefined && input.model !== null && input.model.trim().length > 0
+        ? input.model.trim()
+        : null;
+    const inputTokens = Math.max(0, Math.trunc(input.inputTokens ?? 0));
+    const outputTokens = Math.max(0, Math.trunc(input.outputTokens ?? 0));
+    const durationMs = Math.max(0, Math.trunc(input.durationMs ?? 0));
+    const error = sanitizeOptionalString(input.error).text;
+
+    const result = conn
+      .prepare(
+        `
+        INSERT INTO personal_activity_log (
+          created_at,
+          kind,
+          outcome,
+          title,
+          summary,
+          reason,
+          scope,
+          context_json,
+          refs_json,
+          model,
+          input_tokens,
+          output_tokens,
+          duration_ms,
+          error
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      )
+      .run(
+        createdAt,
+        input.kind,
+        input.outcome,
+        title,
+        summary,
+        reason,
+        scope,
+        contextJson,
+        refsJson,
+        model,
+        inputTokens,
+        outputTokens,
+        durationMs,
+        error,
+      );
+
+    const insertedId = Number(result.lastInsertRowid);
+
+    // Retention cleanup: prune rows older than 14 days relative to inserted createdAt and cap at 2000 rows.
+    const createdMs = parseTimestampMs(createdAt);
+    if (createdMs !== null) {
+      const cutoffIso = DateTime.formatIso(
+        DateTime.makeUnsafe(createdMs - ACTIVITY_RETENTION_DAYS * 24 * 60 * 60 * 1000),
+      );
+      conn.prepare("DELETE FROM personal_activity_log WHERE created_at < ?").run(cutoffIso);
+    }
+    conn
+      .prepare(
+        `
+        DELETE FROM personal_activity_log
+        WHERE id NOT IN (
+          SELECT id FROM personal_activity_log
+          ORDER BY created_at DESC, id DESC
+          LIMIT ?
+        )
+      `,
+      )
+      .run(ACTIVITY_MAX_ROWS);
+
+    const row = conn.prepare("SELECT * FROM personal_activity_log WHERE id = ?").get(insertedId) as
+      | PersonalActivityRow
+      | undefined;
+    if (row) {
+      return rowToActivityRecord(row);
+    }
+    return {
+      id: insertedId,
+      createdAt,
+      kind: input.kind,
+      outcome: input.outcome,
+      title,
+      summary,
+      reason,
+      scope,
+      contextJson,
+      refsJson,
+      model,
+      inputTokens,
+      outputTokens,
+      durationMs,
+      error,
+    };
+  };
+
+  const listActivities = (filter?: PersonalActivityListFilter): PersonalActivityListResult => {
+    const conn = ensureDb();
+    const referenceMs =
+      parseTimestampMs(filter?.nowIso) ?? DateTime.toEpochMillis(DateTime.nowUnsafe());
+    const cutoffIso = DateTime.formatIso(
+      DateTime.makeUnsafe(referenceMs - ACTIVITY_RETENTION_DAYS * 24 * 60 * 60 * 1000),
+    );
+    const baseWhere: Array<string> = ["created_at >= ?"];
+    const baseParams: Array<string | number> = [cutoffIso];
+
+    if (filter?.kind !== undefined) {
+      if (filter.kind.length === 0) {
+        return { items: [], total: 0, nextBeforeId: null };
+      }
+      baseWhere.push(`kind IN (${filter.kind.map(() => "?").join(", ")})`);
+      baseParams.push(...filter.kind);
+    }
+
+    if (filter?.outcome !== undefined) {
+      if (filter.outcome.length === 0) {
+        return { items: [], total: 0, nextBeforeId: null };
+      }
+      baseWhere.push(`outcome IN (${filter.outcome.map(() => "?").join(", ")})`);
+      baseParams.push(...filter.outcome);
+    }
+
+    if (filter?.includeNoop === false) {
+      baseWhere.push("outcome != 'noop'");
+    }
+
+    if (filter?.scope !== undefined && filter.scope !== null && filter.scope.trim().length > 0) {
+      baseWhere.push("scope = ?");
+      baseParams.push(normalizeMemoryScope(filter.scope));
+    }
+
+    const baseWhereClause = baseWhere.length > 0 ? `WHERE ${baseWhere.join(" AND ")}` : "";
+    const countRow = conn
+      .prepare(`SELECT COUNT(*) AS count FROM personal_activity_log ${baseWhereClause}`)
+      .get(...baseParams) as CountRow | undefined;
+    const total = Number(countRow?.count ?? 0);
+
+    const pageWhere = [...baseWhere];
+    const pageParams = [...baseParams];
+    if (
+      filter?.beforeId !== undefined &&
+      Number.isInteger(filter.beforeId) &&
+      filter.beforeId > 0
+    ) {
+      pageWhere.push("id < ?");
+      pageParams.push(filter.beforeId);
+    }
+
+    const clampedLimit = Math.max(
+      1,
+      Math.min(
+        MAX_ACTIVITY_LIST_LIMIT,
+        Math.trunc(
+          filter?.limit !== undefined && Number.isFinite(filter.limit)
+            ? filter.limit
+            : DEFAULT_ACTIVITY_LIST_LIMIT,
+        ),
+      ),
+    );
+
+    const pageWhereClause = pageWhere.length > 0 ? `WHERE ${pageWhere.join(" AND ")}` : "";
+    const rows = conn
+      .prepare(
+        `
+        SELECT * FROM personal_activity_log
+        ${pageWhereClause}
+        ORDER BY id DESC
+        LIMIT ?
+      `,
+      )
+      .all(...pageParams, clampedLimit + 1) as unknown as Array<PersonalActivityRow>;
+
+    const hasMore = rows.length > clampedLimit;
+    const pageRows = hasMore ? rows.slice(0, clampedLimit) : rows;
+    const items = pageRows.map(rowToActivityRecord);
+    const nextBeforeId = hasMore && items.length > 0 ? items[items.length - 1]!.id : null;
+
+    return {
+      items,
+      total,
+      nextBeforeId,
+    };
+  };
+
   const getKv = (key: string): string | null => {
     const row = ensureDb().prepare("SELECT value FROM personal_kv WHERE key = ?").get(key) as
       | KvRow
@@ -1484,6 +1784,8 @@ export function createPersonalTaskDb(dbPath: string): PersonalTaskDb {
     listDueBannerTasks,
     recordHeartbeatRun,
     getHeartbeatStats,
+    recordActivity,
+    listActivities,
     getKv,
     setKv,
     close,

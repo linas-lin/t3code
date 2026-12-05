@@ -58,6 +58,8 @@ export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/connections",
   // Access picks its environment on the page itself.
   "/settings/access",
+  // Personal Agent runs on the primary local environment.
+  "/settings/personal",
   "/settings/about",
 ]);
 
