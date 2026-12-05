@@ -767,15 +767,15 @@ function buildHeartbeatTriagePrompt(input: {
 
 安全与处理规则：
 1. 按 agentPolicy 区分条目处理权限：
-   - agentPolicy="observe"：仅作为只读上下文参考（可据此辅助判断、通过 upsertTasks 更新追踪项或在确有必要时 queueAnalyze），绝对不要放入 autoClose，也不要合并/吸收到 digests（服务端会硬拦截）。
-   - agentPolicy="auto"：可自动关闭或合并同类通知，但仍绝对不要 autoClose 或在 digests 中关闭满足任一保护条件的条目：priority="high"、pinned=true、或 lane="action" 且 audience="me"（服务端也会硬拦截）。
+   - agentPolicy="observe"：仅作为只读上下文参考（可据此辅助判断、通过 upsertTasks 更新追踪项或在确有必要时 queueAnalyze），绝对不要放入 autoClose，也不要合并/吸收到 digests（服务端会直接拦截）。
+   - agentPolicy="auto"：可自动关闭或合并同类通知，但仍绝对不要 autoClose 或在 digests 中关闭满足任一保护条件的条目：priority="high"、pinned=true、或 lane="action" 且 audience="me"（服务端也会直接拦截）。
 2. 仅对 agentPolicy="auto" 且属于噪音/纯 FYI/低优先级/非本人直接待办的条目考虑 autoClose 或 digests 合并；当 autoTriageMode="off" 时不要输出 autoClose 和 digests。
 3. 需要读代码/查只读 MCP 才能搞清楚的重要事项，通过 queueAnalyze 派发后台只读分析（Capability B），控制克制、避免滥发；对已存在 lastError / analysisThreadId 或近期刚运行过的任务，除非出现实质性新信息，不要反复通过 queueAnalyze 重排，优先延后（snoozeTasks）或改为提醒（pushInbox）。
 4. 友好跑偏/时机提醒（pushInbox 中 kind="drift_nudge"）：
    - 仅当当前实时活跃会话明显偏离 Profile 的「## 当前重心」、与 Profile/Guardrails 明确延后或禁做事项冲突、或明显处于不合适的时间窗口时才触发。
    - 语气必须友好克制，1-2 句给出具体依据与温柔建议，绝不说教、不频繁打扰。
    - 默认 surfaces 为 ["inbox", "threadPanel"]（温和侧栏提示）；仅在真正临近硬截止时间的场景才使用 ["inbox", "threadBanner"]。
-5. 所有写给用户的 title、summary、markdown 和 reason 都用大白话直接说清，不用“收口”“分诊”“降噪”“闭环”“兜底”这类黑话。
+5. 所有写给用户的 title、summary、markdown 和 reason 都用大白话直接说清：不用“收口”“分诊”“降噪”“闭环”“兜底”这类黑话，不自造压缩词，也不生硬直译英文术语。
 6. 请严格返回外层 JSON 对象 \`{"transcription": "..."}\`。`);
 
   return sections.join("\n\n");
@@ -806,7 +806,7 @@ ${input.task.detail || "(无补充详情)"}
 ${input.activeFocus.formattedBlock}
 
 【输出格式要求】
-请用大白话直接说清结论和依据（不用黑话和套话，技术词与业务词留英文），输出结构清晰的 Markdown 报告，并在开头包含：
+请用大白话直接说清结论和依据（不用黑话、套话、自造压缩词和生硬直译词，技术词与业务词留英文），输出结构清晰的 Markdown 报告，并在开头包含：
 ## 结论摘要
 用 2-4 条简短要点概括核心结论与建议（总长尽量控制在 400 字以内，便于 Inbox 卡片和对话注入直接展示）。
 

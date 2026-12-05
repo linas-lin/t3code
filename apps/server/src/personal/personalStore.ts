@@ -408,7 +408,7 @@ export const DEFAULT_PROFILE_TEMPLATE = `# 个人画像与偏好 (Profile)
 
 ## 工作流与环境
 
-- （待后续协作中逐步沉淀）
+- （待后续协作中补充）
 `;
 
 export const DEFAULT_GLOBAL_LESSONS_TEMPLATE = `# 全局经验与教训 (Global Lessons)
