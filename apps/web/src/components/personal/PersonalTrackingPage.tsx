@@ -1,7 +1,7 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
 import {
   ActivityIcon,
   AlertCircleIcon,
@@ -105,13 +105,13 @@ const ACTIVITY_PAGE_SIZE = 50;
 
 const KIND_FILTER_OPTIONS: ReadonlyArray<{
   readonly value: ActivityKindFilter;
-  readonly label: string;
+  readonly label: string | Msg;
 }> = [
   { value: "all", label: msg("All") },
   { value: "heartbeat", label: msg("Heartbeat") },
   { value: "analyze", label: msg("Analyze") },
   { value: "reflection", label: msg("Reflection") },
-  { value: "memory", label: msg("Memory") },
+  { value: "memory", label: msg({ context: "Personal Agent memory activity kind" })`Memory` },
 ];
 
 const OUTCOME_FILTER_OPTIONS: ReadonlyArray<{
@@ -125,11 +125,11 @@ const OUTCOME_FILTER_OPTIONS: ReadonlyArray<{
   { value: "noop", label: msg("Noop") },
 ];
 
-const KIND_LABELS: Record<PersonalActivityKind, string> = {
+const KIND_LABELS: Record<PersonalActivityKind, string | Msg> = {
   heartbeat: msg("Heartbeat"),
   analyze: msg("Analyze"),
   reflection: msg("Reflection"),
-  memory: msg("Memory"),
+  memory: msg({ context: "Personal Agent memory activity kind" })`Memory`,
 };
 
 const OUTCOME_LABELS: Record<PersonalActivityOutcome, string> = {
