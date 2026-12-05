@@ -19,6 +19,7 @@ export interface HeartbeatConfig {
   readonly intervalMs: number;
   readonly dailyAnalyzeLimit: number;
   readonly analysisTimeoutMs: number;
+  readonly feedbackEnabled: boolean;
 }
 
 export interface HeartbeatConfigPatch {
@@ -26,6 +27,37 @@ export interface HeartbeatConfigPatch {
   readonly intervalMs?: number;
   readonly dailyAnalyzeLimit?: number;
   readonly analysisTimeoutMs?: number;
+  readonly feedbackEnabled?: boolean;
+}
+
+export type PersonalFeedbackRating = "helpful" | "neutral" | "unhelpful";
+
+export type PersonalFeedbackDimension =
+  | "recall"
+  | "analyze"
+  | "triage"
+  | "reflection"
+  | "reminder"
+  | "drift_nudge"
+  | "other";
+
+export interface PersonalFeedbackDimensionStats {
+  readonly dimension: PersonalFeedbackDimension;
+  readonly total: number;
+  readonly helpful: number;
+  readonly neutral: number;
+  readonly unhelpful: number;
+  readonly helpfulRate: number;
+}
+
+export interface PersonalFeedbackStatsSummary {
+  readonly windowDays: number;
+  readonly total: number;
+  readonly helpful: number;
+  readonly neutral: number;
+  readonly unhelpful: number;
+  readonly helpfulRate: number;
+  readonly byDimension: ReadonlyArray<PersonalFeedbackDimensionStats>;
 }
 
 export type HeartbeatOutcome = "noop" | "triage" | "analyzed" | "error";
@@ -192,6 +224,7 @@ export interface PersonalOverviewResponse {
   readonly reflectionModelSelection: ModelSelection | null;
   readonly stats: HeartbeatStatsSummary | null;
   readonly lessonStats?: PersonalLessonRecallSummary | null;
+  readonly feedbackStats?: PersonalFeedbackStatsSummary | null;
   readonly memory: PersonalOverviewMemory | null;
 }
 

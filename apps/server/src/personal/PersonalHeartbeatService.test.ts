@@ -2178,4 +2178,210 @@ describe("PersonalHeartbeatService", () => {
       }).pipe(Effect.provide(h.fullLayer));
     },
   );
+
+  it.effect(
+    "attaches inline feedback actions to brief/digest/suggest_close/reminder/drift_nudge cards ONLY when feedbackEnabled is true",
+    () => {
+      const h = makeHarness({});
+      return Effect.gen(function* () {
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+        const heartbeat = yield* PersonalHeartbeatService;
+
+        // Default config has feedbackEnabled=false
+        const initialCfg = yield* heartbeat.getConfig();
+        expect(initialCfg.feedbackEnabled).toBe(false);
+
+        // 1. Switch OFF: digest + reminder + brief must NOT have feedback actions
+        h.inboxState.externalItems.push(
+          makeInboxItem({
+            id: 2001,
+            source: "github-assist",
+            title: "Dependabot update",
+            lane: "fyi",
+            priority: "low",
+            updatedAt: "2026-04-20T11:55:00.000Z",
+          }),
+        );
+        h.triageQueue.push(
+          JSON.stringify({
+            digests: [
+              {
+                title: "Daily FYI digest",
+                summary: "1 item merged",
+                closeInboxItemIds: [2001],
+              },
+            ],
+            pushInbox: [
+              {
+                kind: "reminder",
+                title: "Check staging deploy",
+                summary: "Staging deploy reminder",
+              },
+            ],
+          }),
+        );
+        yield* heartbeat.runHeartbeatNow();
+        const offItems = h.inboxState.ingestedBatches.flat();
+        expect(offItems.length).toBeGreaterThanOrEqual(2);
+        for (const item of offItems) {
+          const hasFeedbackAction = (item.actions ?? []).some((a) => a.kind === "feedback");
+          expect(hasFeedbackAction).toBe(false);
+        }
+
+        // 2. Switch ON via updateConfig({ feedbackEnabled: true })
+        const updatedCfg = yield* heartbeat.updateConfig({
+          feedbackEnabled: true,
+          autoTriageMode: "suggest",
+        });
+        expect(updatedCfg.feedbackEnabled).toBe(true);
+        expect(yield* memory.isFeedbackEnabled()).toBe(true);
+
+        h.inboxState.ingestedBatches.length = 0;
+        h.inboxState.externalItems.push(
+          makeInboxItem({
+            id: 2002,
+            source: "github-assist",
+            title: "Another FYI notice",
+            lane: "fyi",
+            priority: "low",
+            updatedAt: "2026-04-20T11:58:00.000Z",
+          }),
+        );
+        h.triageQueue.push(
+          JSON.stringify({
+            autoClose: [{ inboxItemId: 2002, action: "done", reason: "Low priority" }],
+            digests: [
+              {
+                title: "Suggest digest",
+                summary: "Digest summary",
+                closeInboxItemIds: [2002],
+              },
+            ],
+            pushInbox: [
+              {
+                kind: "reminder",
+                title: "Follow up on PR",
+                summary: "Needs review",
+              },
+              {
+                kind: "drift_nudge",
+                title: "High-priority task waiting",
+                summary: "Consider switching back",
+              },
+            ],
+          }),
+        );
+        yield* heartbeat.runHeartbeatNow({ force: true });
+
+        const onItems = h.inboxState.ingestedBatches.flat();
+        const suggestItem = onItems.find((item) =>
+          item.externalId.startsWith("personal-suggest-close:"),
+        );
+        const digestItem = onItems.find((item) => item.externalId.startsWith("personal-digest:"));
+        const reminderItem = onItems.find((item) => item.kind === "reminder");
+        const driftItem = onItems.find((item) => item.kind === "drift_nudge");
+
+        expect(suggestItem?.actions?.map((a) => a.kind)).toEqual([
+          "feedback",
+          "feedback",
+          "feedback",
+        ]);
+        expect(
+          suggestItem?.actions?.[0]?.kind === "feedback"
+            ? suggestItem.actions[0].payload.dimension
+            : null,
+        ).toBe("triage");
+
+        expect(digestItem?.actions?.map((a) => a.kind)).toEqual([
+          "feedback",
+          "feedback",
+          "feedback",
+        ]);
+        expect(
+          digestItem?.actions?.[0]?.kind === "feedback"
+            ? digestItem.actions[0].payload.dimension
+            : null,
+        ).toBe("triage");
+
+        expect(reminderItem?.actions?.map((a) => a.kind)).toEqual([
+          "feedback",
+          "feedback",
+          "feedback",
+        ]);
+        expect(
+          reminderItem?.actions?.[0]?.kind === "feedback"
+            ? reminderItem.actions[0].payload.dimension
+            : null,
+        ).toBe("reminder");
+
+        expect(driftItem?.actions?.map((a) => a.kind)).toEqual([
+          "feedback",
+          "feedback",
+          "feedback",
+        ]);
+        expect(
+          driftItem?.actions?.[0]?.kind === "feedback"
+            ? driftItem.actions[0].payload.dimension
+            : null,
+        ).toBe("drift_nudge");
+
+        // 3. Task brief appends 3 analyze feedback actions after open-analysis (4 total <= 5)
+        h.inboxState.ingestedBatches.length = 0;
+        const task = yield* memory.upsertTask({
+          source: "user",
+          title: "Analyze latency spike",
+          scope: "t3code",
+          triggerMode: "auto",
+          actionKind: "analyze",
+        });
+        yield* heartbeat.triggerTaskAnalysis({ taskId: task.id, force: true });
+        const briefItem = h.inboxState.ingestedBatches.flat().find((item) => item.kind === "brief");
+        expect(briefItem?.actions).toHaveLength(4);
+        expect(briefItem?.actions?.[0]?.id).toBe("open-analysis");
+        expect(briefItem?.actions?.slice(1).map((a) => a.kind)).toEqual([
+          "feedback",
+          "feedback",
+          "feedback",
+        ]);
+        expect(
+          briefItem?.actions?.[1]?.kind === "feedback"
+            ? briefItem.actions[1].payload.dimension
+            : null,
+        ).toBe("analyze");
+      }).pipe(Effect.provide(h.fullLayer));
+    },
+  );
+
+  it("always includes inbox in parsed heartbeat triage surfaces when omitted by LLM", () => {
+    const parsed = parseHeartbeatTriageOutput(
+      JSON.stringify({
+        digests: [
+          {
+            title: "Digest",
+            summary: "Summary",
+            closeInboxItemIds: [1],
+            surfaces: ["threadPanel"],
+          },
+        ],
+        pushInbox: [
+          {
+            kind: "reminder",
+            title: "Reminder",
+            summary: "Check this",
+            surfaces: ["threadBanner"],
+          },
+          {
+            kind: "drift_nudge",
+            title: "Drift",
+            summary: "Switch back",
+            surfaces: ["threadPanel", "inbox"],
+          },
+        ],
+      }),
+    );
+    expect(parsed).not.toBeNull();
+    expect(parsed?.digests[0]?.surfaces).toEqual(["inbox", "threadPanel"]);
+    expect(parsed?.pushInbox[0]?.surfaces).toEqual(["inbox", "threadBanner"]);
+    expect(parsed?.pushInbox[1]?.surfaces).toEqual(["threadPanel", "inbox"]);
+  });
 });

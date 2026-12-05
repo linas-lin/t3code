@@ -56,6 +56,7 @@ import {
   type ThreadMessageSlice,
 } from "./personalReflector.ts";
 import { REDACTED_VALUE } from "./personalSanitizer.ts";
+import type { PersonalInboxBridge, PersonalInboxIngestItem } from "./personalInboxBridge.ts";
 import type { ReflectionSnapshot } from "./personalTypes.ts";
 
 const isPersonalReflectionError = Schema.is(PersonalReflectionError);
@@ -2672,6 +2673,295 @@ describe("PersonalReflectionService integration", () => {
           assert.strictEqual(afterErr.total, 3);
           assert.strictEqual(afterErr.items[0]?.outcome, "error");
           assert.include(afterErr.items[0]?.error ?? "", "TextGeneration failed");
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "emits ephemeral threadPanel reflection feedback sample cards only when opted in, respects 1/day cap, and prunes >90d feedback during daily_compact",
+    () => {
+      const p1 = ProjectId.make("p-fb");
+      const t1 = ThreadId.make("t-fb-1");
+      const t2 = ThreadId.make("t-fb-2");
+      const ingested: Array<PersonalInboxIngestItem> = [];
+      let resolveIngest: (() => void) | null = null;
+      const waitForFirstIngest = Effect.promise(
+        () =>
+          new Promise<void>((resolve) => {
+            if (ingested.length > 0) {
+              resolve();
+            } else {
+              resolveIngest = resolve;
+            }
+          }),
+      );
+      const mockBridge: PersonalInboxBridge = {
+        fetchExternalOpenDelta: () => Effect.succeed({ available: true, items: [] }),
+        fetchAgentItems: () => Effect.succeed({ available: true, items: [] }),
+        fetchRecentlyReopenedFeedback: () => Effect.succeed({ available: true, feedback: [] }),
+        ingestItems: (items) =>
+          Effect.sync(() => {
+            ingested.push(...items);
+            resolveIngest?.();
+            resolveIngest = null;
+            return {
+              available: true,
+              ok: true,
+              inserted: items.length,
+              updated: 0,
+              unchanged: 0,
+            };
+          }),
+        closeItemAsAgent: () => Effect.succeed({ available: true, closed: false, blocked: false }),
+      };
+
+      const harness = buildHarness({
+        threads: [
+          {
+            id: t1,
+            projectId: p1,
+            title: "Feedback Reflection 1",
+            updatedAt: "2026-11-26T10:00:00.000Z",
+            messages: [
+              makeProjectionMessage({
+                id: "m-fb-1",
+                threadId: t1,
+                role: "user",
+                text: "记住以后遇到 SQLite 锁表先检查 writeLock 重入",
+                createdAt: "2026-11-26T10:00:00.000Z",
+              }),
+            ],
+          },
+        ],
+        onGenerate: () =>
+          Effect.succeed({
+            transcription: `
+              <summary>记录了 SQLite 锁检查经验。</summary>
+              <lesson scope="global">遇到 SQLite 锁表先检查 writeLock 重入。</lesson>
+            `,
+          }),
+      });
+
+      return harness.runWithService(({ reflection, memory }) =>
+        Effect.gen(function* () {
+          yield* memory.registerInboxBridge(mockBridge);
+
+          // 1. Switch OFF (default): no feedback card emitted
+          const rOff = yield* reflection.reflectNow();
+          assert.isFalse(rOff.skipped);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          assert.strictEqual(ingested.length, 0);
+
+          // 2. Switch ON: incremental reflection with updates emits 1 ephemeral threadPanel card
+          yield* memory.setFeedbackEnabled(true);
+          harness.setThreads([
+            {
+              id: t2,
+              projectId: p1,
+              title: "Feedback Reflection 2",
+              updatedAt: "2026-11-26T10:30:00.000Z",
+              messages: [
+                makeProjectionMessage({
+                  id: "m-fb-2",
+                  threadId: t2,
+                  role: "user",
+                  text: "另外每次跑完 i18n-generate 要记得格式化翻译文件",
+                  createdAt: "2026-11-26T10:30:00.000Z",
+                }),
+              ],
+            },
+          ]);
+          const rOn = yield* reflection.reflectNow();
+          assert.isFalse(rOn.skipped);
+          yield* waitForFirstIngest;
+          assert.strictEqual(ingested.length, 1);
+          const card = ingested[0]!;
+          assert.deepStrictEqual(card.surfaces, ["threadPanel"]);
+          assert.deepStrictEqual(card.target, { threadId: t2 });
+          assert.strictEqual(card.lane, "fyi");
+          assert.strictEqual(card.priority, "low");
+          assert.strictEqual(card.tone, "neutral");
+          assert.strictEqual(card.agentPolicy, "ignore");
+          assert.isString(card.expiresAt);
+          assert.strictEqual(card.actions?.length, 3);
+          assert.strictEqual(
+            card.actions?.[0]?.kind === "feedback" ? card.actions[0].payload.dimension : null,
+            "reflection",
+          );
+
+          // 3. Reflection daily cap (1/day): second reflection same day does not emit another card
+          const sameDayIso = DateTime.formatIso(yield* DateTime.now);
+          const emittedSecond = yield* memory.maybeEmitFeedbackSampleCard({
+            dimension: "reflection",
+            externalId: "personal-feedback:reflection:second",
+            title: "Should be capped",
+            summary: "Second reflection same day",
+            targetType: "incremental",
+            targetId: "inc-2",
+            nowIso: sameDayIso,
+          });
+          assert.isFalse(emittedSecond);
+          assert.strictEqual(ingested.length, 1);
+
+          // 4. daily_compact prunes feedback older than 90 days
+          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          const staleIso = DateTime.formatIso(
+            DateTime.makeUnsafe(nowMs - 120 * 24 * 60 * 60 * 1000),
+          );
+          const recentIso = DateTime.formatIso(
+            DateTime.makeUnsafe(nowMs - 2 * 24 * 60 * 60 * 1000),
+          );
+          yield* memory.recordFeedback(
+            { dimension: "recall", rating: "helpful", summary: "Stale 120d feedback" },
+            staleIso,
+          );
+          yield* memory.recordFeedback(
+            { dimension: "recall", rating: "helpful", summary: "Recent feedback" },
+            recentIso,
+          );
+          yield* reflection.reflectNow({ mode: "daily_compact" });
+          const remaining = yield* memory.listFeedback({
+            days: 90,
+            nowIso: sameDayIso,
+          });
+          assert.strictEqual(remaining.length, 1);
+          assert.strictEqual(remaining[0]?.summary, "Recent feedback");
+        }),
+      );
+    },
+  );
+
+  it.live(
+    "targets most recently reflected non-opt-out thread for incremental and skips untargeted daily_compact cards when only opt-out threads exist",
+    () => {
+      const p1 = ProjectId.make("project-reflect-fb-optout");
+      const tOlder = ThreadId.make("thread-reflect-older");
+      const tNewer = ThreadId.make("thread-reflect-newer");
+      const tOptOut = ThreadId.make("thread-reflect-optout");
+      const ingested: Array<PersonalInboxIngestItem> = [];
+      let resolveIngest: (() => void) | null = null;
+      const waitForIngestCount = (targetCount: number) =>
+        Effect.promise(
+          () =>
+            new Promise<void>((resolve) => {
+              if (ingested.length >= targetCount) {
+                resolve();
+              } else {
+                resolveIngest = () => {
+                  if (ingested.length >= targetCount) {
+                    resolveIngest = null;
+                    resolve();
+                  }
+                };
+              }
+            }),
+        );
+
+      const mockBridge: PersonalInboxBridge = {
+        fetchExternalOpenDelta: () => Effect.succeed({ available: true, items: [] }),
+        fetchAgentItems: () => Effect.succeed({ available: true, items: [] }),
+        fetchRecentlyReopenedFeedback: () => Effect.succeed({ available: true, feedback: [] }),
+        ingestItems: (items) =>
+          Effect.sync(() => {
+            ingested.push(...items);
+            resolveIngest?.();
+            return {
+              available: true,
+              ok: true,
+              inserted: items.length,
+              updated: 0,
+              unchanged: 0,
+            };
+          }),
+        closeItemAsAgent: () => Effect.succeed({ available: true, closed: false, blocked: false }),
+      };
+
+      const harness = buildHarness({
+        threads: [
+          {
+            id: tOlder,
+            projectId: p1,
+            title: "Older thread",
+            updatedAt: "2026-11-26T09:00:00.000Z",
+            messages: [
+              makeProjectionMessage({
+                id: "m-old-1",
+                threadId: tOlder,
+                role: "user",
+                text: "记住构建前先跑 typecheck",
+                createdAt: "2026-11-26T09:00:00.000Z",
+              }),
+            ],
+          },
+          {
+            id: tNewer,
+            projectId: p1,
+            title: "Newer thread",
+            updatedAt: "2026-11-26T11:00:00.000Z",
+            messages: [
+              makeProjectionMessage({
+                id: "m-new-1",
+                threadId: tNewer,
+                role: "user",
+                text: "记住提交前运行 vp fmt 检查格式",
+                createdAt: "2026-11-26T11:00:00.000Z",
+              }),
+            ],
+          },
+          {
+            id: tOptOut,
+            projectId: p1,
+            title: "Opt-out thread",
+            updatedAt: "2026-11-26T12:00:00.000Z",
+            messages: [
+              makeProjectionMessage({
+                id: "m-optout-1",
+                threadId: tOptOut,
+                role: "user",
+                text: "这条会话已关闭个人记忆",
+                createdAt: "2026-11-26T12:00:00.000Z",
+              }),
+            ],
+          },
+        ],
+        onGenerate: () =>
+          Effect.succeed({
+            transcription: `
+              <summary>记录了两条构建与格式检查经验。</summary>
+              <lesson scope="global">提交前先运行 typecheck 和 vp fmt。</lesson>
+            `,
+          }),
+      });
+
+      return harness.runWithService(({ reflection, memory }) =>
+        Effect.gen(function* () {
+          yield* memory.registerInboxBridge(mockBridge);
+          yield* memory.setFeedbackEnabled(true);
+          yield* memory.setThreadOptOut(tOptOut, true);
+
+          // 1. Multi-thread incremental reflection targets the most recently updated non-opt-out thread (tNewer)
+          const rInc = yield* reflection.reflectNow();
+          assert.isFalse(rInc.skipped);
+          assert.strictEqual(rInc.reflectedThreads, 2);
+          yield* waitForIngestCount(1);
+          assert.deepStrictEqual(ingested[0]?.target, { threadId: tNewer });
+
+          // 2. daily_compact with all reflected threads opted-out skips emitting any untargeted card
+          yield* memory.setThreadOptOut(tOlder, true);
+          yield* memory.setThreadOptOut(tNewer, true);
+          // Reset daily sample state so daily_compact is not blocked by the 1/day cap
+          yield* memory.setKv("personal_feedback_sample_state", "");
+          yield* memory.addNote({
+            target: "working",
+            content: "Expired working item",
+            expiresAt: "2020-01-01T00:00:00.000Z",
+          });
+          yield* reflection.reflectNow({ mode: "daily_compact" });
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          assert.strictEqual(ingested.length, 1);
         }),
       );
     },

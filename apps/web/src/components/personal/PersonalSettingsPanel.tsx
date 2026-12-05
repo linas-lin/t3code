@@ -228,6 +228,7 @@ export function PersonalSettingsPanel() {
   const currentIntervalMs = heartbeatConfig?.intervalMs ?? 5 * 60_000;
   const currentDailyAnalyzeLimit = heartbeatConfig?.dailyAnalyzeLimit ?? 10;
   const currentAnalysisTimeoutMs = heartbeatConfig?.analysisTimeoutMs ?? 8 * 60_000;
+  const currentFeedbackEnabled = heartbeatConfig?.feedbackEnabled ?? false;
   const heartbeatEditable = isEnabled && !savingConfig && heartbeatConfig !== null;
 
   const intervalOptions = buildDurationOptions(
@@ -465,6 +466,21 @@ export function PersonalSettingsPanel() {
                 updateSettings({ enablePersonalAgent: Boolean(checked) })
               }
               aria-label={gt`Personal Agent`}
+            />
+          }
+        />
+
+        <SettingsRow
+          {...searchableSetting("personal-feedback")}
+          description={gt`Attach lightweight rating buttons to Personal Agent Inbox cards and occasionally sample recall or reflection cards in the thread sidebar. Off by default.`}
+          control={
+            <Switch
+              checked={currentFeedbackEnabled}
+              disabled={!heartbeatEditable}
+              onCheckedChange={(checked) =>
+                void handlePatchHeartbeatConfig({ feedbackEnabled: Boolean(checked) })
+              }
+              aria-label={gt`Inbox feedback collection`}
             />
           }
         />

@@ -14,6 +14,10 @@ import { PersonalReflectionService } from "./PersonalReflectionService.ts";
 import {
   HeartbeatStatsSummary,
   MemorySearchMatch,
+  PersonalFeedbackDimension,
+  PersonalFeedbackRating,
+  PersonalFeedbackRecord,
+  PersonalFeedbackStatsSummary,
   PersonalLesson,
   PersonalNoteTarget,
   PersonalTask,
@@ -282,6 +286,38 @@ const PersonalTaskTriggerTool = Tool.make("personal_task_trigger", {
   success: PersonalTaskTriggerResult,
 }).annotate(Tool.Destructive, false);
 
+const PersonalFeedbackSummaryTool = Tool.make("personal_feedback_summary", {
+  ...shared,
+  description:
+    "Read recorded Personal Agent Inbox feedback aggregates and recent items for quality review.",
+  parameters: Schema.Struct({
+    days: Schema.optionalKey(
+      Schema.Number.annotate({ description: "Lookback window in days (1-90, default 14)." }),
+    ),
+    dimension: Schema.optionalKey(
+      PersonalFeedbackDimension.annotate({
+        description: "Optional feedback dimension filter.",
+      }),
+    ),
+    rating: Schema.optionalKey(
+      PersonalFeedbackRating.annotate({
+        description: "Optional rating filter ('helpful', 'neutral', or 'unhelpful').",
+      }),
+    ),
+    limit: Schema.optionalKey(
+      Schema.Number.annotate({ description: "Max feedback items to return (1-200, default 50)." }),
+    ),
+  }),
+  success: Schema.Struct({
+    feedbackEnabled: Schema.Boolean,
+    days: Schema.Number,
+    summary: PersonalFeedbackStatsSummary,
+    items: Schema.Array(PersonalFeedbackRecord),
+  }),
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+
 export const PersonalToolkit = Toolkit.make(
   PersonalMemorySearchTool,
   PersonalMemoryNoteTool,
@@ -293,6 +329,7 @@ export const PersonalToolkit = Toolkit.make(
   PersonalTaskUpsertTool,
   PersonalHeartbeatStatsTool,
   PersonalTaskTriggerTool,
+  PersonalFeedbackSummaryTool,
 );
 
 const personalAgentDisabledFailure = () =>
@@ -827,6 +864,46 @@ export const layerPersonalHandlers = McpToolAccess.toLayer(PersonalToolkit, {
             : { callerThreadId: invocation.thread.threadId }),
         })
         .pipe(Effect.mapError(toServiceFailure));
+    }),
+  ),
+  personal_feedback_summary: McpToolAccess.reads(({ days, dimension, rating, limit }) =>
+    Effect.gen(function* () {
+      if (
+        days !== undefined &&
+        (!Number.isFinite(days) || !Number.isInteger(days) || days < 1 || days > 90)
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "days must be an integer between 1 and 90.",
+        });
+      }
+      if (
+        limit !== undefined &&
+        (!Number.isFinite(limit) || !Number.isInteger(limit) || limit < 1 || limit > 200)
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "limit must be an integer between 1 and 200.",
+        });
+      }
+      const resolvedDays = days ?? 14;
+      const memory = yield* requirePersonalMemory;
+      const feedbackEnabled = yield* memory.isFeedbackEnabled();
+      const [summary, items] = yield* Effect.all([
+        memory.getFeedbackStats({ days: resolvedDays }),
+        memory.listFeedback({
+          days: resolvedDays,
+          ...(dimension === undefined ? {} : { dimension }),
+          ...(rating === undefined ? {} : { rating }),
+          ...(limit === undefined ? {} : { limit }),
+        }),
+      ]).pipe(Effect.mapError(toServiceFailure));
+      return {
+        feedbackEnabled,
+        days: resolvedDays,
+        summary,
+        items: [...items],
+      };
     }),
   ),
 });

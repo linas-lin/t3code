@@ -45,6 +45,10 @@ import {
   type PersonalActivityListFilter,
   type PersonalActivityListResult,
   type PersonalActivityRecord,
+  type PersonalFeedbackInput,
+  type PersonalFeedbackListFilter,
+  type PersonalFeedbackRecord,
+  type PersonalFeedbackStatsSummary,
   type PersonalLesson,
   type PersonalLessonListFilter,
   type PersonalLessonPatchInput,
@@ -1116,6 +1120,21 @@ export interface PersonalStore {
     scope?: string | null,
   ) => Effect.Effect<PersonalLessonRecallSummary, PersonalStoreError>;
   readonly pruneLessonRecalls: (cutoffIso: string) => Effect.Effect<number, PersonalStoreError>;
+  readonly recordFeedback: (
+    input: PersonalFeedbackInput,
+    nowIso?: string,
+  ) => Effect.Effect<PersonalFeedbackRecord, PersonalStoreError>;
+  readonly listFeedback: (
+    filter?: PersonalFeedbackListFilter,
+  ) => Effect.Effect<ReadonlyArray<PersonalFeedbackRecord>, PersonalStoreError>;
+  readonly getFeedbackStats: (options?: {
+    readonly days?: number | undefined;
+    readonly nowIso?: string | undefined;
+  }) => Effect.Effect<PersonalFeedbackStatsSummary, PersonalStoreError>;
+  readonly pruneFeedback: (
+    nowIso?: string,
+    maxRows?: number,
+  ) => Effect.Effect<number, PersonalStoreError>;
   readonly readLesson: (scope: string) => Effect.Effect<string, PersonalStoreError>;
   readonly appendLesson: (
     scope: string,
@@ -1970,6 +1989,51 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
   ) {
     yield* ensureInitialized();
     return yield* withTaskDb("pruneLessonRecalls", (db) => db.pruneLessonRecalls(cutoffIso));
+  });
+
+  const recordFeedback = Effect.fn("personalStore.recordFeedback")(function* (
+    input: PersonalFeedbackInput,
+    nowIso?: string,
+  ) {
+    yield* ensureInitialized();
+    const resolvedNowIso = nowIso ?? (yield* nowIsoString());
+    return yield* withTaskDb("recordFeedback", (db) => db.recordFeedback(input, resolvedNowIso));
+  });
+
+  const listFeedback = Effect.fn("personalStore.listFeedback")(function* (
+    filter?: PersonalFeedbackListFilter,
+  ) {
+    yield* ensureInitialized();
+    const resolvedNowIso = filter?.nowIso ?? (yield* nowIsoString());
+    return yield* withTaskDb("listFeedback", (db) =>
+      db.listFeedback({
+        ...filter,
+        nowIso: resolvedNowIso,
+      }),
+    );
+  });
+
+  const getFeedbackStats = Effect.fn("personalStore.getFeedbackStats")(function* (options?: {
+    readonly days?: number | undefined;
+    readonly nowIso?: string | undefined;
+  }) {
+    yield* ensureInitialized();
+    const resolvedNowIso = options?.nowIso ?? (yield* nowIsoString());
+    return yield* withTaskDb("getFeedbackStats", (db) =>
+      db.getFeedbackStats({
+        ...(options?.days !== undefined ? { days: options.days } : {}),
+        nowIso: resolvedNowIso,
+      }),
+    );
+  });
+
+  const pruneFeedback = Effect.fn("personalStore.pruneFeedback")(function* (
+    nowIso?: string,
+    maxRows?: number,
+  ) {
+    yield* ensureInitialized();
+    const resolvedNowIso = nowIso ?? (yield* nowIsoString());
+    return yield* withTaskDb("pruneFeedback", (db) => db.pruneFeedback(resolvedNowIso, maxRows));
   });
 
   const archiveStaleZeroHitLessons = Effect.fn("personalStore.archiveStaleZeroHitLessons")(
@@ -3275,6 +3339,10 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     listLessonRecalls,
     getLessonRecallStats,
     pruneLessonRecalls,
+    recordFeedback,
+    listFeedback,
+    getFeedbackStats,
+    pruneFeedback,
     archiveStaleZeroHitLessons,
     readLesson,
     appendLesson,

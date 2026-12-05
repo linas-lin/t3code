@@ -44,6 +44,11 @@ function createTestWebHandler(options?: {
   readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
   readonly enablePersonalAgent?: boolean;
   readonly heartbeatService?: PersonalHeartbeatService.PersonalHeartbeatServiceShape;
+  readonly heartbeatLayer?: Layer.Layer<
+    PersonalHeartbeatService.PersonalHeartbeatService,
+    never,
+    PersonalMemoryService.PersonalMemoryService
+  >;
   readonly reflectionService?: PersonalReflectionService.PersonalReflectionServiceShape;
 }) {
   const baseLayer = NodeServices.layer;
@@ -57,9 +62,11 @@ function createTestWebHandler(options?: {
     Layer.provide(configLayer),
     Layer.provide(baseLayer),
   );
-  const heartbeatLayer = options?.heartbeatService
-    ? Layer.succeed(PersonalHeartbeatService.PersonalHeartbeatService, options.heartbeatService)
-    : Layer.empty;
+  const heartbeatLayer = options?.heartbeatLayer
+    ? options.heartbeatLayer
+    : options?.heartbeatService
+      ? Layer.succeed(PersonalHeartbeatService.PersonalHeartbeatService, options.heartbeatService)
+      : Layer.empty;
   const reflectionLayer = options?.reflectionService
     ? Layer.succeed(PersonalReflectionService.PersonalReflectionService, options.reflectionService)
     : Layer.empty;
@@ -82,6 +89,11 @@ function acquireTestWebHandler(options?: {
   readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
   readonly enablePersonalAgent?: boolean;
   readonly heartbeatService?: PersonalHeartbeatService.PersonalHeartbeatServiceShape;
+  readonly heartbeatLayer?: Layer.Layer<
+    PersonalHeartbeatService.PersonalHeartbeatService,
+    never,
+    PersonalMemoryService.PersonalMemoryService
+  >;
   readonly reflectionService?: PersonalReflectionService.PersonalReflectionServiceShape;
 }) {
   return Effect.acquireRelease(
@@ -138,6 +150,17 @@ describe("personalHttp", () => {
         expect(yield* Effect.promise(() => listRes.json())).toEqual({
           enabled: false,
           reminders: [],
+        });
+
+        const feedbackRes = yield* Effect.promise(() =>
+          webHandler.handler(new Request("http://127.0.0.1:3773/api/personal/feedback")),
+        );
+        expect(feedbackRes.status).toBe(200);
+        expect(yield* Effect.promise(() => feedbackRes.json())).toEqual({
+          enabled: false,
+          feedbackEnabled: false,
+          summary: null,
+          items: [],
         });
         expect(yield* fs.exists(path.join(baseDir, "personal"))).toBe(false);
 
@@ -439,6 +462,7 @@ describe("personalHttp", () => {
           intervalMs: 300_000,
           dailyAnalyzeLimit: 10,
           analysisTimeoutMs: 480_000,
+          feedbackEnabled: false,
         };
         const fakeHeartbeat: PersonalHeartbeatService.PersonalHeartbeatServiceShape = {
           runHeartbeatNow: (input) =>
@@ -487,6 +511,9 @@ describe("personalHttp", () => {
                   : {}),
                 ...(patch.analysisTimeoutMs !== undefined
                   ? { analysisTimeoutMs: patch.analysisTimeoutMs }
+                  : {}),
+                ...(patch.feedbackEnabled !== undefined
+                  ? { feedbackEnabled: patch.feedbackEnabled }
                   : {}),
               };
               return configState;
@@ -629,6 +656,7 @@ describe("personalHttp", () => {
             intervalMs: 300_000,
             dailyAnalyzeLimit: 10,
             analysisTimeoutMs: 480_000,
+            feedbackEnabled: false,
           };
           const fakeHeartbeat: PersonalHeartbeatService.PersonalHeartbeatServiceShape = {
             runHeartbeatNow: () =>
@@ -902,6 +930,7 @@ describe("personalHttp", () => {
             reflectionModelSelection: validModel,
             stats: null,
             lessonStats: null,
+            feedbackStats: null,
             memory: null,
           });
 
@@ -1602,6 +1631,219 @@ describe("personalHttp", () => {
 
           expect(afterItems).toHaveLength(beforeItems.length);
           expect(afterItems.some((item) => item.title.includes("更新经验"))).toBe(false);
+        }).pipe(Effect.provide(NodeServices.layer)),
+      ),
+  );
+
+  it.live(
+    "supports GET/POST /api/personal/feedback, PATCH /api/personal/config feedbackEnabled, and overview feedbackStats",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "personal-http-feedback-",
+          });
+
+          // Without heartbeat service: PATCH /api/personal/config returns 503 consistently
+          const noHeartbeat = yield* acquireTestWebHandler({
+            baseDir,
+            enablePersonalAgent: true,
+          });
+          const unavailablePatch = yield* Effect.promise(() =>
+            noHeartbeat.webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/config", {
+                method: "PATCH",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ feedbackEnabled: true }),
+              }),
+            ),
+          );
+          expect(unavailablePatch.status).toBe(503);
+
+          const heartbeatLayer = Layer.effect(
+            PersonalHeartbeatService.PersonalHeartbeatService,
+            Effect.gen(function* () {
+              const memory = yield* PersonalMemoryService.PersonalMemoryService;
+              let configState: PersonalHeartbeatService.HeartbeatConfig = {
+                autoTriageMode: "auto",
+                intervalMs: 300_000,
+                dailyAnalyzeLimit: 10,
+                analysisTimeoutMs: 480_000,
+                feedbackEnabled: false,
+              };
+              return {
+                runHeartbeatNow: () => Effect.die("unused"),
+                triggerTaskAnalysis: () => Effect.die("unused"),
+                getConfig: () => Effect.succeed(configState),
+                updateConfig: (patch) =>
+                  Effect.gen(function* () {
+                    if (patch.feedbackEnabled !== undefined) {
+                      yield* memory.setFeedbackEnabled(patch.feedbackEnabled).pipe(Effect.orDie);
+                    }
+                    configState = {
+                      ...configState,
+                      ...(patch.autoTriageMode !== undefined
+                        ? { autoTriageMode: patch.autoTriageMode }
+                        : {}),
+                      ...(patch.intervalMs !== undefined ? { intervalMs: patch.intervalMs } : {}),
+                      ...(patch.dailyAnalyzeLimit !== undefined
+                        ? { dailyAnalyzeLimit: patch.dailyAnalyzeLimit }
+                        : {}),
+                      ...(patch.analysisTimeoutMs !== undefined
+                        ? { analysisTimeoutMs: patch.analysisTimeoutMs }
+                        : {}),
+                      ...(patch.feedbackEnabled !== undefined
+                        ? { feedbackEnabled: patch.feedbackEnabled }
+                        : {}),
+                    };
+                    return configState;
+                  }),
+              };
+            }),
+          );
+
+          const { webHandler, memoryLayer } = yield* acquireTestWebHandler({
+            baseDir,
+            enablePersonalAgent: true,
+            heartbeatLayer,
+          });
+
+          // Default off: POST returns 200 recorded:false feedback_disabled
+          const postOff = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/feedback", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  dimension: "recall",
+                  rating: "helpful",
+                  summary: "Should not persist when disabled",
+                }),
+              }),
+            ),
+          );
+          expect(postOff.status).toBe(200);
+          expect(yield* Effect.promise(() => postOff.json())).toEqual({
+            ok: true,
+            recorded: false,
+            reason: "feedback_disabled",
+          });
+
+          // Invalid PATCH /api/personal/config -> 400
+          const badPatch = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/config", {
+                method: "PATCH",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ feedbackEnabled: "yes" }),
+              }),
+            ),
+          );
+          expect(badPatch.status).toBe(400);
+
+          // Enable feedbackEnabled via PATCH /api/personal/config -> returns full HeartbeatConfig
+          const enablePatch = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/config", {
+                method: "PATCH",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ feedbackEnabled: true }),
+              }),
+            ),
+          );
+          expect(enablePatch.status).toBe(200);
+          expect(yield* Effect.promise(() => enablePatch.json())).toEqual({
+            config: {
+              autoTriageMode: "auto",
+              intervalMs: 300_000,
+              dailyAnalyzeLimit: 10,
+              analysisTimeoutMs: 480_000,
+              feedbackEnabled: true,
+            },
+          });
+
+          // POST /api/personal/feedback records entry
+          const postOn = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/feedback", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  dimension: "triage",
+                  rating: "helpful",
+                  inboxItemId: 77,
+                  summary: "Accurate digest",
+                }),
+              }),
+            ),
+          );
+          expect(postOn.status).toBe(200);
+          const postOnBody = (yield* Effect.promise(() => postOn.json())) as {
+            readonly ok: boolean;
+            readonly recorded: boolean;
+            readonly feedback: { readonly dimension: string; readonly rating: string };
+          };
+          expect(postOnBody.ok).toBe(true);
+          expect(postOnBody.recorded).toBe(true);
+          expect(postOnBody.feedback.dimension).toBe("triage");
+
+          // Invalid POST -> 400
+          const badPost = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/feedback", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ dimension: "", rating: "helpful" }),
+              }),
+            ),
+          );
+          expect(badPost.status).toBe(400);
+
+          // GET /api/personal/feedback returns summary & items
+          const getRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(
+                "http://127.0.0.1:3773/api/personal/feedback?days=14&dimension=triage&rating=helpful&limit=20",
+              ),
+            ),
+          );
+          expect(getRes.status).toBe(200);
+          const getBody = (yield* Effect.promise(() => getRes.json())) as {
+            readonly enabled: boolean;
+            readonly feedbackEnabled: boolean;
+            readonly summary: { readonly total: number; readonly helpful: number };
+            readonly items: ReadonlyArray<{ readonly inboxItemId: number | null }>;
+          };
+          expect(getBody.enabled).toBe(true);
+          expect(getBody.feedbackEnabled).toBe(true);
+          expect(getBody.summary.total).toBe(1);
+          expect(getBody.summary.helpful).toBe(1);
+          expect(getBody.items).toHaveLength(1);
+          expect(getBody.items[0]?.inboxItemId).toBe(77);
+
+          // Invalid query params -> 400
+          const badQuery = yield* Effect.promise(() =>
+            webHandler.handler(new Request("http://127.0.0.1:3773/api/personal/feedback?days=999")),
+          );
+          expect(badQuery.status).toBe(400);
+
+          // GET /api/personal/overview exposes feedbackStats
+          const overviewRes = yield* Effect.promise(() =>
+            webHandler.handler(new Request("http://127.0.0.1:3773/api/personal/overview")),
+          );
+          expect(overviewRes.status).toBe(200);
+          const overviewBody = (yield* Effect.promise(() => overviewRes.json())) as {
+            readonly feedbackStats: { readonly total: number; readonly helpful: number } | null;
+          };
+          expect(overviewBody.feedbackStats?.total).toBe(1);
+          expect(overviewBody.feedbackStats?.helpful).toBe(1);
+
+          // Verify kv persisted in PersonalMemoryService
+          const persisted = yield* PersonalMemoryService.PersonalMemoryService.use((m) =>
+            m.isFeedbackEnabled(),
+          ).pipe(Effect.provide(memoryLayer));
+          expect(persisted).toBe(true);
         }).pipe(Effect.provide(NodeServices.layer)),
       ),
   );

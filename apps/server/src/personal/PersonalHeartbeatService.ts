@@ -33,9 +33,11 @@ import { PersonalMemoryService } from "./PersonalMemoryService.ts";
 import { buildLessonsIndex, parseProactivePauseRules } from "./personalContext.ts";
 import { collectActiveFocus, type ActiveFocusSnapshot } from "./personalFocus.ts";
 import {
+  buildFeedbackActions,
   canAutoCloseInboxItem,
   createPersonalInboxBridge,
   type InboxCloseAction,
+  type InboxItemAction,
   type InboxItemView,
   type InboxLane,
   type InboxPriority,
@@ -169,6 +171,7 @@ export interface HeartbeatConfig {
   readonly intervalMs: number;
   readonly dailyAnalyzeLimit: number;
   readonly analysisTimeoutMs: number;
+  readonly feedbackEnabled: boolean;
 }
 
 export interface HeartbeatConfigPatch {
@@ -176,6 +179,7 @@ export interface HeartbeatConfigPatch {
   readonly intervalMs?: number | undefined;
   readonly dailyAnalyzeLimit?: number | undefined;
   readonly analysisTimeoutMs?: number | undefined;
+  readonly feedbackEnabled?: boolean | undefined;
 }
 
 export interface HeartbeatTickResult {
@@ -379,7 +383,13 @@ function parseSurfaces(raw: unknown): ReadonlyArray<InboxSurface> | undefined {
       }
     }
   }
-  return out.length > 0 ? out : undefined;
+  if (out.length === 0) {
+    return undefined;
+  }
+  if (!out.includes("inbox")) {
+    out.unshift("inbox");
+  }
+  return out;
 }
 
 function parseIsoOrNull(raw: unknown): string | null | undefined {
@@ -1063,6 +1073,9 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       ...(options.inboxFetch ? { fetch: options.inboxFetch } : {}),
     });
 
+  yield* memory.registerInboxBridge(inboxBridge);
+  yield* Effect.addFinalizer(() => memory.unregisterInboxBridge(inboxBridge));
+
   const currentNowMs = Effect.fn("PersonalHeartbeatService.currentNowMs")(function* () {
     return options.now !== undefined ? options.now() : yield* Clock.currentTimeMillis;
   });
@@ -1079,12 +1092,14 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
     HeartbeatConfig,
     PersonalHeartbeatError
   > {
-    const [rawMode, rawInterval, rawDailyLimit, rawAnalysisTimeout] = yield* Effect.all([
-      memory.getKv(KV_CONFIG_AUTO_TRIAGE_MODE),
-      memory.getKv(KV_CONFIG_INTERVAL_MS),
-      memory.getKv(KV_CONFIG_DAILY_ANALYZE_LIMIT),
-      memory.getKv(KV_CONFIG_ANALYSIS_TIMEOUT_MS),
-    ]).pipe(Effect.mapError(heartbeatError("getConfig", "Failed to read heartbeat config.")));
+    const [rawMode, rawInterval, rawDailyLimit, rawAnalysisTimeout, feedbackEnabled] =
+      yield* Effect.all([
+        memory.getKv(KV_CONFIG_AUTO_TRIAGE_MODE),
+        memory.getKv(KV_CONFIG_INTERVAL_MS),
+        memory.getKv(KV_CONFIG_DAILY_ANALYZE_LIMIT),
+        memory.getKv(KV_CONFIG_ANALYSIS_TIMEOUT_MS),
+        memory.isFeedbackEnabled(),
+      ]).pipe(Effect.mapError(heartbeatError("getConfig", "Failed to read heartbeat config.")));
 
     return {
       autoTriageMode: parseAutoTriageMode(rawMode),
@@ -1106,6 +1121,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         MIN_ANALYSIS_TIMEOUT_MS,
         MAX_ANALYSIS_TIMEOUT_MS,
       ),
+      feedbackEnabled,
     };
   });
 
@@ -1171,6 +1187,17 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       yield* memory
         .setKv(KV_CONFIG_ANALYSIS_TIMEOUT_MS, String(patch.analysisTimeoutMs))
         .pipe(Effect.mapError(heartbeatError("updateConfig", "Failed to save analysisTimeoutMs.")));
+    }
+    if (patch.feedbackEnabled !== undefined) {
+      if (typeof patch.feedbackEnabled !== "boolean") {
+        return yield* new PersonalHeartbeatError({
+          operation: "updateConfig",
+          detail: "feedbackEnabled must be a boolean.",
+        });
+      }
+      yield* memory
+        .setFeedbackEnabled(patch.feedbackEnabled)
+        .pipe(Effect.mapError(heartbeatError("updateConfig", "Failed to save feedbackEnabled.")));
     }
     return yield* getConfig();
   });
@@ -1769,6 +1796,26 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         }
       : undefined;
 
+    const feedbackEnabled = (yield* memory.isEnabled()) && (yield* memory.isFeedbackEnabled());
+    const briefActions: Array<InboxItemAction> = [
+      {
+        id: "open-analysis",
+        label: "查看分析会话",
+        kind: "focus_thread" as const,
+        threadId: launchedThreadId,
+      },
+      ...(feedbackEnabled
+        ? buildFeedbackActions({
+            dimension: "analyze",
+            targetType: "task",
+            targetId: task.id,
+            threadId: launchedThreadId,
+            scope: task.scope,
+            summary: task.title,
+          })
+        : []),
+    ];
+
     const baseBriefItem = {
       externalId,
       kind: "brief" as const,
@@ -1785,14 +1832,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       scope: task.scope,
       surfaces,
       ...(target ? { target } : {}),
-      actions: [
-        {
-          id: "open-analysis",
-          label: "查看分析会话",
-          kind: "focus_thread" as const,
-          threadId: launchedThreadId,
-        },
-      ],
+      actions: briefActions,
     };
 
     let ingestRes = yield* inboxBridge.ingestItems([
@@ -2498,17 +2538,29 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         );
       }
       if (lines.length > 0) {
+        const suggestExternalId = `personal-suggest-close:${startedMs}`;
+        const suggestTitle = `建议清理 ${lines.length} 条低优 Inbox 通知`;
         const ingestSuggest = yield* inboxBridge.ingestItems([
           {
-            externalId: `personal-suggest-close:${startedMs}`,
+            externalId: suggestExternalId,
             kind: "digest",
-            title: `建议清理 ${lines.length} 条低优 Inbox 通知`,
+            title: suggestTitle,
             summary: `当前处于 suggest 模式，未自动关闭。请按需手动清理：\n${lines.slice(0, 3).join("\n")}`,
             markdown: `### 建议清理列表\n${lines.join("\n")}`,
             lane: "fyi",
             priority: "low",
             tone: "neutral",
             surfaces: ["inbox"],
+            ...(config.feedbackEnabled
+              ? {
+                  actions: buildFeedbackActions({
+                    dimension: "triage",
+                    targetType: "suggest_close",
+                    targetId: suggestExternalId,
+                    summary: suggestTitle,
+                  }),
+                }
+              : {}),
           },
         ]);
         if (ingestSuggest.available && ingestSuggest.ok) {
@@ -2562,9 +2614,10 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
           continue;
         }
 
+        const digestExternalId = `personal-digest:${startedMs}:${idx}`;
         const ingestDigest = yield* inboxBridge.ingestItems([
           {
-            externalId: `personal-digest:${startedMs}:${idx}`,
+            externalId: digestExternalId,
             kind: "digest",
             title: digest.title,
             ...(digest.summary ? { summary: digest.summary } : {}),
@@ -2573,6 +2626,16 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
             priority: digest.priority ?? "low",
             tone: digest.tone ?? "info",
             surfaces: digest.surfaces ?? ["inbox"],
+            ...(config.feedbackEnabled
+              ? {
+                  actions: buildFeedbackActions({
+                    dimension: "triage",
+                    targetType: "digest",
+                    targetId: digestExternalId,
+                    summary: digest.title,
+                  }),
+                }
+              : {}),
           },
         ]);
         if (ingestDigest.available && ingestDigest.ok) {
@@ -2747,6 +2810,12 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
             }
           : undefined;
 
+      const pushFeedbackDimension =
+        push.kind === "drift_nudge"
+          ? "drift_nudge"
+          : push.kind === "brief"
+            ? "analyze"
+            : "reminder";
       const ingestRes = yield* inboxBridge.ingestItems([
         {
           externalId,
@@ -2759,6 +2828,20 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
           tone: push.tone ?? (push.kind === "drift_nudge" ? "warning" : "info"),
           surfaces,
           ...(target ? { target } : {}),
+          ...(config.feedbackEnabled
+            ? {
+                actions: buildFeedbackActions({
+                  dimension: pushFeedbackDimension,
+                  targetType: push.taskId ? "task" : push.kind,
+                  targetId: push.taskId ?? externalId,
+                  ...(target?.threadId ? { threadId: target.threadId } : {}),
+                  ...(activeFocus.primaryTarget?.projectSlug
+                    ? { scope: activeFocus.primaryTarget.projectSlug }
+                    : {}),
+                  summary: push.title,
+                }),
+              }
+            : {}),
         },
       ]);
 
@@ -3062,6 +3145,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
             intervalMs: defaultIntervalMs,
             dailyAnalyzeLimit: DEFAULT_DAILY_ANALYZE_LIMIT,
             analysisTimeoutMs: defaultAnalysisTimeoutMs,
+            feedbackEnabled: false,
           })),
         );
         yield* Effect.sleep(Duration.millis(cfg.intervalMs));

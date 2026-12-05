@@ -4,6 +4,8 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import type * as PluginService from "../plugins/PluginService.ts";
+import { sanitizePersonalText } from "./personalSanitizer.ts";
+import type { PersonalFeedbackDimension, PersonalFeedbackRating } from "./personalTypes.ts";
 
 const UnknownJsonSchema = Schema.fromJsonString(Schema.Unknown);
 const encodeUnknownJson = Schema.encodeSync(UnknownJsonSchema);
@@ -54,7 +56,110 @@ export type InboxItemAction =
       readonly pluginId: string;
       readonly subpath?: string | undefined;
       readonly search?: Readonly<Record<string, string>> | undefined;
+    }
+  | {
+      readonly id: string;
+      readonly label: string;
+      readonly kind: "feedback";
+      readonly tone?: "positive" | "neutral" | "negative" | undefined;
+      readonly closeOnClick?: boolean | undefined;
+      readonly payload: {
+        readonly dimension: string;
+        readonly rating: PersonalFeedbackRating;
+        readonly targetType?: string | undefined;
+        readonly targetId?: string | undefined;
+        readonly threadId?: string | undefined;
+        readonly scope?: string | undefined;
+        readonly summary?: string | undefined;
+        readonly meta?: Readonly<Record<string, unknown>> | undefined;
+      };
     };
+
+export interface BuildFeedbackActionsInput {
+  readonly dimension: PersonalFeedbackDimension;
+  readonly targetType?: string | undefined;
+  readonly targetId?: string | undefined;
+  readonly threadId?: string | undefined;
+  readonly scope?: string | undefined;
+  readonly summary?: string | undefined;
+  readonly meta?: Readonly<Record<string, unknown>> | undefined;
+  readonly closeOnClick?: boolean | undefined;
+}
+
+const FEEDBACK_LABELS_BY_DIMENSION: Record<
+  PersonalFeedbackDimension,
+  readonly [helpful: string, neutral: string, unhelpful: string]
+> = {
+  recall: ["有帮助", "一般", "不相关"],
+  analyze: ["有帮助", "一般", "不准"],
+  triage: ["有帮助", "一般", "误判"],
+  reflection: ["准确", "一般", "有误"],
+  reminder: ["有用", "一般", "打扰"],
+  drift_nudge: ["有用", "一般", "打扰"],
+  other: ["有帮助", "一般", "无用"],
+};
+
+export function buildFeedbackActions(
+  input: BuildFeedbackActionsInput,
+): ReadonlyArray<InboxItemAction> {
+  const [helpfulLabel, neutralLabel, unhelpfulLabel] =
+    FEEDBACK_LABELS_BY_DIMENSION[input.dimension];
+  const rawSummary = input.summary?.trim();
+  let safeSummary: string | undefined;
+  if (rawSummary && rawSummary.length > 0) {
+    const cleaned = sanitizePersonalText(rawSummary).text.replace(/\s+/g, " ").trim();
+    if (cleaned.length > 0) {
+      safeSummary = cleaned.length <= 200 ? cleaned : `${cleaned.slice(0, 199).trimEnd()}…`;
+    }
+  }
+  const sharedPayload = {
+    dimension: input.dimension,
+    ...(input.targetType ? { targetType: input.targetType } : {}),
+    ...(input.targetId ? { targetId: input.targetId } : {}),
+    ...(input.threadId ? { threadId: input.threadId } : {}),
+    ...(input.scope ? { scope: input.scope } : {}),
+    ...(safeSummary ? { summary: safeSummary } : {}),
+    ...(input.meta ? { meta: input.meta } : {}),
+  };
+  const closeOnClickField =
+    input.closeOnClick !== undefined ? { closeOnClick: input.closeOnClick } : {};
+
+  return [
+    {
+      id: "feedback-helpful",
+      label: helpfulLabel,
+      kind: "feedback",
+      tone: "positive",
+      ...closeOnClickField,
+      payload: {
+        ...sharedPayload,
+        rating: "helpful",
+      },
+    },
+    {
+      id: "feedback-neutral",
+      label: neutralLabel,
+      kind: "feedback",
+      tone: "neutral",
+      ...closeOnClickField,
+      payload: {
+        ...sharedPayload,
+        rating: "neutral",
+      },
+    },
+    {
+      id: "feedback-unhelpful",
+      label: unhelpfulLabel,
+      kind: "feedback",
+      tone: "negative",
+      ...closeOnClickField,
+      payload: {
+        ...sharedPayload,
+        rating: "unhelpful",
+      },
+    },
+  ];
+}
 
 export interface InboxItemAttachment {
   readonly name?: string | undefined;
@@ -212,10 +317,7 @@ function normalizeInboxSurfaces(raw: unknown): ReadonlyArray<InboxSurface> {
       }
     }
   }
-  if (!seen.has("inbox")) {
-    out.unshift("inbox");
-  }
-  return out;
+  return out.length > 0 ? out : ["inbox"];
 }
 
 function parseInboxItemView(raw: unknown): InboxItemView | null {
@@ -617,7 +719,7 @@ export function createPersonalInboxBridge(
         ...(item.scope ? { scope: item.scope } : {}),
         surfaces,
         ...(item.target ? { target: item.target } : {}),
-        ...(item.actions && item.actions.length > 0 ? { actions: item.actions.slice(0, 2) } : {}),
+        ...(item.actions && item.actions.length > 0 ? { actions: item.actions.slice(0, 5) } : {}),
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
         ...(item.expiresAt !== undefined ? { expiresAt: item.expiresAt } : {}),
         ...(item.audience ? { audience: item.audience } : {}),

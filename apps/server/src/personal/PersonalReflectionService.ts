@@ -88,6 +88,28 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const LESSON_RECALL_PRUNE_DAYS = 30;
 
 const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/g;
+
+function selectLatestNonOptOutReflectedThreadId(state: PersonalState): string | undefined {
+  const optOutSet = new Set(state.optOutThreadIds);
+  let bestThreadId: string | undefined;
+  let bestTimestampMs = -Infinity;
+  for (const [threadId, cursor] of Object.entries(state.threadCursors)) {
+    if (optOutSet.has(threadId)) {
+      continue;
+    }
+    const ts = Date.parse(cursor.lastReflectedAt);
+    const effectiveTs = Number.isFinite(ts) ? ts : 0;
+    if (
+      bestThreadId === undefined ||
+      effectiveTs > bestTimestampMs ||
+      (effectiveTs === bestTimestampMs && threadId.localeCompare(bestThreadId) > 0)
+    ) {
+      bestThreadId = threadId;
+      bestTimestampMs = effectiveTs;
+    }
+  }
+  return bestThreadId;
+}
 const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 function formatLessonDeltaSummary(counts: {
@@ -690,6 +712,33 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
       })
       .pipe(Effect.ignore);
 
+    if (activityOutcome === "acted") {
+      const latestOptOutSet = new Set(applied.state.optOutThreadIds);
+      const targetThreadId = reflectedThreadIds.find((id) => !latestOptOutSet.has(id));
+      if (targetThreadId !== undefined) {
+        yield* memory
+          .enqueueFeedbackSampleCard({
+            dimension: "reflection",
+            externalId: `personal-feedback:reflection:incremental:${DateTime.toEpochMillis(now)}`,
+            title: "增量记忆反思结果是否准确？",
+            summary: parsed.summary ?? fallbackIncrementalSummary,
+            targetType: "incremental",
+            targetId: `incremental:${nowIso}`,
+            threadId: targetThreadId,
+            scope: "global",
+            meta: {
+              mode: "incremental",
+              updatedFiles: changedFiles,
+              lessonsAdded,
+              lessonsUpdated,
+              lessonsArchived,
+            },
+            nowIso,
+          })
+          .pipe(Effect.ignore);
+      }
+    }
+
     return {
       mode: "incremental",
       skipped: false,
@@ -707,10 +756,11 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
     nowIso: string,
     startedMs: number,
   ): Effect.fn.Return<ReflectionRunResult, PersonalReflectionError> {
-    // Step 1 (deterministic, 0 tokens): prune old recall telemetry (> 30d) and auto-archive stale zero-hit active lessons (> 45d).
+    // Step 1 (deterministic, 0 tokens): prune old recall telemetry (> 30d), old feedback (> 90d), and auto-archive stale zero-hit active lessons (> 45d).
     const recallCutoffMs = DateTime.toEpochMillis(now) - LESSON_RECALL_PRUNE_DAYS * DAY_MS;
     const recallCutoffIso = DateTime.formatIso(DateTime.makeUnsafe(recallCutoffMs));
     yield* memory.pruneLessonRecalls(recallCutoffIso).pipe(Effect.ignore);
+    yield* memory.pruneFeedback(nowIso).pipe(Effect.ignore);
 
     const staleCutoffMs = DateTime.toEpochMillis(now) - STALE_ZERO_HIT_LESSON_DAYS * DAY_MS;
     const staleCutoffIso = DateTime.formatIso(DateTime.makeUnsafe(staleCutoffMs));
@@ -831,6 +881,30 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
               durationMs,
             })
             .pipe(Effect.ignore);
+          const dailyTargetThreadId = selectLatestNonOptOutReflectedThreadId(appliedPrune.state);
+          if (dailyTargetThreadId !== undefined) {
+            yield* memory
+              .enqueueFeedbackSampleCard({
+                dimension: "reflection",
+                externalId: `personal-feedback:reflection:daily_compact:${DateTime.toEpochMillis(now)}`,
+                title: "每日记忆整理结果是否准确？",
+                summary: `已清理过期工作项并更新 ${changedFiles.join("、")}。`,
+                targetType: "daily_compact",
+                targetId: `daily_compact:${nowIso}`,
+                threadId: dailyTargetThreadId,
+                scope: "global",
+                meta: {
+                  mode: "daily_compact",
+                  updatedFiles: changedFiles,
+                  lessonsAdded: 0,
+                  lessonsUpdated: 0,
+                  lessonsArchived: 0,
+                  staleArchivedCount: 0,
+                },
+                nowIso,
+              })
+              .pipe(Effect.ignore);
+          }
         }
       }
       return {
@@ -904,6 +978,36 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
           durationMs,
         })
         .pipe(Effect.ignore);
+
+      if (activityOutcome === "acted") {
+        const dailyTargetThreadId = selectLatestNonOptOutReflectedThreadId(appliedState.state);
+        if (dailyTargetThreadId !== undefined) {
+          yield* memory
+            .enqueueFeedbackSampleCard({
+              dimension: "reflection",
+              externalId: `personal-feedback:reflection:daily_compact:${DateTime.toEpochMillis(now)}`,
+              title: "每日记忆整理结果是否准确？",
+              summary:
+                staleArchivedIds.length > 0
+                  ? `已自动归档 ${staleArchivedIds.length} 条长期未命中经验。`
+                  : `已更新 ${changedFiles.join("、")}。`,
+              targetType: "daily_compact",
+              targetId: `daily_compact:${nowIso}`,
+              threadId: dailyTargetThreadId,
+              scope: "global",
+              meta: {
+                mode: "daily_compact",
+                updatedFiles: changedFiles,
+                lessonsAdded: 0,
+                lessonsUpdated: 0,
+                lessonsArchived: 0,
+                staleArchivedCount: staleArchivedIds.length,
+              },
+              nowIso,
+            })
+            .pipe(Effect.ignore);
+        }
+      }
 
       return {
         mode: "daily_compact",
@@ -1237,6 +1341,33 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
         durationMs,
       })
       .pipe(Effect.ignore);
+
+    if (activityOutcome === "acted") {
+      const dailyTargetThreadId = selectLatestNonOptOutReflectedThreadId(applied.state);
+      if (dailyTargetThreadId !== undefined) {
+        yield* memory
+          .enqueueFeedbackSampleCard({
+            dimension: "reflection",
+            externalId: `personal-feedback:reflection:daily_compact:${DateTime.toEpochMillis(now)}`,
+            title: "每日记忆整理结果是否准确？",
+            summary: summaryText,
+            targetType: "daily_compact",
+            targetId: `daily_compact:${nowIso}`,
+            threadId: dailyTargetThreadId,
+            scope: "global",
+            meta: {
+              mode: "daily_compact",
+              updatedFiles: changedFiles,
+              lessonsAdded,
+              lessonsUpdated,
+              lessonsArchived,
+              staleArchivedCount: staleArchivedIds.length,
+            },
+            nowIso,
+          })
+          .pipe(Effect.ignore);
+      }
+    }
 
     return {
       mode: "daily_compact",

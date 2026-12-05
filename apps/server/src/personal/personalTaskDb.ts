@@ -7,41 +7,49 @@ import * as NodeSqlite from "node:sqlite";
 import { DateTime } from "effect";
 
 import { GLOBAL_MEMORY_SCOPE, normalizeMemoryScope } from "./personalPaths.ts";
-import { sanitizePersonalText } from "./personalSanitizer.ts";
-import type {
-  HeartbeatOutcome,
-  HeartbeatRunInput,
-  HeartbeatRunRecord,
-  HeartbeatStatsSummary,
-  HeartbeatWindowStats,
-  PersonalActivityInput,
-  PersonalActivityKind,
-  PersonalActivityListFilter,
-  PersonalActivityListResult,
-  PersonalActivityOutcome,
-  PersonalActivityRecord,
-  PersonalLesson,
-  PersonalLessonListFilter,
-  PersonalLessonPatchInput,
-  PersonalLessonRecallInput,
-  PersonalLessonRecallListFilter,
-  PersonalLessonRecallRecord,
-  PersonalLessonRecallSummary,
-  PersonalLessonRecallTopLesson,
-  PersonalLessonSource,
-  PersonalLessonStatus,
-  PersonalLessonUpsertInput,
-  PersonalTask,
-  PersonalTaskActionKind,
-  PersonalTaskListFilter,
-  PersonalTaskPatchInput,
-  PersonalTaskSource,
-  PersonalTaskStatus,
-  PersonalTaskTriggerMode,
-  PersonalTaskUpsertInput,
-  WorkingItem,
-  WorkingPriority,
-  WorkingStatus,
+import { REDACTED_VALUE, sanitizePersonalText } from "./personalSanitizer.ts";
+import {
+  normalizePersonalFeedbackDimension,
+  type HeartbeatOutcome,
+  type HeartbeatRunInput,
+  type HeartbeatRunRecord,
+  type HeartbeatStatsSummary,
+  type HeartbeatWindowStats,
+  type PersonalActivityInput,
+  type PersonalActivityKind,
+  type PersonalActivityListFilter,
+  type PersonalActivityListResult,
+  type PersonalActivityOutcome,
+  type PersonalActivityRecord,
+  type PersonalFeedbackDimension,
+  type PersonalFeedbackDimensionStats,
+  type PersonalFeedbackInput,
+  type PersonalFeedbackListFilter,
+  type PersonalFeedbackRating,
+  type PersonalFeedbackRecord,
+  type PersonalFeedbackStatsSummary,
+  type PersonalLesson,
+  type PersonalLessonListFilter,
+  type PersonalLessonPatchInput,
+  type PersonalLessonRecallInput,
+  type PersonalLessonRecallListFilter,
+  type PersonalLessonRecallRecord,
+  type PersonalLessonRecallSummary,
+  type PersonalLessonRecallTopLesson,
+  type PersonalLessonSource,
+  type PersonalLessonStatus,
+  type PersonalLessonUpsertInput,
+  type PersonalTask,
+  type PersonalTaskActionKind,
+  type PersonalTaskListFilter,
+  type PersonalTaskPatchInput,
+  type PersonalTaskSource,
+  type PersonalTaskStatus,
+  type PersonalTaskTriggerMode,
+  type PersonalTaskUpsertInput,
+  type WorkingItem,
+  type WorkingPriority,
+  type WorkingStatus,
 } from "./personalTypes.ts";
 
 export const MAX_PREPARED_BRIEF_CHARS = 1500;
@@ -60,6 +68,20 @@ const DEFAULT_LESSON_RECALL_WINDOW_DAYS = 7;
 const DEFAULT_LESSON_RECALL_LIMIT = 20;
 const MAX_LESSON_RECALL_LIST_LIMIT = 500;
 const TOP_RECALLED_LESSONS_LIMIT = 5;
+const FEEDBACK_RETENTION_DAYS = 90;
+const FEEDBACK_MAX_ROWS = 5000;
+const DEFAULT_FEEDBACK_WINDOW_DAYS = 14;
+const MAX_FEEDBACK_WINDOW_DAYS = 90;
+const DEFAULT_FEEDBACK_LIST_LIMIT = 50;
+const MAX_FEEDBACK_LIST_LIMIT = 200;
+const MAX_FEEDBACK_SUMMARY_CHARS = 240;
+const MAX_FEEDBACK_META_JSON_CHARS = 4000;
+const MAX_FEEDBACK_META_DEPTH = 6;
+const MAX_FEEDBACK_SHORT_TEXT_CHARS = 200;
+const SENSITIVE_META_KEY_EXACT_RE =
+  /^(?:password|passwd|pwd|secret|token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|apikey|private[_-]?key|client[_-]?secret|authorization|cookie|set-cookie|x-api-key|x-ct-plugin-token|bearer)$/i;
+const SENSITIVE_META_KEY_SUBSTRING_RE = /(?:secret|token|password|private[_-]?key|api[_-]?key)/i;
+const ALREADY_REDACTED_META_VALUE_RE = /^\[REDACTED(?:_[A-Z0-9_]+)?\]$/i;
 
 const ENGLISH_STOP_WORDS = new Set([
   "a",
@@ -225,6 +247,21 @@ interface PersonalLessonRecallRow {
   created_at: string;
 }
 
+interface PersonalFeedbackRow {
+  id: number;
+  dimension: string;
+  rating: string;
+  target_type: string | null;
+  target_id: string | null;
+  thread_id: string | null;
+  scope: string;
+  inbox_item_id: number | null;
+  inbox_external_id: string | null;
+  summary: string | null;
+  meta_json: string | null;
+  created_at: string;
+}
+
 export interface UpsertPersonalLessonDetailedResult {
   readonly lesson: PersonalLesson;
   readonly redactedCount: number;
@@ -322,6 +359,15 @@ export interface PersonalTaskDb {
     scope?: string | null,
   ) => PersonalLessonRecallSummary;
   readonly pruneLessonRecalls: (cutoffIso: string, maxRows?: number) => number;
+  readonly recordFeedback: (input: PersonalFeedbackInput, nowIso: string) => PersonalFeedbackRecord;
+  readonly listFeedback: (
+    filter?: PersonalFeedbackListFilter,
+  ) => ReadonlyArray<PersonalFeedbackRecord>;
+  readonly getFeedbackStats: (options?: {
+    readonly days?: number | undefined;
+    readonly nowIso?: string | undefined;
+  }) => PersonalFeedbackStatsSummary;
+  readonly pruneFeedback: (nowIso: string, maxRows?: number) => number;
   readonly runInTransaction: <T>(fn: () => T) => T;
   readonly getKv: (key: string) => string | null;
   readonly setKv: (key: string, value: string, nowIso: string) => void;
@@ -1204,6 +1250,31 @@ function initializeSchema(db: NodeSqlite.DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS idx_personal_lesson_recalls_scope_created_at
       ON personal_lesson_recalls (scope, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS personal_feedback (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      dimension TEXT NOT NULL,
+      rating TEXT NOT NULL,
+      target_type TEXT,
+      target_id TEXT,
+      thread_id TEXT,
+      scope TEXT NOT NULL DEFAULT 'global',
+      inbox_item_id INTEGER,
+      inbox_external_id TEXT,
+      summary TEXT,
+      meta_json TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_personal_feedback_created_at
+      ON personal_feedback (created_at DESC);
+
+    CREATE INDEX IF NOT EXISTS idx_personal_feedback_dimension_created_at
+      ON personal_feedback (dimension, created_at DESC);
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_personal_feedback_inbox_item_id
+      ON personal_feedback (inbox_item_id)
+      WHERE inbox_item_id IS NOT NULL;
   `);
 }
 
@@ -2750,6 +2821,454 @@ export function createPersonalTaskDb(dbPath: string): PersonalTaskDb {
     return row ? row.value : null;
   };
 
+  const sanitizeFeedbackShortText = (
+    raw: string | null | undefined,
+    maxChars = MAX_FEEDBACK_SHORT_TEXT_CHARS,
+  ): string | null => {
+    if (typeof raw !== "string") {
+      return null;
+    }
+    const cleaned = sanitizePersonalText(raw).text.replace(/\s+/g, " ").trim();
+    if (cleaned.length === 0) {
+      return null;
+    }
+    return cleaned.length <= maxChars ? cleaned : `${cleaned.slice(0, maxChars - 1).trimEnd()}…`;
+  };
+
+  const sanitizeFeedbackSummary = (raw: string | null | undefined): string | null =>
+    sanitizeFeedbackShortText(raw, MAX_FEEDBACK_SUMMARY_CHARS);
+
+  const isSensitiveFeedbackMetaKey = (key: string): boolean =>
+    SENSITIVE_META_KEY_EXACT_RE.test(key) || SENSITIVE_META_KEY_SUBSTRING_RE.test(key);
+
+  const isAlreadyRedactedMetaValue = (value: string): boolean =>
+    ALREADY_REDACTED_META_VALUE_RE.test(value.trim());
+
+  const sanitizeFeedbackMetaValue = (
+    value: unknown,
+    depth: number,
+    ancestors: Set<object>,
+  ): unknown => {
+    if (value === null) {
+      return null;
+    }
+    if (typeof value === "string") {
+      return sanitizePersonalText(value).text;
+    }
+    if (typeof value === "number") {
+      return Number.isFinite(value) ? value : null;
+    }
+    if (typeof value === "boolean") {
+      return value;
+    }
+    if (typeof value === "bigint") {
+      return value.toString();
+    }
+    if (typeof value !== "object") {
+      return undefined;
+    }
+    if (value instanceof Date) {
+      return Number.isFinite(value.getTime()) ? value.toISOString() : null;
+    }
+    if (ancestors.has(value)) {
+      return "[Circular]";
+    }
+    if (depth >= MAX_FEEDBACK_META_DEPTH) {
+      return "[Truncated]";
+    }
+    ancestors.add(value);
+    try {
+      if (Array.isArray(value)) {
+        return value.map((item) => {
+          const sanitizedItem = sanitizeFeedbackMetaValue(item, depth + 1, ancestors);
+          return sanitizedItem === undefined ? null : sanitizedItem;
+        });
+      }
+      const out: Record<string, unknown> = {};
+      for (const [key, entryValue] of Object.entries(value)) {
+        if (typeof entryValue === "string") {
+          if (
+            isSensitiveFeedbackMetaKey(key) &&
+            entryValue.trim().length > 0 &&
+            !isAlreadyRedactedMetaValue(entryValue)
+          ) {
+            out[key] = REDACTED_VALUE;
+          } else {
+            out[key] = sanitizePersonalText(entryValue).text;
+          }
+        } else {
+          const sanitizedEntry = sanitizeFeedbackMetaValue(entryValue, depth + 1, ancestors);
+          if (sanitizedEntry !== undefined) {
+            out[key] = sanitizedEntry;
+          }
+        }
+      }
+      return out;
+    } finally {
+      ancestors.delete(value);
+    }
+  };
+
+  const truncateFeedbackMetaJson = (serialized: string): string => {
+    if (serialized.length <= MAX_FEEDBACK_META_JSON_CHARS) {
+      return serialized;
+    }
+    const buildEnvelope = (len: number): string => {
+      let safeLen = Math.max(0, Math.min(len, serialized.length));
+      if (safeLen > 0 && safeLen < serialized.length) {
+        const code = serialized.charCodeAt(safeLen - 1);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          safeLen -= 1;
+        }
+      }
+      return JSON.stringify({
+        truncated: true,
+        preview: serialized.slice(0, safeLen),
+      });
+    };
+
+    let low = 0;
+    let high = Math.min(serialized.length, MAX_FEEDBACK_META_JSON_CHARS);
+    let best = buildEnvelope(0);
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const candidate = buildEnvelope(mid);
+      if (candidate.length <= MAX_FEEDBACK_META_JSON_CHARS) {
+        best = candidate;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return best;
+  };
+
+  const sanitizeFeedbackMetaJson = (input: PersonalFeedbackInput): string | null => {
+    let sourceValue: unknown;
+    let hasSource = false;
+    if (typeof input.metaJson === "string" && input.metaJson.trim().length > 0) {
+      const trimmed = input.metaJson.trim();
+      try {
+        sourceValue = JSON.parse(trimmed);
+      } catch {
+        sourceValue = { raw: input.metaJson };
+      }
+      hasSource = true;
+    } else if (input.meta !== undefined && input.meta !== null) {
+      sourceValue = input.meta;
+      hasSource = true;
+    }
+    if (!hasSource) {
+      return null;
+    }
+    const sanitizedValue = sanitizeFeedbackMetaValue(sourceValue, 0, new Set<object>());
+    if (sanitizedValue === undefined) {
+      return null;
+    }
+    let serialized: string | undefined;
+    try {
+      serialized = JSON.stringify(sanitizedValue);
+    } catch {
+      return null;
+    }
+    if (typeof serialized !== "string" || serialized.length === 0) {
+      return null;
+    }
+    return truncateFeedbackMetaJson(serialized);
+  };
+
+  const normalizeFeedbackRating = (raw: string): PersonalFeedbackRating =>
+    raw === "helpful" || raw === "neutral" || raw === "unhelpful" ? raw : "neutral";
+
+  const rowToPersonalFeedback = (row: PersonalFeedbackRow): PersonalFeedbackRecord => ({
+    id: row.id,
+    dimension: normalizePersonalFeedbackDimension(row.dimension),
+    rating: normalizeFeedbackRating(row.rating),
+    targetType: row.target_type,
+    targetId: row.target_id,
+    threadId: row.thread_id,
+    scope: normalizeMemoryScope(row.scope),
+    inboxItemId:
+      typeof row.inbox_item_id === "number" && Number.isFinite(row.inbox_item_id)
+        ? row.inbox_item_id
+        : null,
+    inboxExternalId: row.inbox_external_id,
+    summary: row.summary,
+    metaJson: row.meta_json,
+    createdAt: row.created_at,
+  });
+
+  const recordFeedback = (input: PersonalFeedbackInput, nowIso: string): PersonalFeedbackRecord => {
+    const conn = ensureDb();
+    const normalizedNowIso = normalizeUtcIso(nowIso);
+    const dimension = normalizePersonalFeedbackDimension(input.dimension);
+    const rating = normalizeFeedbackRating(input.rating);
+    const targetType = sanitizeFeedbackShortText(input.targetType, 64);
+    const targetId = sanitizeFeedbackShortText(input.targetId, 200);
+    const threadId = sanitizeFeedbackShortText(input.threadId, 200);
+    const scope = normalizeMemoryScope(input.scope);
+    const inboxItemId =
+      typeof input.inboxItemId === "number" && Number.isInteger(input.inboxItemId)
+        ? input.inboxItemId
+        : null;
+    const inboxExternalId = sanitizeFeedbackShortText(input.inboxExternalId, 200);
+    const summary = sanitizeFeedbackSummary(input.summary);
+    const metaJson = sanitizeFeedbackMetaJson(input);
+
+    if (inboxItemId !== null) {
+      conn
+        .prepare(
+          `
+          INSERT INTO personal_feedback (
+            dimension,
+            rating,
+            target_type,
+            target_id,
+            thread_id,
+            scope,
+            inbox_item_id,
+            inbox_external_id,
+            summary,
+            meta_json,
+            created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(inbox_item_id) WHERE inbox_item_id IS NOT NULL DO UPDATE SET
+            dimension = excluded.dimension,
+            rating = excluded.rating,
+            target_type = excluded.target_type,
+            target_id = excluded.target_id,
+            thread_id = excluded.thread_id,
+            scope = excluded.scope,
+            inbox_external_id = excluded.inbox_external_id,
+            summary = excluded.summary,
+            meta_json = excluded.meta_json,
+            created_at = excluded.created_at
+        `,
+        )
+        .run(
+          dimension,
+          rating,
+          targetType,
+          targetId,
+          threadId,
+          scope,
+          inboxItemId,
+          inboxExternalId,
+          summary,
+          metaJson,
+          normalizedNowIso,
+        );
+      const row = conn
+        .prepare("SELECT * FROM personal_feedback WHERE inbox_item_id = ?")
+        .get(inboxItemId) as unknown as PersonalFeedbackRow;
+      return rowToPersonalFeedback(row);
+    }
+
+    const result = conn
+      .prepare(
+        `
+        INSERT INTO personal_feedback (
+          dimension,
+          rating,
+          target_type,
+          target_id,
+          thread_id,
+          scope,
+          inbox_item_id,
+          inbox_external_id,
+          summary,
+          meta_json,
+          created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      )
+      .run(
+        dimension,
+        rating,
+        targetType,
+        targetId,
+        threadId,
+        scope,
+        null,
+        inboxExternalId,
+        summary,
+        metaJson,
+        normalizedNowIso,
+      );
+    const id = Number(result.lastInsertRowid);
+    return {
+      id,
+      dimension,
+      rating,
+      targetType,
+      targetId,
+      threadId,
+      scope,
+      inboxItemId: null,
+      inboxExternalId,
+      summary,
+      metaJson,
+      createdAt: normalizedNowIso,
+    };
+  };
+
+  const listFeedback = (
+    filter?: PersonalFeedbackListFilter,
+  ): ReadonlyArray<PersonalFeedbackRecord> => {
+    const days =
+      filter?.days !== undefined && Number.isFinite(filter.days)
+        ? Math.max(1, Math.min(MAX_FEEDBACK_WINDOW_DAYS, Math.trunc(filter.days)))
+        : DEFAULT_FEEDBACK_WINDOW_DAYS;
+    const limit =
+      filter?.limit !== undefined && Number.isFinite(filter.limit)
+        ? Math.max(1, Math.min(MAX_FEEDBACK_LIST_LIMIT, Math.trunc(filter.limit)))
+        : DEFAULT_FEEDBACK_LIST_LIMIT;
+    const parsedNowMs = parseTimestampMs(filter?.nowIso);
+    const resolvedNowMs =
+      parsedNowMs !== null ? parsedNowMs : DateTime.toEpochMillis(DateTime.nowUnsafe());
+    const sinceIso = DateTime.formatIso(
+      DateTime.makeUnsafe(resolvedNowMs - days * 24 * 60 * 60 * 1000),
+    );
+
+    const where: Array<string> = ["created_at >= ?"];
+    const params: Array<NodeSqlite.SQLInputValue> = [sinceIso];
+
+    if (filter?.dimension !== undefined) {
+      where.push("dimension = ?");
+      params.push(normalizePersonalFeedbackDimension(filter.dimension));
+    }
+    if (filter?.rating !== undefined) {
+      where.push("rating = ?");
+      params.push(normalizeFeedbackRating(filter.rating));
+    }
+    params.push(limit);
+
+    const rows = ensureDb()
+      .prepare(
+        `
+        SELECT * FROM personal_feedback
+        WHERE ${where.join(" AND ")}
+        ORDER BY created_at DESC, id DESC
+        LIMIT ?
+      `,
+      )
+      .all(...params) as unknown as Array<PersonalFeedbackRow>;
+
+    return rows.map(rowToPersonalFeedback);
+  };
+
+  const getFeedbackStats = (options?: {
+    readonly days?: number | undefined;
+    readonly nowIso?: string | undefined;
+  }): PersonalFeedbackStatsSummary => {
+    const windowDays =
+      options?.days !== undefined && Number.isFinite(options.days)
+        ? Math.max(1, Math.min(MAX_FEEDBACK_WINDOW_DAYS, Math.trunc(options.days)))
+        : DEFAULT_FEEDBACK_WINDOW_DAYS;
+    const parsedNowMs = parseTimestampMs(options?.nowIso);
+    const resolvedNowMs =
+      parsedNowMs !== null ? parsedNowMs : DateTime.toEpochMillis(DateTime.nowUnsafe());
+    const sinceIso = DateTime.formatIso(
+      DateTime.makeUnsafe(resolvedNowMs - windowDays * 24 * 60 * 60 * 1000),
+    );
+
+    const rows = ensureDb()
+      .prepare(
+        `
+        SELECT dimension, rating
+        FROM personal_feedback
+        WHERE created_at >= ?
+      `,
+      )
+      .all(sinceIso) as unknown as Array<{
+      readonly dimension: string;
+      readonly rating: string;
+    }>;
+
+    let total = 0;
+    let helpful = 0;
+    let neutral = 0;
+    let unhelpful = 0;
+    const buckets = new Map<
+      PersonalFeedbackDimension,
+      { total: number; helpful: number; neutral: number; unhelpful: number }
+    >();
+
+    for (const row of rows) {
+      const dim = normalizePersonalFeedbackDimension(row.dimension);
+      const rating = normalizeFeedbackRating(row.rating);
+      total += 1;
+      const bucket = buckets.get(dim) ?? { total: 0, helpful: 0, neutral: 0, unhelpful: 0 };
+      bucket.total += 1;
+      if (rating === "helpful") {
+        helpful += 1;
+        bucket.helpful += 1;
+      } else if (rating === "unhelpful") {
+        unhelpful += 1;
+        bucket.unhelpful += 1;
+      } else {
+        neutral += 1;
+        bucket.neutral += 1;
+      }
+      buckets.set(dim, bucket);
+    }
+
+    const byDimension: Array<PersonalFeedbackDimensionStats> = [...buckets.entries()]
+      .toSorted((left, right) => {
+        if (right[1].total !== left[1].total) {
+          return right[1].total - left[1].total;
+        }
+        return left[0].localeCompare(right[0]);
+      })
+      .map(([dimension, counts]) => ({
+        dimension,
+        total: counts.total,
+        helpful: counts.helpful,
+        neutral: counts.neutral,
+        unhelpful: counts.unhelpful,
+        helpfulRate: counts.total === 0 ? 0 : counts.helpful / counts.total,
+      }));
+
+    return {
+      windowDays,
+      total,
+      helpful,
+      neutral,
+      unhelpful,
+      helpfulRate: total === 0 ? 0 : helpful / total,
+      byDimension,
+    };
+  };
+
+  const pruneFeedback = (nowIso: string, maxRows = FEEDBACK_MAX_ROWS): number => {
+    const conn = ensureDb();
+    const parsedNowMs = parseTimestampMs(nowIso);
+    const resolvedNowMs =
+      parsedNowMs !== null ? parsedNowMs : DateTime.toEpochMillis(DateTime.nowUnsafe());
+    const cutoffIso = DateTime.formatIso(
+      DateTime.makeUnsafe(resolvedNowMs - FEEDBACK_RETENTION_DAYS * 24 * 60 * 60 * 1000),
+    );
+    const ttlResult = conn
+      .prepare("DELETE FROM personal_feedback WHERE created_at < ?")
+      .run(cutoffIso);
+    const normalizedMaxRows = Number.isFinite(maxRows)
+      ? Math.max(0, Math.trunc(maxRows))
+      : FEEDBACK_MAX_ROWS;
+    const capResult = conn
+      .prepare(
+        `
+        DELETE FROM personal_feedback
+        WHERE id NOT IN (
+          SELECT id FROM personal_feedback
+          ORDER BY created_at DESC, id DESC
+          LIMIT ?
+        )
+      `,
+      )
+      .run(normalizedMaxRows);
+    return Number(ttlResult.changes) + Number(capResult.changes);
+  };
+
   const setKv = (key: string, value: string, nowIso: string): void => {
     ensureDb()
       .prepare(
@@ -2846,6 +3365,10 @@ export function createPersonalTaskDb(dbPath: string): PersonalTaskDb {
     listLessonRecalls,
     getLessonRecallStats,
     pruneLessonRecalls,
+    recordFeedback,
+    listFeedback,
+    getFeedbackStats,
+    pruneFeedback,
     runInTransaction,
     getKv,
     setKv,

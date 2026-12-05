@@ -652,6 +652,172 @@ describe("pluginHostCallbackHttp", () => {
   );
 
   it.live(
+    "serves POST /api/plugins/_host/personal/feedback with host-callback auth, validation, switch gating, dedup upsert, and secret redaction",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const roHeaders = {
+            "x-ct-plugin-id": "readonly-plugin",
+            "x-ct-plugin-token": "readonly-token",
+            "content-type": "application/json",
+          };
+
+          // 1. Unauthenticated -> 401; absent PersonalMemoryService -> 200 recorded:false personal_agent_unavailable
+          const absentHarness = createHarness();
+          const { handler: absentHandler } = yield* absentHarness.acquire();
+
+          const unauthRes = yield* Effect.promise(() =>
+            absentHandler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/feedback", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ dimension: "recall", rating: "helpful" }),
+              }),
+            ),
+          );
+          expect(unauthRes.status).toBe(401);
+
+          const badRes = yield* Effect.promise(() =>
+            absentHandler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/feedback", {
+                method: "POST",
+                headers: roHeaders,
+                body: JSON.stringify({ dimension: "recall", rating: "amazing" }),
+              }),
+            ),
+          );
+          expect(badRes.status).toBe(400);
+
+          const absentRes = yield* Effect.promise(() =>
+            absentHandler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/feedback", {
+                method: "POST",
+                headers: roHeaders,
+                body: JSON.stringify({ dimension: "recall", rating: "helpful" }),
+              }),
+            ),
+          );
+          expect(absentRes.status).toBe(200);
+          expect(yield* Effect.promise(() => absentRes.json())).toEqual({
+            ok: true,
+            recorded: false,
+            reason: "personal_agent_unavailable",
+          });
+
+          // 2. PersonalMemoryService enabled, feedbackEnabled defaults to false -> recorded:false feedback_disabled
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "plugin-host-feedback-" });
+          const customConfig = ServerConfig.layerTest(process.cwd(), baseDir);
+          const enabledSettings = Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Effect.succeed({
+              enablePersonalAgent: true,
+              defaultModelSelection: null,
+              projectSettingsOverrides: {},
+              projectSettingsFolded: true,
+            } as never),
+          });
+          const memoryLayer = PersonalMemoryService.layer.pipe(
+            Layer.provide(enabledSettings),
+            Layer.provide(customConfig),
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          );
+          const memoryService = yield* PersonalMemoryService.PersonalMemoryService.pipe(
+            Effect.provide(memoryLayer),
+          );
+
+          const harness = createHarness({
+            baseDir,
+            enablePersonalAgent: true,
+            personalMemory: memoryService,
+          });
+          const { handler } = yield* harness.acquire();
+
+          const offRes = yield* Effect.promise(() =>
+            handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/feedback", {
+                method: "POST",
+                headers: roHeaders,
+                body: JSON.stringify({
+                  dimension: "analyze",
+                  rating: "helpful",
+                  inboxItemId: 501,
+                }),
+              }),
+            ),
+          );
+          expect(offRes.status).toBe(200);
+          expect(yield* Effect.promise(() => offRes.json())).toEqual({
+            ok: true,
+            recorded: false,
+            reason: "feedback_disabled",
+          });
+          expect(yield* memoryService.listFeedback()).toHaveLength(0);
+
+          // 3. Opt in feedbackEnabled=true -> records, redacts secrets, and upserts on same inboxItemId
+          yield* memoryService.setFeedbackEnabled(true);
+          const rawSecret = "ghp_1234567890abcdefABCDEF1234567890abcd";
+          const onRes = yield* Effect.promise(() =>
+            handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/feedback", {
+                method: "POST",
+                headers: roHeaders,
+                body: JSON.stringify({
+                  dimension: "analyze",
+                  rating: "helpful",
+                  targetType: "task",
+                  targetId: "task-1",
+                  threadId: "thread-1",
+                  scope: "t3code",
+                  inboxItemId: 501,
+                  inboxExternalId: "personal-task:task-1",
+                  summary: `Brief leaked ${rawSecret}`,
+                  meta: { token: rawSecret },
+                }),
+              }),
+            ),
+          );
+          expect(onRes.status).toBe(200);
+          const onBody = (yield* Effect.promise(() => onRes.json())) as {
+            ok: boolean;
+            recorded: boolean;
+            feedback: { id: number; rating: string; summary: string; metaJson: string };
+          };
+          expect(onBody.ok).toBe(true);
+          expect(onBody.recorded).toBe(true);
+          expect(onBody.feedback.rating).toBe("helpful");
+          expect(onBody.feedback.summary).toContain(REDACTED_VALUE);
+          expect(onBody.feedback.summary).not.toContain(rawSecret);
+          expect(onBody.feedback.metaJson).toContain(REDACTED_VALUE);
+          expect(onBody.feedback.metaJson).not.toContain(rawSecret);
+
+          // Re-click updates same row
+          const reclickRes = yield* Effect.promise(() =>
+            handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/feedback", {
+                method: "POST",
+                headers: roHeaders,
+                body: JSON.stringify({
+                  dimension: "analyze",
+                  rating: "unhelpful",
+                  inboxItemId: 501,
+                }),
+              }),
+            ),
+          );
+          expect(reclickRes.status).toBe(200);
+          const reclickBody = (yield* Effect.promise(() => reclickRes.json())) as {
+            recorded: boolean;
+            feedback: { id: number; rating: string };
+          };
+          expect(reclickBody.recorded).toBe(true);
+          expect(reclickBody.feedback.id).toBe(onBody.feedback.id);
+          expect(reclickBody.feedback.rating).toBe("unhelpful");
+          expect(yield* memoryService.listFeedback()).toHaveLength(1);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
     "launches threads with plugin:<id>: prefix, groupTag, image attachments, and supports follow-up messages",
     () =>
       Effect.scoped(

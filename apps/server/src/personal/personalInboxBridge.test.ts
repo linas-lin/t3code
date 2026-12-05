@@ -5,6 +5,7 @@ import { describe, expect } from "vite-plus/test";
 
 import type * as PluginService from "../plugins/PluginService.ts";
 import {
+  buildFeedbackActions,
   canAutoCloseInboxItem,
   createPersonalInboxBridge,
   MAX_CLOSE_REASON_CHARS,
@@ -484,6 +485,89 @@ describe("personalInboxBridge", () => {
           rejectedCount: 1,
           error: "attachment path denied",
         });
+      }),
+  );
+
+  it.effect(
+    "preserves threadPanel-only surfaces without forcing inbox and allows up to 5 actions including feedback actions",
+    () =>
+      Effect.gen(function* () {
+        let sentBody: unknown = null;
+        const mockFetch: typeof globalThis.fetch = async (_input, init) => {
+          sentBody = JSON.parse(String(init?.body ?? "{}"));
+          return new Response(
+            JSON.stringify({ created: 2, updated: 0, ignored: 0, rejected: [] }),
+            {
+              status: 200,
+            },
+          );
+        };
+
+        const bridge = createPersonalInboxBridge({
+          pluginService: makeMockPluginService({ host: "127.0.0.1", port: 4999, token: "t" }),
+          fetch: mockFetch,
+        });
+
+        const feedbackActions = buildFeedbackActions({
+          dimension: "analyze",
+          targetType: "task",
+          targetId: "t-1",
+          threadId: "th-1",
+          scope: "t3code",
+          summary: "Check token ghp_1234567890abcdefABCDEF1234567890abcd",
+          closeOnClick: true,
+        });
+        expect(feedbackActions).toHaveLength(3);
+        expect(feedbackActions.map((a) => a.label)).toEqual(["有帮助", "一般", "不准"]);
+
+        const res = yield* bridge.ingestItems([
+          {
+            externalId: "personal-feedback:recall:th-1:1",
+            kind: "feedback_sample",
+            title: "本轮记忆召回是否有帮助？",
+            surfaces: ["threadPanel"],
+            lane: "fyi",
+            priority: "low",
+            tone: "neutral",
+            agentPolicy: "ignore",
+            expiresAt: "2026-04-20T12:45:00.000Z",
+            actions: [
+              { id: "open-1", label: "查看分析会话", kind: "focus_thread", threadId: "th-1" },
+              ...feedbackActions,
+              { id: "extra-5", label: "第五个按钮", kind: "url", url: "https://example.com" },
+              { id: "extra-6", label: "应被截断", kind: "url", url: "https://example.com/6" },
+            ],
+          },
+          {
+            externalId: "personal-feedback:invalid-surface",
+            kind: "reminder",
+            title: "Fallback surface",
+            surfaces: ["not-valid" as never],
+          },
+        ]);
+
+        expect(res.ok).toBe(true);
+        const payload = sentBody as { items: ReadonlyArray<Record<string, unknown>> };
+        expect(payload.items[0]?.surfaces).toEqual(["threadPanel"]);
+        const sentActions = payload.items[0]?.actions as ReadonlyArray<{
+          readonly id: string;
+          readonly kind: string;
+          readonly payload?: { readonly summary?: string; readonly rating?: string };
+        }>;
+        expect(sentActions).toHaveLength(5);
+        expect(sentActions.map((a) => a.id)).toEqual([
+          "open-1",
+          "feedback-helpful",
+          "feedback-neutral",
+          "feedback-unhelpful",
+          "extra-5",
+        ]);
+        expect(sentActions[1]?.kind).toBe("feedback");
+        expect(sentActions[1]?.payload?.summary).not.toContain(
+          "ghp_1234567890abcdefABCDEF1234567890abcd",
+        );
+        // Invalid surfaces still fall back to ["inbox"]
+        expect(payload.items[1]?.surfaces).toEqual(["inbox"]);
       }),
   );
 });

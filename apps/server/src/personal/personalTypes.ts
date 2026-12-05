@@ -567,3 +567,173 @@ export interface HeartbeatRunInput {
   readonly durationMs?: number | undefined;
   readonly error?: string | null | undefined;
 }
+
+export const PersonalFeedbackRating = Schema.Literals(["helpful", "neutral", "unhelpful"]);
+export type PersonalFeedbackRating = typeof PersonalFeedbackRating.Type;
+
+export const PersonalFeedbackDimension = Schema.Literals([
+  "recall",
+  "analyze",
+  "triage",
+  "reflection",
+  "reminder",
+  "drift_nudge",
+  "other",
+]);
+export type PersonalFeedbackDimension = typeof PersonalFeedbackDimension.Type;
+
+const VALID_FEEDBACK_DIMENSIONS = new Set<PersonalFeedbackDimension>([
+  "recall",
+  "analyze",
+  "triage",
+  "reflection",
+  "reminder",
+  "drift_nudge",
+  "other",
+]);
+
+const VALID_FEEDBACK_RATINGS = new Set<PersonalFeedbackRating>(["helpful", "neutral", "unhelpful"]);
+
+export function normalizePersonalFeedbackDimension(raw: string): PersonalFeedbackDimension {
+  const normalized = raw.trim().toLowerCase();
+  return VALID_FEEDBACK_DIMENSIONS.has(normalized as PersonalFeedbackDimension)
+    ? (normalized as PersonalFeedbackDimension)
+    : "other";
+}
+
+export function parsePersonalFeedbackRequestBody(
+  body: unknown,
+):
+  | { readonly ok: true; readonly value: PersonalFeedbackInput }
+  | { readonly ok: false; readonly error: string } {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: "Request body must be a JSON object." };
+  }
+  const record = body as Record<string, unknown>;
+  if (typeof record.dimension !== "string" || record.dimension.trim().length === 0) {
+    return { ok: false, error: 'Field "dimension" must be a non-empty string.' };
+  }
+  if (
+    typeof record.rating !== "string" ||
+    !VALID_FEEDBACK_RATINGS.has(record.rating as PersonalFeedbackRating)
+  ) {
+    return { ok: false, error: 'Field "rating" must be "helpful", "neutral", or "unhelpful".' };
+  }
+  const optionalStringFields = [
+    "targetType",
+    "targetId",
+    "threadId",
+    "scope",
+    "summary",
+    "inboxExternalId",
+  ] as const;
+  for (const field of optionalStringFields) {
+    const val = record[field];
+    if (val !== undefined && val !== null && typeof val !== "string") {
+      return { ok: false, error: `Field "${field}" must be a string or null.` };
+    }
+  }
+  if (
+    record.inboxItemId !== undefined &&
+    record.inboxItemId !== null &&
+    (typeof record.inboxItemId !== "number" || !Number.isInteger(record.inboxItemId))
+  ) {
+    return { ok: false, error: 'Field "inboxItemId" must be an integer or null.' };
+  }
+  if (
+    record.meta !== undefined &&
+    record.meta !== null &&
+    (typeof record.meta !== "object" || Array.isArray(record.meta))
+  ) {
+    return { ok: false, error: 'Field "meta" must be a JSON object or null.' };
+  }
+
+  return {
+    ok: true,
+    value: {
+      dimension: record.dimension.trim(),
+      rating: record.rating as PersonalFeedbackRating,
+      ...(record.targetType !== undefined
+        ? { targetType: record.targetType as string | null }
+        : {}),
+      ...(record.targetId !== undefined ? { targetId: record.targetId as string | null } : {}),
+      ...(record.threadId !== undefined ? { threadId: record.threadId as string | null } : {}),
+      ...(record.scope !== undefined ? { scope: record.scope as string | null } : {}),
+      ...(record.summary !== undefined ? { summary: record.summary as string | null } : {}),
+      ...(record.inboxItemId !== undefined
+        ? { inboxItemId: record.inboxItemId as number | null }
+        : {}),
+      ...(record.inboxExternalId !== undefined
+        ? { inboxExternalId: record.inboxExternalId as string | null }
+        : {}),
+      ...(record.meta !== undefined
+        ? { meta: record.meta as Readonly<Record<string, unknown>> | null }
+        : {}),
+    },
+  };
+}
+
+export const PersonalFeedbackRecord = Schema.Struct({
+  id: Schema.Number,
+  dimension: PersonalFeedbackDimension,
+  rating: PersonalFeedbackRating,
+  targetType: Schema.NullOr(Schema.String),
+  targetId: Schema.NullOr(Schema.String),
+  threadId: Schema.NullOr(Schema.String),
+  scope: Schema.String,
+  inboxItemId: Schema.NullOr(Schema.Number),
+  inboxExternalId: Schema.NullOr(Schema.String),
+  summary: Schema.NullOr(Schema.String),
+  metaJson: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+});
+export type PersonalFeedbackRecord = typeof PersonalFeedbackRecord.Type;
+
+export interface PersonalFeedbackInput {
+  readonly dimension: string;
+  readonly rating: PersonalFeedbackRating;
+  readonly targetType?: string | null | undefined;
+  readonly targetId?: string | null | undefined;
+  readonly threadId?: string | null | undefined;
+  readonly scope?: string | null | undefined;
+  readonly inboxItemId?: number | null | undefined;
+  readonly inboxExternalId?: string | null | undefined;
+  readonly summary?: string | null | undefined;
+  readonly meta?: Readonly<Record<string, unknown>> | null | undefined;
+  readonly metaJson?: string | null | undefined;
+}
+
+export interface PersonalFeedbackRecordResult {
+  readonly recorded: boolean;
+  readonly reason?: string | undefined;
+  readonly feedback?: PersonalFeedbackRecord | undefined;
+}
+
+export interface PersonalFeedbackListFilter {
+  readonly days?: number | undefined;
+  readonly dimension?: PersonalFeedbackDimension | undefined;
+  readonly rating?: PersonalFeedbackRating | undefined;
+  readonly limit?: number | undefined;
+  readonly nowIso?: string | undefined;
+}
+
+export const PersonalFeedbackDimensionStats = Schema.Struct({
+  dimension: PersonalFeedbackDimension,
+  total: Schema.Number,
+  helpful: Schema.Number,
+  neutral: Schema.Number,
+  unhelpful: Schema.Number,
+  helpfulRate: Schema.Number,
+});
+export type PersonalFeedbackDimensionStats = typeof PersonalFeedbackDimensionStats.Type;
+
+export const PersonalFeedbackStatsSummary = Schema.Struct({
+  windowDays: Schema.Number,
+  total: Schema.Number,
+  helpful: Schema.Number,
+  neutral: Schema.Number,
+  unhelpful: Schema.Number,
+  helpfulRate: Schema.Number,
+  byDimension: Schema.Array(PersonalFeedbackDimensionStats),
+});
+export type PersonalFeedbackStatsSummary = typeof PersonalFeedbackStatsSummary.Type;

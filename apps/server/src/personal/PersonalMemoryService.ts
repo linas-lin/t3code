@@ -1,6 +1,7 @@
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -15,6 +16,7 @@ import {
   buildPersonalContextBlockDetailed,
   buildReadOnlyPreferencesBlock,
 } from "./personalContext.ts";
+import { buildFeedbackActions, type PersonalInboxBridge } from "./personalInboxBridge.ts";
 import { GLOBAL_MEMORY_SCOPE, derivePersonalPaths, normalizeMemoryScope } from "./personalPaths.ts";
 import { sanitizePersonalText } from "./personalSanitizer.ts";
 import { createPersonalStore } from "./personalStore.ts";
@@ -32,6 +34,11 @@ import type {
   PersonalActivityRecord,
   PersonalActivityRefs,
   PersonalContextBuildInput,
+  PersonalFeedbackInput,
+  PersonalFeedbackListFilter,
+  PersonalFeedbackRecord,
+  PersonalFeedbackRecordResult,
+  PersonalFeedbackStatsSummary,
   PersonalLesson,
   PersonalLessonListFilter,
   PersonalLessonPatchInput,
@@ -54,11 +61,145 @@ import type {
   WorkingUpdateAction,
 } from "./personalTypes.ts";
 
-const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const UnknownJsonSchema = Schema.fromJsonString(Schema.Unknown);
+const encodeUnknownJson = Schema.encodeSync(UnknownJsonSchema);
+const decodeUnknownJsonOption = Schema.decodeUnknownOption(UnknownJsonSchema);
+
+const KV_PERSONAL_FEEDBACK_ENABLED = "personal_feedback_enabled";
+const KV_PERSONAL_FEEDBACK_SAMPLE_STATE = "personal_feedback_sample_state";
+const MAX_FEEDBACK_SAMPLES_PER_DAY = 3;
+const MAX_RECALL_SAMPLES_PER_DAY = 2;
+const MAX_REFLECTION_SAMPLES_PER_DAY = 1;
+const RECALL_SAMPLE_THREAD_COOLDOWN_MS = 30 * 60 * 1000;
+const RECALL_SAMPLE_TTL_MS = 45 * 60 * 1000;
+const REFLECTION_SAMPLE_TTL_MS = 60 * 60 * 1000;
+
+export interface FeedbackSampleCardInput {
+  readonly dimension: "recall" | "reflection";
+  readonly externalId: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly targetType: string;
+  readonly targetId: string;
+  readonly threadId?: string | undefined;
+  readonly scope?: string | undefined;
+  readonly meta?: Readonly<Record<string, unknown>> | undefined;
+  readonly nowIso?: string | undefined;
+}
+
+interface FeedbackSampleState {
+  readonly date: string;
+  readonly total: number;
+  readonly byDimension: Record<string, number>;
+  readonly lastThreadAt: Record<string, number>;
+}
+
+interface FeedbackSampleReservation {
+  readonly date: string;
+  readonly nowMs: number;
+  readonly dimension: FeedbackSampleCardInput["dimension"];
+  readonly threadId: string | undefined;
+  readonly recordedThreadCooldown: boolean;
+  readonly prevLastThreadAt: number | undefined;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function formatUtcDateDay(epochMs: number): string {
+  return DateTime.formatIso(DateTime.makeUnsafe(epochMs)).slice(0, 10);
+}
+
+function parseFeedbackSampleState(
+  raw: string | null,
+  todayDate: string,
+  nowMs: number,
+): FeedbackSampleState {
+  const empty: FeedbackSampleState = {
+    date: todayDate,
+    total: 0,
+    byDimension: {},
+    lastThreadAt: {},
+  };
+  if (!raw || raw.trim().length === 0) {
+    return empty;
+  }
+  const decoded = Option.getOrNull(decodeUnknownJsonOption(raw));
+  if (!isPlainRecord(decoded)) {
+    return empty;
+  }
+  const lastThreadAt: Record<string, number> = {};
+  if (isPlainRecord(decoded.lastThreadAt)) {
+    for (const [threadId, ts] of Object.entries(decoded.lastThreadAt)) {
+      if (
+        typeof ts === "number" &&
+        Number.isFinite(ts) &&
+        nowMs - ts < RECALL_SAMPLE_THREAD_COOLDOWN_MS
+      ) {
+        lastThreadAt[threadId] = ts;
+      }
+    }
+  }
+  if (decoded.date !== todayDate) {
+    return {
+      date: todayDate,
+      total: 0,
+      byDimension: {},
+      lastThreadAt,
+    };
+  }
+  const byDimension: Record<string, number> = {};
+  if (isPlainRecord(decoded.byDimension)) {
+    for (const [dim, count] of Object.entries(decoded.byDimension)) {
+      if (typeof count === "number" && Number.isFinite(count) && count >= 0) {
+        byDimension[dim] = Math.trunc(count);
+      }
+    }
+  }
+  const total =
+    typeof decoded.total === "number" && Number.isFinite(decoded.total) && decoded.total >= 0
+      ? Math.trunc(decoded.total)
+      : 0;
+  return {
+    date: todayDate,
+    total,
+    byDimension,
+    lastThreadAt,
+  };
+}
 
 export interface PersonalMemoryServiceShape {
   /** Returns whether Personal Agent is enabled in server settings (defaults to false). */
   readonly isEnabled: () => Effect.Effect<boolean>;
+  /** Returns whether lightweight Inbox feedback collection is opted-in (defaults to false). */
+  readonly isFeedbackEnabled: () => Effect.Effect<boolean>;
+  /** Enables or disables lightweight Inbox feedback collection in personal_kv. */
+  readonly setFeedbackEnabled: (enabled: boolean) => Effect.Effect<void, PersonalStoreError>;
+  /** Records a feedback item if Personal Agent and feedbackEnabled are both active. */
+  readonly recordFeedback: (
+    input: PersonalFeedbackInput,
+    nowIso?: string,
+  ) => Effect.Effect<PersonalFeedbackRecordResult, PersonalStoreError>;
+  readonly listFeedback: (
+    filter?: PersonalFeedbackListFilter,
+  ) => Effect.Effect<ReadonlyArray<PersonalFeedbackRecord>, PersonalStoreError>;
+  readonly getFeedbackStats: (options?: {
+    readonly days?: number | undefined;
+    readonly nowIso?: string | undefined;
+  }) => Effect.Effect<PersonalFeedbackStatsSummary, PersonalStoreError>;
+  readonly pruneFeedback: (
+    nowIso?: string,
+    maxRows?: number,
+  ) => Effect.Effect<number, PersonalStoreError>;
+  /** Registers or clears the optional Inbox bridge used for ephemeral sampled feedback cards. */
+  readonly registerInboxBridge: (bridge: PersonalInboxBridge | null) => Effect.Effect<void>;
+  /** Unregisters the Inbox bridge only when it matches the currently registered instance. */
+  readonly unregisterInboxBridge: (bridge: PersonalInboxBridge) => Effect.Effect<void>;
+  /** Best-effort rate-limited emission of an ephemeral threadPanel feedback card. Never fails. */
+  readonly maybeEmitFeedbackSampleCard: (input: FeedbackSampleCardInput) => Effect.Effect<boolean>;
+  /** Fire-and-forget wrapper around maybeEmitFeedbackSampleCard for non-blocking flows. */
+  readonly enqueueFeedbackSampleCard: (input: FeedbackSampleCardInput) => Effect.Effect<void>;
   /** Builds the bounded `<personal_context>` prompt block. Degrades to `""` on any failure. */
   readonly buildTurnContext: (input: PersonalContextBuildInput) => Effect.Effect<string>;
   /** Reads a sanitized read-only Guardrails + Profile summary for host plugins. */
@@ -225,7 +366,12 @@ const make = Effect.gen(function* () {
   const paths = derivePersonalPaths(baseDir, path);
   const store = createPersonalStore({ paths, fs, path, spawner });
   yield* Effect.addFinalizer(() => Effect.sync(() => store.close()));
+  // Register FiberSet AFTER store.close() so LIFO finalizer order interrupts/drains
+  // any in-flight feedback sampling fibers before SQLite is closed.
+  const feedbackFiberSet = yield* FiberSet.make<void, never>();
   let initialized = false;
+  let inboxBridge: PersonalInboxBridge | null = null;
+  let cachedFeedbackEnabled: boolean | null = null;
 
   const isEnabled = Effect.fn("PersonalMemoryService.isEnabled")(function* () {
     if (Option.isNone(serverSettings)) {
@@ -251,6 +397,278 @@ const make = Effect.gen(function* () {
       }),
     );
   });
+
+  const isFeedbackEnabled = Effect.fn("PersonalMemoryService.isFeedbackEnabled")(function* () {
+    if (cachedFeedbackEnabled !== null) {
+      return cachedFeedbackEnabled;
+    }
+    return yield* Effect.gen(function* () {
+      yield* ensureReady();
+      const raw = yield* store.getKv(KV_PERSONAL_FEEDBACK_ENABLED);
+      const enabled = raw === "true";
+      cachedFeedbackEnabled = enabled;
+      return enabled;
+    }).pipe(Effect.orElseSucceed(() => false));
+  });
+
+  const setFeedbackEnabled = Effect.fn("PersonalMemoryService.setFeedbackEnabled")(function* (
+    enabled: boolean,
+  ) {
+    return yield* writeLock.withPermit(
+      Effect.gen(function* () {
+        yield* store.setKv(KV_PERSONAL_FEEDBACK_ENABLED, enabled ? "true" : "false");
+        initialized = true;
+        cachedFeedbackEnabled = enabled;
+      }),
+    );
+  });
+
+  const recordFeedback = Effect.fn("PersonalMemoryService.recordFeedback")(function* (
+    input: PersonalFeedbackInput,
+    nowIso?: string,
+  ): Effect.fn.Return<PersonalFeedbackRecordResult, PersonalStoreError> {
+    if (!(yield* isEnabled()) || !(yield* isFeedbackEnabled())) {
+      return { recorded: false, reason: "feedback_disabled" };
+    }
+    const feedback = yield* writeLock.withPermit(
+      Effect.gen(function* () {
+        const saved = yield* store.recordFeedback(input, nowIso);
+        initialized = true;
+        return saved;
+      }),
+    );
+    return { recorded: true, feedback };
+  });
+
+  const listFeedback = Effect.fn("PersonalMemoryService.listFeedback")(function* (
+    filter?: PersonalFeedbackListFilter,
+  ) {
+    yield* ensureReady();
+    return yield* store.listFeedback(filter);
+  });
+
+  const getFeedbackStats = Effect.fn("PersonalMemoryService.getFeedbackStats")(
+    function* (options?: {
+      readonly days?: number | undefined;
+      readonly nowIso?: string | undefined;
+    }) {
+      yield* ensureReady();
+      return yield* store.getFeedbackStats(options);
+    },
+  );
+
+  const pruneFeedback = Effect.fn("PersonalMemoryService.pruneFeedback")(function* (
+    nowIso?: string,
+    maxRows?: number,
+  ) {
+    yield* ensureReady();
+    return yield* store.pruneFeedback(nowIso, maxRows);
+  });
+
+  const registerInboxBridge = (bridge: PersonalInboxBridge | null): Effect.Effect<void> =>
+    Effect.sync(() => {
+      inboxBridge = bridge;
+    });
+
+  const unregisterInboxBridge = (bridge: PersonalInboxBridge): Effect.Effect<void> =>
+    Effect.sync(() => {
+      if (inboxBridge === bridge) {
+        inboxBridge = null;
+      }
+    });
+
+  const rollbackFeedbackSampleReservation = (
+    reservation: FeedbackSampleReservation,
+  ): Effect.Effect<void> =>
+    writeLock
+      .withPermit(
+        Effect.gen(function* () {
+          const rawState = yield* store.getKv(KV_PERSONAL_FEEDBACK_SAMPLE_STATE);
+          if (!rawState || rawState.trim().length === 0) {
+            return;
+          }
+          const decoded = Option.getOrNull(decodeUnknownJsonOption(rawState));
+          if (!isPlainRecord(decoded) || decoded.date !== reservation.date) {
+            return;
+          }
+          const state = parseFeedbackSampleState(rawState, reservation.date, reservation.nowMs);
+          const nextTotal = Math.max(0, state.total - 1);
+          const currentDim = state.byDimension[reservation.dimension] ?? 0;
+          const nextByDimension: Record<string, number> = {
+            ...state.byDimension,
+            [reservation.dimension]: Math.max(0, currentDim - 1),
+          };
+          const nextLastThreadAt: Record<string, number> = { ...state.lastThreadAt };
+          if (
+            reservation.recordedThreadCooldown &&
+            reservation.threadId &&
+            nextLastThreadAt[reservation.threadId] === reservation.nowMs
+          ) {
+            if (reservation.prevLastThreadAt !== undefined) {
+              nextLastThreadAt[reservation.threadId] = reservation.prevLastThreadAt;
+            } else {
+              delete nextLastThreadAt[reservation.threadId];
+            }
+          }
+          const nextState: FeedbackSampleState = {
+            date: reservation.date,
+            total: nextTotal,
+            byDimension: nextByDimension,
+            lastThreadAt: nextLastThreadAt,
+          };
+          yield* store.setKv(KV_PERSONAL_FEEDBACK_SAMPLE_STATE, encodeUnknownJson(nextState));
+          initialized = true;
+        }),
+      )
+      .pipe(Effect.ignore);
+
+  const maybeEmitFeedbackSampleCard = Effect.fn(
+    "PersonalMemoryService.maybeEmitFeedbackSampleCard",
+  )(function* (input: FeedbackSampleCardInput): Effect.fn.Return<boolean> {
+    return yield* Effect.gen(function* () {
+      const bridge = inboxBridge;
+      if (bridge === null) {
+        return false;
+      }
+      if (!(yield* isEnabled()) || !(yield* isFeedbackEnabled())) {
+        return false;
+      }
+      if (input.threadId) {
+        yield* ensureReady();
+        const personalState = yield* store.readState();
+        if (personalState.optOutThreadIds.includes(input.threadId)) {
+          return false;
+        }
+      }
+      const parsedNowMs = input.nowIso ? Date.parse(input.nowIso) : NaN;
+      const nowMs = Number.isFinite(parsedNowMs)
+        ? parsedNowMs
+        : DateTime.toEpochMillis(yield* DateTime.now);
+      const todayDate = formatUtcDateDay(nowMs);
+      const dimensionCap =
+        input.dimension === "recall" ? MAX_RECALL_SAMPLES_PER_DAY : MAX_REFLECTION_SAMPLES_PER_DAY;
+
+      const reservation = yield* writeLock.withPermit(
+        Effect.gen(function* (): Effect.fn.Return<
+          FeedbackSampleReservation | null,
+          PersonalStoreError
+        > {
+          const rawState = yield* store.getKv(KV_PERSONAL_FEEDBACK_SAMPLE_STATE);
+          initialized = true;
+          const state = parseFeedbackSampleState(rawState, todayDate, nowMs);
+          if (state.total >= MAX_FEEDBACK_SAMPLES_PER_DAY) {
+            return null;
+          }
+          const dimCount = state.byDimension[input.dimension] ?? 0;
+          if (dimCount >= dimensionCap) {
+            return null;
+          }
+          const recordedThreadCooldown = input.dimension === "recall" && Boolean(input.threadId);
+          const prevLastThreadAt =
+            recordedThreadCooldown && input.threadId
+              ? state.lastThreadAt[input.threadId]
+              : undefined;
+          if (
+            recordedThreadCooldown &&
+            prevLastThreadAt !== undefined &&
+            nowMs - prevLastThreadAt < RECALL_SAMPLE_THREAD_COOLDOWN_MS
+          ) {
+            return null;
+          }
+
+          const nextState: FeedbackSampleState = {
+            date: todayDate,
+            total: state.total + 1,
+            byDimension: {
+              ...state.byDimension,
+              [input.dimension]: dimCount + 1,
+            },
+            lastThreadAt:
+              recordedThreadCooldown && input.threadId
+                ? { ...state.lastThreadAt, [input.threadId]: nowMs }
+                : state.lastThreadAt,
+          };
+          yield* store.setKv(KV_PERSONAL_FEEDBACK_SAMPLE_STATE, encodeUnknownJson(nextState));
+          initialized = true;
+          return {
+            date: todayDate,
+            nowMs,
+            dimension: input.dimension,
+            threadId: input.threadId,
+            recordedThreadCooldown,
+            prevLastThreadAt,
+          };
+        }),
+      );
+
+      if (reservation === null) {
+        return false;
+      }
+
+      const ttlMs = input.dimension === "recall" ? RECALL_SAMPLE_TTL_MS : REFLECTION_SAMPLE_TTL_MS;
+      const expiresAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs + ttlMs));
+      const cleanedSummary = sanitizePersonalText(input.summary).text.replace(/\s+/g, " ").trim();
+      const safeSummary =
+        cleanedSummary.length <= 240
+          ? cleanedSummary
+          : `${cleanedSummary.slice(0, 239).trimEnd()}…`;
+
+      let emitted = false;
+      return yield* Effect.gen(function* () {
+        const res = yield* bridge.ingestItems([
+          {
+            externalId: input.externalId,
+            kind: "feedback_sample",
+            title: input.title,
+            summary: safeSummary,
+            lane: "fyi",
+            priority: "low",
+            tone: "neutral",
+            agentPolicy: "ignore",
+            surfaces: ["threadPanel"],
+            ...(input.scope ? { scope: input.scope } : {}),
+            ...(input.threadId ? { target: { threadId: input.threadId } } : {}),
+            expiresAt,
+            actions: buildFeedbackActions({
+              dimension: input.dimension,
+              targetType: input.targetType,
+              targetId: input.targetId,
+              threadId: input.threadId,
+              scope: input.scope,
+              summary: safeSummary,
+              meta: input.meta,
+              closeOnClick: true,
+            }),
+          },
+        ]);
+        emitted = res.available && res.ok;
+        return emitted;
+      }).pipe(
+        Effect.onExit(() =>
+          emitted ? Effect.void : rollbackFeedbackSampleReservation(reservation),
+        ),
+      );
+    }).pipe(Effect.orElseSucceed(() => false));
+  });
+
+  const enqueueFeedbackSampleCard = (input: FeedbackSampleCardInput): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      if (inboxBridge === null || cachedFeedbackEnabled === false) {
+        return Effect.void;
+      }
+      if (cachedFeedbackEnabled === null) {
+        return Effect.flatMap(isFeedbackEnabled(), (enabled) =>
+          enabled && inboxBridge !== null
+            ? FiberSet.run(feedbackFiberSet)(
+                maybeEmitFeedbackSampleCard(input).pipe(Effect.ignore),
+              ).pipe(Effect.asVoid)
+            : Effect.void,
+        );
+      }
+      return FiberSet.run(feedbackFiberSet)(
+        maybeEmitFeedbackSampleCard(input).pipe(Effect.ignore),
+      ).pipe(Effect.asVoid);
+    });
 
   const buildTurnContext = Effect.fn("PersonalMemoryService.buildTurnContext")(function* (
     input: PersonalContextBuildInput,
@@ -286,12 +704,42 @@ const make = Effect.gen(function* () {
 
       const trimmedPrompt = input.userPrompt?.trim() ?? "";
       if (trimmedPrompt.length > 0) {
+        const normalizedScope = normalizeMemoryScope(input.projectSlug);
         if (built.selectedLessonIds.length > 0) {
           yield* store.recordLessonHits(built.selectedLessonIds, input.nowIso).pipe(Effect.ignore);
+
+          const lessonById = new Map(activeLessons.map((lesson) => [lesson.id, lesson]));
+          const matchedTitles = built.selectedLessonIds
+            .map((id) => lessonById.get(id)?.title?.trim() ?? "")
+            .filter((title) => title.length > 0)
+            .map((title) => sanitizePersonalText(title).text.replace(/\s+/g, " ").trim())
+            .filter((title) => title.length > 0);
+          const summaryText =
+            matchedTitles.length > 0
+              ? `召回了 ${built.selectedLessonIds.length} 条经验：${matchedTitles.slice(0, 3).join("；")}`
+              : `召回了 ${built.selectedLessonIds.length} 条经验。`;
+          const parsedNowMs = Date.parse(input.nowIso);
+          const stampMs = Number.isFinite(parsedNowMs)
+            ? parsedNowMs
+            : DateTime.toEpochMillis(yield* DateTime.now);
+          yield* enqueueFeedbackSampleCard({
+            dimension: "recall",
+            externalId: `personal-feedback:recall:${input.threadId}:${stampMs}`,
+            title: "本轮记忆召回是否有帮助？",
+            summary: summaryText,
+            targetType: "lesson_recall",
+            targetId: built.selectedLessonIds.join(","),
+            threadId: input.threadId,
+            scope: normalizedScope,
+            meta: {
+              matchedLessonIds: built.selectedLessonIds,
+              matchedCount: built.selectedLessonIds.length,
+            },
+            nowIso: input.nowIso,
+          });
         }
 
         if (activeLessons.length > 0) {
-          const normalizedScope = normalizeMemoryScope(input.projectSlug);
           const activeCandidateCount = activeLessons.filter((lesson) => {
             const lessonScope = normalizeMemoryScope(lesson.scope);
             return lessonScope === GLOBAL_MEMORY_SCOPE || lessonScope === normalizedScope;
@@ -808,6 +1256,9 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* store.setKv(key, value);
         initialized = true;
+        if (key === KV_PERSONAL_FEEDBACK_ENABLED) {
+          cachedFeedbackEnabled = value === "true";
+        }
       }),
     );
   });
@@ -890,6 +1341,16 @@ const make = Effect.gen(function* () {
 
   return PersonalMemoryService.of({
     isEnabled,
+    isFeedbackEnabled,
+    setFeedbackEnabled,
+    recordFeedback,
+    listFeedback,
+    getFeedbackStats,
+    pruneFeedback,
+    registerInboxBridge,
+    unregisterInboxBridge,
+    maybeEmitFeedbackSampleCard,
+    enqueueFeedbackSampleCard,
     buildTurnContext,
     readReadOnlyPreferences,
     searchMemory,

@@ -13,6 +13,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import { PersonalMemoryService, layer as personalMemoryLayer } from "./PersonalMemoryService.ts";
+import type { PersonalInboxBridge, PersonalInboxIngestItem } from "./personalInboxBridge.ts";
 import { derivePersonalPaths, toProjectSlug } from "./personalPaths.ts";
 import { REDACTED_VALUE } from "./personalSanitizer.ts";
 import {
@@ -1322,5 +1323,257 @@ describe("personalStore", () => {
         const updatedLesson = yield* store.getLesson(migrated[0]!.id);
         assert.deepStrictEqual(updatedLesson?.sourceThreadIds, ["t-reflect-42"]);
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "PersonalMemoryService recall feedback sampling respects switch, 30m thread cooldown, 2/day recall cap, 3/day total cap, and threadPanel-only TTL",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3code-recall-feedback-sample-",
+          });
+          const memoryLayer = personalMemoryLayer.pipe(
+            Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+            Layer.provide(NodeServices.layer),
+          );
+          yield* Effect.gen(function* () {
+            const memory = yield* PersonalMemoryService;
+
+            const ingested: Array<PersonalInboxIngestItem> = [];
+            let resolveIngest: (() => void) | null = null;
+            const waitForFirstIngest = Effect.promise(
+              () =>
+                new Promise<void>((resolve) => {
+                  if (ingested.length > 0) {
+                    resolve();
+                  } else {
+                    resolveIngest = resolve;
+                  }
+                }),
+            );
+            const mockBridge: PersonalInboxBridge = {
+              fetchExternalOpenDelta: () => Effect.succeed({ available: true, items: [] }),
+              fetchAgentItems: () => Effect.succeed({ available: true, items: [] }),
+              fetchRecentlyReopenedFeedback: () =>
+                Effect.succeed({ available: true, feedback: [] }),
+              ingestItems: (items) =>
+                Effect.sync(() => {
+                  ingested.push(...items);
+                  resolveIngest?.();
+                  resolveIngest = null;
+                  return {
+                    available: true,
+                    ok: true,
+                    inserted: items.length,
+                    updated: 0,
+                    unchanged: 0,
+                  };
+                }),
+              closeItemAsAgent: () =>
+                Effect.succeed({ available: true, closed: false, blocked: false }),
+            };
+            yield* memory.registerInboxBridge(mockBridge);
+
+            yield* memory.upsertLesson({
+              scope: "t3code",
+              title: "SQLite WAL checkpoint discipline",
+              body: "Close SQLite connections before removing temp dirs in tests.",
+              keywords: ["sqlite", "wal", "checkpoint"],
+            });
+
+            // 1. Switch OFF (default): buildTurnContext injects lesson but emits ZERO feedback sample cards
+            const ctxOff = yield* memory.buildTurnContext({
+              threadId: "th-recall-1",
+              projectSlug: "t3code",
+              userPrompt: "How should we handle sqlite wal checkpoint in tests?",
+              nowIso: "2026-12-01T10:00:00.000Z",
+            });
+            assert.include(ctxOff, "SQLite WAL checkpoint discipline");
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+            assert.strictEqual(ingested.length, 0);
+
+            // 2. Switch ON: buildTurnContext emits ephemeral threadPanel card with +45m expiresAt
+            yield* memory.setFeedbackEnabled(true);
+            const ctxOn = yield* memory.buildTurnContext({
+              threadId: "th-recall-1",
+              projectSlug: "t3code",
+              userPrompt: "Remind me about sqlite wal checkpoint best practices",
+              nowIso: "2026-12-01T10:00:00.000Z",
+            });
+            assert.include(ctxOn, "SQLite WAL checkpoint discipline");
+            yield* waitForFirstIngest;
+            assert.strictEqual(ingested.length, 1);
+            const recallCard = ingested[0]!;
+            assert.deepStrictEqual(recallCard.surfaces, ["threadPanel"]);
+            assert.strictEqual(recallCard.lane, "fyi");
+            assert.strictEqual(recallCard.priority, "low");
+            assert.strictEqual(recallCard.tone, "neutral");
+            assert.strictEqual(recallCard.agentPolicy, "ignore");
+            assert.deepStrictEqual(recallCard.target, { threadId: "th-recall-1" });
+            assert.strictEqual(recallCard.expiresAt, "2026-12-01T10:45:00.000Z");
+            assert.strictEqual(recallCard.actions?.length, 3);
+            assert.strictEqual(
+              recallCard.actions?.[0]?.kind === "feedback"
+                ? recallCard.actions[0].payload.dimension
+                : null,
+              "recall",
+            );
+
+            // 3. Same thread within 30m cooldown -> suppressed
+            const withinCooldown = yield* memory.maybeEmitFeedbackSampleCard({
+              dimension: "recall",
+              externalId: "personal-feedback:recall:th-recall-1:cooldown",
+              title: "Recall check",
+              summary: "Cooldown test",
+              targetType: "lesson_recall",
+              targetId: "l-1",
+              threadId: "th-recall-1",
+              nowIso: "2026-12-01T10:20:00.000Z",
+            });
+            assert.isFalse(withinCooldown);
+
+            // 4. Different thread (or after 30m) succeeds as 2nd recall sample of the day
+            const secondRecall = yield* memory.maybeEmitFeedbackSampleCard({
+              dimension: "recall",
+              externalId: "personal-feedback:recall:th-recall-2:2",
+              title: "Recall check 2",
+              summary: "Second thread",
+              targetType: "lesson_recall",
+              targetId: "l-1",
+              threadId: "th-recall-2",
+              nowIso: "2026-12-01T10:25:00.000Z",
+            });
+            assert.isTrue(secondRecall);
+
+            // 5. 3rd recall sample same day exceeds recall cap (2/day) -> suppressed
+            const thirdRecall = yield* memory.maybeEmitFeedbackSampleCard({
+              dimension: "recall",
+              externalId: "personal-feedback:recall:th-recall-3:3",
+              title: "Recall check 3",
+              summary: "Third thread",
+              targetType: "lesson_recall",
+              targetId: "l-1",
+              threadId: "th-recall-3",
+              nowIso: "2026-12-01T11:30:00.000Z",
+            });
+            assert.isFalse(thirdRecall);
+
+            // 6. 1 reflection sample brings daily total to 3/3 with +60m expiresAt
+            const firstReflection = yield* memory.maybeEmitFeedbackSampleCard({
+              dimension: "reflection",
+              externalId: "personal-feedback:reflection:1",
+              title: "Reflection check",
+              summary: "Updated global lessons",
+              targetType: "incremental",
+              targetId: "inc-1",
+              nowIso: "2026-12-01T12:00:00.000Z",
+            });
+            assert.isTrue(firstReflection);
+            assert.strictEqual(ingested[2]?.expiresAt, "2026-12-01T13:00:00.000Z");
+
+            // 7. Next day resets daily counters cleanly
+            const nextDayRecall = yield* memory.maybeEmitFeedbackSampleCard({
+              dimension: "recall",
+              externalId: "personal-feedback:recall:th-recall-1:nextday",
+              title: "Next day recall",
+              summary: "Fresh quota",
+              targetType: "lesson_recall",
+              targetId: "l-1",
+              threadId: "th-recall-1",
+              nowIso: "2026-12-02T09:00:00.000Z",
+            });
+            assert.isTrue(nextDayRecall);
+
+            // 8. Defense-in-depth: opt-out thread is suppressed without consuming quota or emitting
+            yield* memory.setThreadOptOut("th-optout-1", true);
+            const countBeforeOptOut = ingested.length;
+            const optOutResult = yield* memory.maybeEmitFeedbackSampleCard({
+              dimension: "recall",
+              externalId: "personal-feedback:recall:th-optout-1:blocked",
+              title: "Opt-out recall",
+              summary: "Should be suppressed",
+              targetType: "lesson_recall",
+              targetId: "l-1",
+              threadId: "th-optout-1",
+              nowIso: "2026-12-02T09:05:00.000Z",
+            });
+            assert.isFalse(optOutResult);
+            assert.strictEqual(ingested.length, countBeforeOptOut);
+
+            // 9. Bridge ingest failure rolls back reserved quota and thread cooldown so retry succeeds
+            let failNextIngest = true;
+            const flakyBridge: PersonalInboxBridge = {
+              ...mockBridge,
+              ingestItems: (items) =>
+                Effect.sync(() => {
+                  if (failNextIngest) {
+                    failNextIngest = false;
+                    return {
+                      available: false,
+                      ok: false,
+                      inserted: 0,
+                      updated: 0,
+                      unchanged: 0,
+                      error: "inbox_unavailable",
+                    };
+                  }
+                  ingested.push(...items);
+                  return {
+                    available: true,
+                    ok: true,
+                    inserted: items.length,
+                    updated: 0,
+                    unchanged: 0,
+                  };
+                }),
+            };
+            yield* memory.registerInboxBridge(flakyBridge);
+            // Unregistering the older bridge must NOT clobber the newer registered bridge
+            yield* memory.unregisterInboxBridge(mockBridge);
+
+            const failedEmit = yield* memory.maybeEmitFeedbackSampleCard({
+              dimension: "recall",
+              externalId: "personal-feedback:recall:th-retry:1",
+              title: "Flaky recall",
+              summary: "First attempt fails",
+              targetType: "lesson_recall",
+              targetId: "l-1",
+              threadId: "th-retry",
+              nowIso: "2026-12-02T09:10:00.000Z",
+            });
+            assert.isFalse(failedEmit);
+
+            // Retry immediately on the SAME thread (within 30m) and using the 2nd recall slot of the day:
+            // succeeds only if both quota and thread cooldown were rolled back!
+            const retryEmit = yield* memory.maybeEmitFeedbackSampleCard({
+              dimension: "recall",
+              externalId: "personal-feedback:recall:th-retry:2",
+              title: "Flaky recall retry",
+              summary: "Second attempt succeeds",
+              targetType: "lesson_recall",
+              targetId: "l-1",
+              threadId: "th-retry",
+              nowIso: "2026-12-02T09:11:00.000Z",
+            });
+            assert.isTrue(retryEmit);
+
+            // Unregistering the matching bridge clears it cleanly
+            yield* memory.unregisterInboxBridge(flakyBridge);
+            const afterUnregister = yield* memory.maybeEmitFeedbackSampleCard({
+              dimension: "reflection",
+              externalId: "personal-feedback:reflection:after-unregister",
+              title: "No bridge",
+              summary: "Should not emit",
+              targetType: "incremental",
+              targetId: "inc-after",
+              nowIso: "2026-12-02T09:15:00.000Z",
+            });
+            assert.isFalse(afterUnregister);
+          }).pipe(Effect.provide(memoryLayer));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

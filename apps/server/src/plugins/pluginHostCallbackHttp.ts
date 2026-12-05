@@ -34,6 +34,7 @@ import { ProjectionStoreThreadNotFoundError } from "../orchestration-v2/Projecti
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PersonalMemoryService from "../personal/PersonalMemoryService.ts";
+import { parsePersonalFeedbackRequestBody } from "../personal/personalTypes.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -1144,10 +1145,53 @@ export const layer = Layer.unwrap(
       }),
     );
 
+    const personalFeedbackRoute = HttpRouter.add(
+      "POST",
+      `${ROUTE_PREFIX}/personal/feedback`,
+      Effect.gen(function* () {
+        const auth = yield* authenticateHostCallback().pipe(Effect.result);
+        if (auth._tag === "Failure") {
+          return pluginErrorResponse(auth.failure);
+        }
+
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
+        const parsed = parsePersonalFeedbackRequestBody(body);
+        if (!parsed.ok) {
+          return jsonNoStore({ error: parsed.error, code: "invalid_request" }, 400);
+        }
+
+        if (Option.isNone(personalMemory)) {
+          return jsonNoStore({
+            ok: true,
+            recorded: false,
+            reason: "personal_agent_unavailable",
+          });
+        }
+
+        return yield* personalMemory.value.recordFeedback(parsed.value).pipe(
+          Effect.map((result) =>
+            jsonNoStore({
+              ok: true,
+              recorded: result.recorded,
+              ...(result.reason !== undefined ? { reason: result.reason } : {}),
+              ...(result.feedback !== undefined ? { feedback: result.feedback } : {}),
+            }),
+          ),
+          Effect.catch((error) =>
+            Effect.logWarning("Failed to record host plugin personal feedback.", { error }).pipe(
+              Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
+            ),
+          ),
+        );
+      }),
+    );
+
     return Layer.mergeAll(
       projectsRoute,
       providersRoute,
       personalPreferencesRoute,
+      personalFeedbackRoute,
       createThreadRoute,
       getThreadRoute,
       sendMessageRoute,

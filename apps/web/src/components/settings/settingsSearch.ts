@@ -629,6 +629,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta personal agent memory context injection reflection guardrails mcp")],
   },
   {
+    id: "personal-feedback",
+    title: msg("Inbox feedback collection"),
+    to: "/settings/personal",
+    searchTerms: [
+      msg("personal agent inbox feedback rating helpful sampling recall reflection quality"),
+    ],
+  },
+  {
     id: "personal-heartbeat-triage",
     title: msg("Auto-triage mode"),
     to: "/settings/personal",

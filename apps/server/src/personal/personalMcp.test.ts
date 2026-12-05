@@ -594,11 +594,12 @@ describe("personalMcp", () => {
       }).pipe(Effect.provide(makeUnavailablePersonalTestLayer())),
   );
 
-  it.effect("registers all 10 tools without anthropic/alwaysLoad and with expected hints", () =>
+  it.effect("registers all 11 tools without anthropic/alwaysLoad and with expected hints", () =>
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
       const byName = new Map(server.tools.map(({ tool }) => [tool.name, tool]));
       expect([...byName.keys()].toSorted()).toEqual([
+        "personal_feedback_summary",
         "personal_heartbeat_stats",
         "personal_lesson_update",
         "personal_memory_note",
@@ -618,6 +619,7 @@ describe("personalMcp", () => {
       expect(byName.get("personal_memory_search")?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get("personal_tasks_list")?.annotations?.readOnlyHint).toBe(true);
       expect(byName.get("personal_heartbeat_stats")?.annotations?.readOnlyHint).toBe(true);
+      expect(byName.get("personal_feedback_summary")?.annotations?.readOnlyHint).toBe(true);
     }).pipe(Effect.provide(makeUnavailablePersonalTestLayer())),
   );
 
@@ -829,5 +831,95 @@ describe("personalMcp", () => {
       expect(readyData.tasks.map((t) => t.id)).toEqual([ready.id]);
       expect(readyData.tasks.map((t) => t.id)).not.toContain(pending.id);
     }).pipe(Effect.provide(makePersonalTestLayer())),
+  );
+
+  it.effect(
+    "personal_feedback_summary returns switch status, stats summary, and filtered feedback items",
+    () =>
+      Effect.gen(function* () {
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+
+        // Default off: feedbackEnabled=false and empty summary
+        const initialCall = yield* callTool("personal_feedback_summary", {});
+        expect(initialCall.result.isError).not.toBe(true);
+        expect(initialCall.payload).toMatchObject({
+          feedbackEnabled: false,
+          days: 14,
+          summary: {
+            windowDays: 14,
+            total: 0,
+            helpful: 0,
+            neutral: 0,
+            unhelpful: 0,
+            helpfulRate: 0,
+            byDimension: [],
+          },
+          items: [],
+        });
+
+        // Enable feedback and record entries across dimensions
+        yield* memory.setFeedbackEnabled(true);
+        yield* memory.recordFeedback({
+          dimension: "recall",
+          rating: "helpful",
+          targetType: "lesson_recall",
+          targetId: "l-1",
+          summary: "Recalled SQLite WAL lesson",
+          inboxItemId: 901,
+        });
+        yield* memory.recordFeedback({
+          dimension: "triage",
+          rating: "unhelpful",
+          targetType: "digest",
+          targetId: "personal-digest:1:0",
+          summary: "Digest merged too broadly",
+          inboxItemId: 902,
+        });
+
+        const fullCall = yield* callTool("personal_feedback_summary", { days: 30, limit: 20 });
+        expect(fullCall.result.isError).not.toBe(true);
+        const fullData = fullCall.payload as {
+          readonly feedbackEnabled: boolean;
+          readonly days: number;
+          readonly summary: {
+            readonly total: number;
+            readonly helpful: number;
+            readonly unhelpful: number;
+            readonly helpfulRate: number;
+            readonly byDimension: ReadonlyArray<{
+              readonly dimension: string;
+              readonly total: number;
+            }>;
+          };
+          readonly items: ReadonlyArray<{ readonly dimension: string; readonly rating: string }>;
+        };
+        expect(fullData.feedbackEnabled).toBe(true);
+        expect(fullData.days).toBe(30);
+        expect(fullData.summary.total).toBe(2);
+        expect(fullData.summary.helpful).toBe(1);
+        expect(fullData.summary.unhelpful).toBe(1);
+        expect(fullData.summary.helpfulRate).toBe(0.5);
+        expect(fullData.items).toHaveLength(2);
+
+        const filteredCall = yield* callTool("personal_feedback_summary", {
+          dimension: "recall",
+          rating: "helpful",
+        });
+        expect(filteredCall.result.isError).not.toBe(true);
+        const filteredData = filteredCall.payload as {
+          readonly items: ReadonlyArray<{ readonly dimension: string; readonly rating: string }>;
+        };
+        expect(filteredData.items).toHaveLength(1);
+        expect(filteredData.items[0]?.dimension).toBe("recall");
+        expect(filteredData.items[0]?.rating).toBe("helpful");
+
+        // Invalid range validation
+        const badDays = yield* callTool("personal_feedback_summary", { days: 999 });
+        expect(badDays.result.isError).toBe(true);
+        expect(badDays.payload).toMatchObject({
+          _tag: "OrchestratorMcpFailure",
+          code: "invalid_request",
+        });
+      }).pipe(Effect.provide(makePersonalTestLayer())),
   );
 });

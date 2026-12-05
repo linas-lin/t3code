@@ -30,21 +30,25 @@ import {
 import { PersonalMemoryService } from "./PersonalMemoryService.ts";
 import { PersonalReflectionService } from "./PersonalReflectionService.ts";
 import type { ReflectionMode } from "./personalReflector.ts";
-import type {
-  PersonalActivityKind,
-  PersonalActivityListFilter,
-  PersonalActivityOutcome,
-  PersonalLessonPatchInput,
-  PersonalLessonStatus,
-  PersonalNoteTarget,
-  PersonalTaskActionKind,
-  PersonalTaskListFilter,
-  PersonalTaskPatchInput,
-  PersonalTaskSource,
-  PersonalTaskStatus,
-  PersonalTaskTriggerMode,
-  PersonalTaskUpsertInput,
-  WorkingPriority,
+import {
+  parsePersonalFeedbackRequestBody,
+  type PersonalActivityKind,
+  type PersonalActivityListFilter,
+  type PersonalActivityOutcome,
+  type PersonalFeedbackDimension,
+  type PersonalFeedbackListFilter,
+  type PersonalFeedbackRating,
+  type PersonalLessonPatchInput,
+  type PersonalLessonStatus,
+  type PersonalNoteTarget,
+  type PersonalTaskActionKind,
+  type PersonalTaskListFilter,
+  type PersonalTaskPatchInput,
+  type PersonalTaskSource,
+  type PersonalTaskStatus,
+  type PersonalTaskTriggerMode,
+  type PersonalTaskUpsertInput,
+  type WorkingPriority,
 } from "./personalTypes.ts";
 
 const ROUTE_PREFIX = "/api/personal";
@@ -90,6 +94,16 @@ const VALID_NOTE_TARGETS = new Set<PersonalNoteTarget>([
 ]);
 const VALID_LESSON_STATUSES = new Set<PersonalLessonStatus>(["active", "archived"]);
 const VALID_REFLECTION_MODES = new Set<ReflectionMode>(["incremental", "daily_compact"]);
+const VALID_FEEDBACK_RATINGS = new Set<PersonalFeedbackRating>(["helpful", "neutral", "unhelpful"]);
+const VALID_FEEDBACK_DIMENSIONS = new Set<PersonalFeedbackDimension>([
+  "recall",
+  "analyze",
+  "triage",
+  "reflection",
+  "reminder",
+  "drift_nudge",
+  "other",
+]);
 const decodeModelSelectionOption = Schema.decodeUnknownOption(ModelSelection);
 
 function parseOptionalIso(
@@ -847,116 +861,133 @@ export const layer = Layer.unwrap(
       }),
     );
 
+    const handlePatchConfig = Effect.gen(function* () {
+      yield* requireSessionWithScope(AuthOrchestrationOperateScope);
+      const enabled = yield* memory.isEnabled();
+      if (!enabled) {
+        return jsonNoStore(
+          { error: "Personal Agent is disabled.", code: "personal_agent_disabled" },
+          409,
+        );
+      }
+
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
+      if (!isRecord(body)) {
+        return jsonNoStore(
+          { error: "Request body must be a JSON object.", code: "invalid_request" },
+          400,
+        );
+      }
+
+      if (
+        body.autoTriageMode !== undefined &&
+        (typeof body.autoTriageMode !== "string" ||
+          !VALID_AUTO_TRIAGE_MODES.has(body.autoTriageMode as HeartbeatAutoTriageMode))
+      ) {
+        return jsonNoStore(
+          {
+            error: 'Field "autoTriageMode" must be "auto", "suggest", or "off".',
+            code: "invalid_request",
+          },
+          400,
+        );
+      }
+      if (
+        body.intervalMs !== undefined &&
+        (typeof body.intervalMs !== "number" ||
+          !Number.isInteger(body.intervalMs) ||
+          body.intervalMs < MIN_HEARTBEAT_INTERVAL_MS ||
+          body.intervalMs > MAX_HEARTBEAT_INTERVAL_MS)
+      ) {
+        return jsonNoStore(
+          {
+            error: `Field "intervalMs" must be an integer between ${MIN_HEARTBEAT_INTERVAL_MS} and ${MAX_HEARTBEAT_INTERVAL_MS}.`,
+            code: "invalid_request",
+          },
+          400,
+        );
+      }
+      if (
+        body.dailyAnalyzeLimit !== undefined &&
+        (typeof body.dailyAnalyzeLimit !== "number" ||
+          !Number.isInteger(body.dailyAnalyzeLimit) ||
+          body.dailyAnalyzeLimit < 0 ||
+          body.dailyAnalyzeLimit > MAX_DAILY_ANALYZE_LIMIT)
+      ) {
+        return jsonNoStore(
+          {
+            error: `Field "dailyAnalyzeLimit" must be an integer between 0 and ${MAX_DAILY_ANALYZE_LIMIT}.`,
+            code: "invalid_request",
+          },
+          400,
+        );
+      }
+      if (
+        body.analysisTimeoutMs !== undefined &&
+        (typeof body.analysisTimeoutMs !== "number" ||
+          !Number.isInteger(body.analysisTimeoutMs) ||
+          body.analysisTimeoutMs < MIN_ANALYSIS_TIMEOUT_MS ||
+          body.analysisTimeoutMs > MAX_ANALYSIS_TIMEOUT_MS)
+      ) {
+        return jsonNoStore(
+          {
+            error: `Field "analysisTimeoutMs" must be an integer between ${MIN_ANALYSIS_TIMEOUT_MS} and ${MAX_ANALYSIS_TIMEOUT_MS}.`,
+            code: "invalid_request",
+          },
+          400,
+        );
+      }
+      if (body.feedbackEnabled !== undefined && typeof body.feedbackEnabled !== "boolean") {
+        return jsonNoStore(
+          {
+            error: 'Field "feedbackEnabled" must be a boolean.',
+            code: "invalid_request",
+          },
+          400,
+        );
+      }
+
+      const patch: HeartbeatConfigPatch = {
+        ...(typeof body.autoTriageMode === "string"
+          ? { autoTriageMode: body.autoTriageMode as HeartbeatAutoTriageMode }
+          : {}),
+        ...(typeof body.intervalMs === "number" ? { intervalMs: body.intervalMs } : {}),
+        ...(typeof body.dailyAnalyzeLimit === "number"
+          ? { dailyAnalyzeLimit: body.dailyAnalyzeLimit }
+          : {}),
+        ...(typeof body.analysisTimeoutMs === "number"
+          ? { analysisTimeoutMs: body.analysisTimeoutMs }
+          : {}),
+        ...(typeof body.feedbackEnabled === "boolean"
+          ? { feedbackEnabled: body.feedbackEnabled }
+          : {}),
+      };
+
+      if (Option.isNone(heartbeatOption)) {
+        return jsonNoStore(
+          { error: "Personal heartbeat service is unavailable.", code: "service_unavailable" },
+          503,
+        );
+      }
+
+      return yield* heartbeatOption.value.updateConfig(patch).pipe(
+        Effect.map((config) => jsonNoStore({ config })),
+        Effect.catch((error) =>
+          Effect.logWarning("Failed to update personal heartbeat config.", { error }).pipe(
+            Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
+          ),
+        ),
+      );
+    });
+
     const patchHeartbeatConfigRoute = HttpRouter.add(
       "PATCH",
       `${ROUTE_PREFIX}/heartbeat/config`,
-      Effect.gen(function* () {
-        yield* requireSessionWithScope(AuthOrchestrationOperateScope);
-        const enabled = yield* memory.isEnabled();
-        if (!enabled) {
-          return jsonNoStore(
-            { error: "Personal Agent is disabled.", code: "personal_agent_disabled" },
-            409,
-          );
-        }
-        if (Option.isNone(heartbeatOption)) {
-          return jsonNoStore(
-            { error: "Personal heartbeat service is unavailable.", code: "service_unavailable" },
-            503,
-          );
-        }
-
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
-        if (!isRecord(body)) {
-          return jsonNoStore(
-            { error: "Request body must be a JSON object.", code: "invalid_request" },
-            400,
-          );
-        }
-
-        if (
-          body.autoTriageMode !== undefined &&
-          (typeof body.autoTriageMode !== "string" ||
-            !VALID_AUTO_TRIAGE_MODES.has(body.autoTriageMode as HeartbeatAutoTriageMode))
-        ) {
-          return jsonNoStore(
-            {
-              error: 'Field "autoTriageMode" must be "auto", "suggest", or "off".',
-              code: "invalid_request",
-            },
-            400,
-          );
-        }
-        if (
-          body.intervalMs !== undefined &&
-          (typeof body.intervalMs !== "number" ||
-            !Number.isInteger(body.intervalMs) ||
-            body.intervalMs < MIN_HEARTBEAT_INTERVAL_MS ||
-            body.intervalMs > MAX_HEARTBEAT_INTERVAL_MS)
-        ) {
-          return jsonNoStore(
-            {
-              error: `Field "intervalMs" must be an integer between ${MIN_HEARTBEAT_INTERVAL_MS} and ${MAX_HEARTBEAT_INTERVAL_MS}.`,
-              code: "invalid_request",
-            },
-            400,
-          );
-        }
-        if (
-          body.dailyAnalyzeLimit !== undefined &&
-          (typeof body.dailyAnalyzeLimit !== "number" ||
-            !Number.isInteger(body.dailyAnalyzeLimit) ||
-            body.dailyAnalyzeLimit < 0 ||
-            body.dailyAnalyzeLimit > MAX_DAILY_ANALYZE_LIMIT)
-        ) {
-          return jsonNoStore(
-            {
-              error: `Field "dailyAnalyzeLimit" must be an integer between 0 and ${MAX_DAILY_ANALYZE_LIMIT}.`,
-              code: "invalid_request",
-            },
-            400,
-          );
-        }
-        if (
-          body.analysisTimeoutMs !== undefined &&
-          (typeof body.analysisTimeoutMs !== "number" ||
-            !Number.isInteger(body.analysisTimeoutMs) ||
-            body.analysisTimeoutMs < MIN_ANALYSIS_TIMEOUT_MS ||
-            body.analysisTimeoutMs > MAX_ANALYSIS_TIMEOUT_MS)
-        ) {
-          return jsonNoStore(
-            {
-              error: `Field "analysisTimeoutMs" must be an integer between ${MIN_ANALYSIS_TIMEOUT_MS} and ${MAX_ANALYSIS_TIMEOUT_MS}.`,
-              code: "invalid_request",
-            },
-            400,
-          );
-        }
-
-        const patch: HeartbeatConfigPatch = {
-          ...(typeof body.autoTriageMode === "string"
-            ? { autoTriageMode: body.autoTriageMode as HeartbeatAutoTriageMode }
-            : {}),
-          ...(typeof body.intervalMs === "number" ? { intervalMs: body.intervalMs } : {}),
-          ...(typeof body.dailyAnalyzeLimit === "number"
-            ? { dailyAnalyzeLimit: body.dailyAnalyzeLimit }
-            : {}),
-          ...(typeof body.analysisTimeoutMs === "number"
-            ? { analysisTimeoutMs: body.analysisTimeoutMs }
-            : {}),
-        };
-
-        return yield* heartbeatOption.value.updateConfig(patch).pipe(
-          Effect.map((config) => jsonNoStore({ config })),
-          Effect.catch((error) =>
-            Effect.logWarning("Failed to update personal heartbeat config.", { error }).pipe(
-              Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
-            ),
-          ),
-        );
-      }),
+      handlePatchConfig,
     );
+
+    const patchConfigRoute = HttpRouter.add("PATCH", `${ROUTE_PREFIX}/config`, handlePatchConfig);
 
     const heartbeatStatsRoute = HttpRouter.add(
       "GET",
@@ -1142,6 +1173,7 @@ export const layer = Layer.unwrap(
             reflectionModelSelection,
             stats: null,
             lessonStats: null,
+            feedbackStats: null,
             memory: null,
           });
         }
@@ -1149,6 +1181,9 @@ export const layer = Layer.unwrap(
         const stats = yield* memory.getHeartbeatStats().pipe(Effect.orElseSucceed(() => null));
         const lessonStats = yield* memory
           .getLessonRecallStats()
+          .pipe(Effect.orElseSucceed(() => null));
+        const feedbackStats = yield* memory
+          .getFeedbackStats({ days: 14 })
           .pipe(Effect.orElseSucceed(() => null));
         const memoryOverview = yield* memory
           .readMemoryOverview()
@@ -1167,6 +1202,7 @@ export const layer = Layer.unwrap(
           reflectionModelSelection,
           stats,
           lessonStats,
+          feedbackStats,
           memory:
             memoryOverview !== null
               ? {
@@ -1847,6 +1883,145 @@ export const layer = Layer.unwrap(
       }),
     );
 
+    const listFeedbackRoute = HttpRouter.add(
+      "GET",
+      `${ROUTE_PREFIX}/feedback`,
+      Effect.gen(function* () {
+        yield* requireSessionWithScope(AuthOrchestrationReadScope);
+        const enabled = yield* memory.isEnabled();
+        if (!enabled) {
+          return jsonNoStore({
+            enabled: false,
+            feedbackEnabled: false,
+            summary: null,
+            items: [],
+          });
+        }
+        const feedbackEnabled = yield* memory.isFeedbackEnabled();
+
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const url = new URL(request.url, "http://localhost");
+
+        const daysParam = url.searchParams.get("days")?.trim();
+        let days: number | undefined;
+        if (daysParam !== undefined && daysParam.length > 0) {
+          const parsedDays = Number(daysParam);
+          if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 90) {
+            return jsonNoStore(
+              {
+                error: 'Query parameter "days" must be an integer between 1 and 90.',
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+          days = parsedDays;
+        }
+
+        const dimensionParam = url.searchParams.get("dimension")?.trim();
+        let dimension: PersonalFeedbackDimension | undefined;
+        if (dimensionParam !== undefined && dimensionParam.length > 0) {
+          if (!VALID_FEEDBACK_DIMENSIONS.has(dimensionParam as PersonalFeedbackDimension)) {
+            return jsonNoStore(
+              {
+                error: `Invalid dimension filter: ${dimensionParam}`,
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+          dimension = dimensionParam as PersonalFeedbackDimension;
+        }
+
+        const ratingParam = url.searchParams.get("rating")?.trim();
+        let rating: PersonalFeedbackRating | undefined;
+        if (ratingParam !== undefined && ratingParam.length > 0) {
+          if (!VALID_FEEDBACK_RATINGS.has(ratingParam as PersonalFeedbackRating)) {
+            return jsonNoStore(
+              {
+                error: `Invalid rating filter: ${ratingParam}`,
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+          rating = ratingParam as PersonalFeedbackRating;
+        }
+
+        const limitParam = url.searchParams.get("limit")?.trim();
+        let limit: number | undefined;
+        if (limitParam !== undefined && limitParam.length > 0) {
+          const parsedLimit = Number(limitParam);
+          if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 200) {
+            return jsonNoStore(
+              {
+                error: 'Query parameter "limit" must be an integer between 1 and 200.',
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+          limit = parsedLimit;
+        }
+
+        const filter: PersonalFeedbackListFilter = {
+          ...(days !== undefined ? { days } : {}),
+          ...(dimension !== undefined ? { dimension } : {}),
+          ...(rating !== undefined ? { rating } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        };
+
+        return yield* Effect.all([
+          memory.getFeedbackStats(days !== undefined ? { days } : undefined),
+          memory.listFeedback(filter),
+        ]).pipe(
+          Effect.map(([summary, items]) =>
+            jsonNoStore({
+              enabled: true,
+              feedbackEnabled,
+              summary,
+              items,
+            }),
+          ),
+          Effect.catch((error) =>
+            Effect.logWarning("Failed to read personal feedback.", { error }).pipe(
+              Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
+            ),
+          ),
+        );
+      }),
+    );
+
+    const recordFeedbackRoute = HttpRouter.add(
+      "POST",
+      `${ROUTE_PREFIX}/feedback`,
+      Effect.gen(function* () {
+        yield* requireSessionWithScope(AuthOrchestrationOperateScope);
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
+        const parsed = parsePersonalFeedbackRequestBody(body);
+        if (!parsed.ok) {
+          return jsonNoStore({ error: parsed.error, code: "invalid_request" }, 400);
+        }
+
+        return yield* memory.recordFeedback(parsed.value).pipe(
+          Effect.map((result) =>
+            jsonNoStore({
+              ok: true,
+              recorded: result.recorded,
+              ...(result.reason !== undefined ? { reason: result.reason } : {}),
+              ...(result.feedback !== undefined ? { feedback: result.feedback } : {}),
+            }),
+          ),
+          Effect.catch((error) =>
+            Effect.logWarning("Failed to record personal feedback.", { error }).pipe(
+              Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
+            ),
+          ),
+        );
+      }),
+    );
+
     return Layer.mergeAll(
       listRemindersRoute,
       mutateReminderRoute,
@@ -1857,9 +2032,12 @@ export const layer = Layer.unwrap(
       runHeartbeatRoute,
       getHeartbeatConfigRoute,
       patchHeartbeatConfigRoute,
+      patchConfigRoute,
       heartbeatStatsRoute,
       listActivitiesRoute,
       overviewRoute,
+      listFeedbackRoute,
+      recordFeedbackRoute,
       getModelRoute,
       patchModelRoute,
       runReflectionRoute,

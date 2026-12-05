@@ -1842,3 +1842,243 @@ describe("personalHttp task & heartbeat endpoints", () => {
     ).pipe(Effect.provide(NodeServices.layer)),
   );
 });
+
+describe("personal_feedback SQLite storage", () => {
+  it.live(
+    "creates personal_feedback table, upserts by inboxItemId, sanitizes secrets, filters, aggregates stats, and prunes old/excess rows",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const pathApi = yield* Path.Path;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "personal-feedback-db-" });
+          const dbPath = pathApi.join(baseDir, "personal.db");
+          const db = createPersonalTaskDb(dbPath);
+          yield* Effect.addFinalizer(() => Effect.sync(() => db.close()));
+
+          const rawSecret = "ghp_1234567890abcdefABCDEF1234567890abcd";
+          const first = db.recordFeedback(
+            {
+              dimension: "recall",
+              rating: "helpful",
+              targetType: "lesson_recall",
+              targetId: "l-1",
+              threadId: "th-1",
+              scope: "ct-studio",
+              inboxItemId: 42,
+              inboxExternalId: "personal-feedback:recall:th-1:1",
+              summary: `Recalled secret ${rawSecret} `.repeat(20),
+              meta: { leaked: rawSecret, matchedCount: 2 },
+            },
+            "2026-11-20T10:00:00.000Z",
+          );
+          expect(first.dimension).toBe("recall");
+          expect(first.rating).toBe("helpful");
+          expect(first.inboxItemId).toBe(42);
+          expect(first.summary).not.toContain(rawSecret);
+          expect(first.summary).toContain(REDACTED_VALUE);
+          expect((first.summary ?? "").length).toBeLessThanOrEqual(240);
+          expect(first.metaJson).not.toContain(rawSecret);
+          expect(first.metaJson).toContain(REDACTED_VALUE);
+
+          // Re-clicking same inbox_item_id updates in place without duplicating rows
+          const updated = db.recordFeedback(
+            {
+              dimension: "recall",
+              rating: "unhelpful",
+              targetType: "lesson_recall",
+              targetId: "l-1",
+              threadId: "th-1",
+              scope: "ct-studio",
+              inboxItemId: 42,
+              inboxExternalId: "personal-feedback:recall:th-1:1",
+              summary: "Actually not relevant",
+            },
+            "2026-11-20T10:05:00.000Z",
+          );
+          expect(updated.id).toBe(first.id);
+          expect(updated.rating).toBe("unhelpful");
+          expect(updated.summary).toBe("Actually not relevant");
+
+          // Null inboxItemId inserts distinct rows; unknown dimension normalizes to "other"
+          const second = db.recordFeedback(
+            {
+              dimension: "analyze",
+              rating: "helpful",
+              summary: "Great brief",
+            },
+            "2026-11-25T10:00:00.000Z",
+          );
+          const third = db.recordFeedback(
+            {
+              dimension: "custom_unknown_dim",
+              rating: "neutral",
+              summary: "Meh",
+            },
+            "2026-11-26T10:00:00.000Z",
+          );
+          expect(second.id).not.toBe(third.id);
+          expect(third.dimension).toBe("other");
+
+          // Old row (> 90 days before 2026-12-01)
+          db.recordFeedback(
+            {
+              dimension: "triage",
+              rating: "helpful",
+              summary: "Old feedback",
+            },
+            "2026-08-01T10:00:00.000Z",
+          );
+
+          const list14 = db.listFeedback({
+            days: 14,
+            nowIso: "2026-12-01T00:00:00.000Z",
+          });
+          expect(list14).toHaveLength(3);
+          expect(list14.map((r) => r.dimension)).toEqual(["other", "analyze", "recall"]);
+
+          const filtered = db.listFeedback({
+            days: 14,
+            dimension: "analyze",
+            rating: "helpful",
+            nowIso: "2026-12-01T00:00:00.000Z",
+          });
+          expect(filtered).toHaveLength(1);
+          expect(filtered[0]?.id).toBe(second.id);
+
+          const stats = db.getFeedbackStats({
+            days: 14,
+            nowIso: "2026-12-01T00:00:00.000Z",
+          });
+          expect(stats.windowDays).toBe(14);
+          expect(stats.total).toBe(3);
+          expect(stats.helpful).toBe(1);
+          expect(stats.neutral).toBe(1);
+          expect(stats.unhelpful).toBe(1);
+          expect(stats.helpfulRate).toBeCloseTo(1 / 3, 5);
+          expect(stats.byDimension).toHaveLength(3);
+
+          // Prune removes > 90 day row and respects maxRows cap
+          const prunedByAge = db.pruneFeedback("2026-12-01T00:00:00.000Z", 5000);
+          expect(prunedByAge).toBe(1);
+          const prunedByCap = db.pruneFeedback("2026-12-01T00:00:00.000Z", 2);
+          expect(prunedByCap).toBe(1);
+          const remaining = db.listFeedback({
+            days: 90,
+            nowIso: "2026-12-01T00:00:00.000Z",
+          });
+          expect(remaining).toHaveLength(2);
+          expect(remaining.map((r) => r.dimension)).toEqual(["other", "analyze"]);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "structurally sanitizes feedback metaJson and enforces valid <=4000-char JSON output",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const dir = yield* fs.makeTempDirectoryScoped({
+            prefix: "personal-task-db-feedback-meta-",
+          });
+          const db = createPersonalTaskDb(path.join(dir, "personal.db"));
+          yield* Effect.addFinalizer(() => Effect.sync(() => db.close()));
+
+          // 1. Unclosed PEM, Authorization/Cookie headers, escaped quotes in token values, sensitive keys
+          const special = db.recordFeedback(
+            {
+              dimension: "recall",
+              rating: "helpful",
+              meta: {
+                pem: "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234567890",
+                authHeader: "Authorization: Bearer super_secret_token_987654321",
+                cookieHeader: "Cookie: session_id=abc123; theme=dark",
+                token: 'escaped"quote"secret_value',
+                apiKey: "[REDACTED]",
+                nested: {
+                  clientSecret: "top-secret-client-value",
+                  note: 'prefix api_key="abc\\"def" suffix',
+                },
+              },
+            },
+            "2026-12-01T10:00:00.000Z",
+          );
+          expect(special.metaJson).not.toBeNull();
+          expect(special.metaJson!.length).toBeLessThanOrEqual(4000);
+          const parsedSpecial = JSON.parse(special.metaJson!) as {
+            readonly pem: string;
+            readonly authHeader: string;
+            readonly cookieHeader: string;
+            readonly token: string;
+            readonly apiKey: string;
+            readonly nested: { readonly clientSecret: string; readonly note: string };
+          };
+          expect(parsedSpecial.pem).toBe("[REDACTED_PRIVATE_KEY]");
+          expect(parsedSpecial.authHeader).not.toContain("super_secret_token_987654321");
+          expect(parsedSpecial.cookieHeader).not.toContain("abc123");
+          expect(parsedSpecial.token).toBe("[REDACTED]");
+          expect(parsedSpecial.apiKey).toBe("[REDACTED]");
+          expect(parsedSpecial.nested.clientSecret).toBe("[REDACTED]");
+          expect(parsedSpecial.nested.note).not.toContain("abc");
+
+          // 2. Invalid metaJson string is wrapped as { raw } and sanitized into valid JSON
+          const invalidRaw = db.recordFeedback(
+            {
+              dimension: "triage",
+              rating: "neutral",
+              metaJson: "{broken-json Authorization: Bearer leaked_token_1234567890",
+            },
+            "2026-12-01T10:01:00.000Z",
+          );
+          expect(invalidRaw.metaJson).not.toBeNull();
+          expect(invalidRaw.metaJson!.length).toBeLessThanOrEqual(4000);
+          const parsedInvalid = JSON.parse(invalidRaw.metaJson!) as { readonly raw: string };
+          expect(parsedInvalid.raw).toContain("broken-json");
+          expect(parsedInvalid.raw).not.toContain("leaked_token_1234567890");
+
+          // 3. Oversized quote-heavy meta is truncated cleanly to valid JSON strictly <= 4000 chars
+          const oversized = db.recordFeedback(
+            {
+              dimension: "analyze",
+              rating: "helpful",
+              meta: {
+                payload: '"quoted-entry"'.repeat(500),
+              },
+            },
+            "2026-12-01T10:02:00.000Z",
+          );
+          expect(oversized.metaJson).not.toBeNull();
+          expect(oversized.metaJson!.length).toBeLessThanOrEqual(4000);
+          const parsedOversized = JSON.parse(oversized.metaJson!) as {
+            readonly truncated: boolean;
+            readonly preview: string;
+          };
+          expect(parsedOversized.truncated).toBe(true);
+          expect(typeof parsedOversized.preview).toBe("string");
+          expect(parsedOversized.preview.length).toBeGreaterThan(0);
+
+          // 4. Cyclic & deeply nested meta values do not throw and stay valid JSON
+          const cyclic: Record<string, unknown> = { label: "root" };
+          cyclic.self = cyclic;
+          const cyclicStored = db.recordFeedback(
+            {
+              dimension: "reflection",
+              rating: "helpful",
+              meta: cyclic,
+            },
+            "2026-12-01T10:03:00.000Z",
+          );
+          expect(cyclicStored.metaJson).not.toBeNull();
+          expect(cyclicStored.metaJson!.length).toBeLessThanOrEqual(4000);
+          const parsedCyclic = JSON.parse(cyclicStored.metaJson!) as {
+            readonly label: string;
+            readonly self: string;
+          };
+          expect(parsedCyclic.label).toBe("root");
+          expect(parsedCyclic.self).toBe("[Circular]");
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
