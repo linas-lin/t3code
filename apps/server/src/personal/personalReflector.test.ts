@@ -2253,6 +2253,146 @@ describe("PersonalReflectionService integration", () => {
     },
   );
 
+  it.effect(
+    "records lessonsAdded/lessonsUpdated/lessonsArchived in reflection activity contextJson and prunes >30d lesson recalls in daily_compact",
+    () => {
+      const p1 = ProjectId.make("p-audit");
+      const tAudit = ThreadId.make("t-audit");
+      const fixedNowMs = Date.parse("2026-11-26T12:00:00.000Z");
+      const staleTimeMs = fixedNowMs - 50 * 24 * 60 * 60 * 1000;
+      let existingLessonId = "";
+      let toArchiveLessonId = "";
+
+      const harness = buildHarness({
+        threads: [
+          {
+            id: tAudit,
+            projectId: p1,
+            title: "Lesson Delta Audit",
+            updatedAt: "2026-11-26T11:00:00.000Z",
+            messages: [
+              makeProjectionMessage({
+                id: "m-1",
+                threadId: tAudit,
+                role: "user",
+                text: "请沉淀这次反思的经验变更，包括新增、更新和归档旧条目",
+                createdAt: "2026-11-26T11:00:00.000Z",
+              }),
+            ],
+          },
+        ],
+        onGenerate: () =>
+          Effect.succeed({
+            transcription: `
+              <lesson_add scope="global" title="Newly added audit lesson" keywords="audit,new">Added during incremental reflection.</lesson_add>
+              <lesson_update id="${existingLessonId}" title="Updated audit lesson" keywords="audit,updated">Updated body.</lesson_update>
+              <lesson_archive id="${toArchiveLessonId}" reason="superseded" />
+            `,
+          }),
+      });
+
+      return harness.runWithService(({ reflection, memory }) =>
+        Effect.gen(function* () {
+          // Seed one stale lesson (>45d) for daily_compact auto-archive + 2 active lessons for incremental update/archive
+          yield* TestClock.setTime(staleTimeMs);
+          yield* memory.upsertLesson({
+            scope: "global",
+            title: "Very old stale lesson",
+            body: "Will be auto-archived by daily_compact.",
+            keywords: ["stale"],
+          });
+
+          yield* TestClock.setTime(fixedNowMs - 2 * 24 * 60 * 60 * 1000);
+          const existing = yield* memory.upsertLesson({
+            scope: "global",
+            title: "Original audit lesson",
+            body: "Original body.",
+            keywords: ["audit"],
+          });
+          const toArchive = yield* memory.upsertLesson({
+            scope: "global",
+            title: "Soon archived lesson",
+            body: "Will be archived in incremental reflection.",
+            keywords: ["old"],
+          });
+          existingLessonId = existing.lesson.id;
+          toArchiveLessonId = toArchive.lesson.id;
+
+          // Seed an old recall (>30 days ago) and a recent recall
+          yield* memory.recordLessonRecall(
+            {
+              threadId: "t-old-recall",
+              scope: "global",
+              promptSnippet: "Old recall beyond 30d retention",
+              matchedLessonIds: [existingLessonId],
+              activeCandidateCount: 2,
+            },
+            "2026-10-10T10:00:00.000Z",
+          );
+          yield* memory.recordLessonRecall(
+            {
+              threadId: "t-recent-recall",
+              scope: "global",
+              promptSnippet: "Recent recall within 30d retention",
+              matchedLessonIds: [existingLessonId],
+              activeCandidateCount: 2,
+            },
+            "2026-11-25T10:00:00.000Z",
+          );
+
+          yield* TestClock.setTime(fixedNowMs);
+          const inc = yield* reflection.reflectNow({ mode: "incremental" });
+          assert.isFalse(inc.skipped);
+
+          const afterIncActivities = yield* memory.listActivities({
+            kind: ["reflection"],
+            includeNoop: true,
+            limit: 10,
+          });
+          const incAct = afterIncActivities.items.find((item) =>
+            item.title.includes("增量记忆反思"),
+          );
+          assert.isDefined(incAct);
+          const incContext = JSON.parse(incAct!.contextJson ?? "{}") as Record<string, unknown>;
+          assert.strictEqual(incContext.lessonsAdded, 1);
+          assert.strictEqual(incContext.lessonsUpdated, 1);
+          assert.strictEqual(incContext.lessonsArchived, 1);
+          assert.include(incAct!.summary, "新增 1 条经验");
+          assert.include(incAct!.summary, "更新 1 条经验");
+          assert.include(incAct!.summary, "归档 1 条经验");
+
+          // Run daily_compact: should record staleArchivedCount + lesson counts and prune >30d recall
+          const compact = yield* reflection.reflectNow({ mode: "daily_compact" });
+          assert.isFalse(compact.skipped);
+
+          const afterCompactActivities = yield* memory.listActivities({
+            kind: ["reflection"],
+            includeNoop: true,
+            limit: 10,
+          });
+          const compactAct = afterCompactActivities.items.find((item) =>
+            item.title.includes("每日记忆整理"),
+          );
+          assert.isDefined(compactAct);
+          const compactContext = JSON.parse(compactAct!.contextJson ?? "{}") as Record<
+            string,
+            unknown
+          >;
+          assert.strictEqual(compactContext.staleArchivedCount, 1);
+          assert.strictEqual(compactContext.lessonsAdded, 0);
+          assert.strictEqual(compactContext.lessonsUpdated, 0);
+          assert.strictEqual(compactContext.lessonsArchived, 0);
+
+          const remainingRecalls = yield* memory.listLessonRecalls({ matchedOnly: false });
+          assert.deepStrictEqual(
+            remainingRecalls.map((r) => r.threadId),
+            ["t-recent-recall"],
+          );
+        }),
+      );
+    },
+  );
+
   it("isDailyCompactDue schedules prune-only runs for closed todos and legacy reminders", () => {
     const nowIso = "2026-11-26T12:00:00.000Z";
     const nowMs = Date.parse(nowIso);

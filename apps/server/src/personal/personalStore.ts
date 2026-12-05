@@ -48,6 +48,10 @@ import {
   type PersonalLesson,
   type PersonalLessonListFilter,
   type PersonalLessonPatchInput,
+  type PersonalLessonRecallInput,
+  type PersonalLessonRecallListFilter,
+  type PersonalLessonRecallRecord,
+  type PersonalLessonRecallSummary,
   type PersonalLessonSource,
   type PersonalLessonUpsertInput,
   type PersonalMemoryOverview,
@@ -1098,6 +1102,20 @@ export interface PersonalStore {
     cutoffIso: string,
     nowIso?: string,
   ) => Effect.Effect<ReadonlyArray<string>, PersonalStoreError>;
+  readonly recordLessonRecall: (
+    input: PersonalLessonRecallInput,
+    nowIso?: string,
+  ) => Effect.Effect<PersonalLessonRecallRecord, PersonalStoreError>;
+  readonly listLessonRecalls: (
+    filter?: PersonalLessonRecallListFilter,
+  ) => Effect.Effect<ReadonlyArray<PersonalLessonRecallRecord>, PersonalStoreError>;
+  readonly getLessonRecallStats: (
+    windowDays?: number,
+    nowIso?: string,
+    recentLimit?: number,
+    scope?: string | null,
+  ) => Effect.Effect<PersonalLessonRecallSummary, PersonalStoreError>;
+  readonly pruneLessonRecalls: (cutoffIso: string) => Effect.Effect<number, PersonalStoreError>;
   readonly readLesson: (scope: string) => Effect.Effect<string, PersonalStoreError>;
   readonly appendLesson: (
     scope: string,
@@ -1913,6 +1931,45 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     const resolvedNowIso = nowIso ?? (yield* nowIsoString());
     // Strictly SQLite-only: never rewrite markdown mirrors or create git commits on turn hits.
     return yield* withTaskDb("recordLessonHits", (db) => db.recordLessonHits(ids, resolvedNowIso));
+  });
+
+  const recordLessonRecall = Effect.fn("personalStore.recordLessonRecall")(function* (
+    input: PersonalLessonRecallInput,
+    nowIso?: string,
+  ) {
+    yield* ensureInitialized();
+    const resolvedNowIso = nowIso ?? (yield* nowIsoString());
+    // Strictly SQLite-only: never rewrite markdown mirrors or create git commits on turn recalls.
+    return yield* withTaskDb("recordLessonRecall", (db) =>
+      db.recordLessonRecall(input, resolvedNowIso),
+    );
+  });
+
+  const listLessonRecalls = Effect.fn("personalStore.listLessonRecalls")(function* (
+    filter?: PersonalLessonRecallListFilter,
+  ) {
+    yield* ensureInitialized();
+    return yield* withTaskDb("listLessonRecalls", (db) => db.listLessonRecalls(filter));
+  });
+
+  const getLessonRecallStats = Effect.fn("personalStore.getLessonRecallStats")(function* (
+    windowDays?: number,
+    nowIso?: string,
+    recentLimit?: number,
+    scope?: string | null,
+  ) {
+    yield* ensureInitialized();
+    const resolvedNowIso = nowIso ?? (yield* nowIsoString());
+    return yield* withTaskDb("getLessonRecallStats", (db) =>
+      db.getLessonRecallStats(windowDays, resolvedNowIso, recentLimit, scope),
+    );
+  });
+
+  const pruneLessonRecalls = Effect.fn("personalStore.pruneLessonRecalls")(function* (
+    cutoffIso: string,
+  ) {
+    yield* ensureInitialized();
+    return yield* withTaskDb("pruneLessonRecalls", (db) => db.pruneLessonRecalls(cutoffIso));
   });
 
   const archiveStaleZeroHitLessons = Effect.fn("personalStore.archiveStaleZeroHitLessons")(
@@ -2805,6 +2862,7 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
           updatedFiles: [],
           redactedCount: 0,
           state: currentState,
+          lessonCounts: { added: 0, updated: 0, archived: 0 },
         } satisfies ReflectionUpdatesResult;
       }
     }
@@ -2862,6 +2920,9 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     }
 
     const touchedLessonScopes = new Set<string>();
+    let lessonsAdded = 0;
+    let lessonsUpdated = 0;
+    let lessonsArchived = 0;
     const hasLessonMutations =
       (input.lessonsReplace !== undefined && Object.keys(input.lessonsReplace).length > 0) ||
       (input.lessonsAppend !== undefined && Object.keys(input.lessonsAppend).length > 0) ||
@@ -2901,14 +2962,16 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
           const sanitized = sanitizePersonalText(content);
           redactedCount += sanitized.redactedCount;
           const parsedBullets = parseLessonMarkdownBullets(sanitized.text, lessonNowIso);
-          yield* withTaskDb("reflectionReplaceLessons", (db) => {
+          const replaceCounts = yield* withTaskDb("reflectionReplaceLessons", (db) => {
+            let added = 0;
+            let updated = 0;
             db.runInTransaction(() => {
               const existing = db.listLessons({ scope: normalizedScope, status: "active" });
               for (const item of existing) {
                 db.deleteLesson(item.id);
               }
               for (const bullet of parsedBullets) {
-                db.upsertLessonDetailed(
+                const res = db.upsertLessonDetailed(
                   {
                     scope: normalizedScope,
                     title: bullet.title,
@@ -2922,9 +2985,17 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
                   },
                   lessonNowIso,
                 );
+                if (res.created) {
+                  added += 1;
+                } else {
+                  updated += 1;
+                }
               }
             });
+            return { added, updated };
           });
+          lessonsAdded += replaceCounts.added;
+          lessonsUpdated += replaceCounts.updated;
           touchedLessonScopes.add(normalizedScope);
         }
       }
@@ -2948,6 +3019,11 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
               ),
             );
             redactedCount += result.redactedCount;
+            if (result.created) {
+              lessonsAdded += 1;
+            } else {
+              lessonsUpdated += 1;
+            }
             touchedLessonScopes.add(result.lesson.scope);
           }
         }
@@ -2970,6 +3046,11 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
             ),
           );
           redactedCount += result.redactedCount;
+          if (result.created) {
+            lessonsAdded += 1;
+          } else {
+            lessonsUpdated += 1;
+          }
           touchedLessonScopes.add(result.lesson.scope);
         }
       }
@@ -3001,6 +3082,7 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
             continue;
           }
           redactedCount += updated.redactedCount;
+          lessonsUpdated += 1;
           touchedLessonScopes.add(updated.previousScope);
           touchedLessonScopes.add(updated.lesson.scope);
         }
@@ -3031,6 +3113,7 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
             continue;
           }
           if (archived.changed) {
+            lessonsArchived += 1;
             touchedLessonScopes.add(archived.lesson.scope);
           }
         }
@@ -3157,6 +3240,11 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
       updatedFiles: [...updatedFiles],
       redactedCount,
       state,
+      lessonCounts: {
+        added: lessonsAdded,
+        updated: lessonsUpdated,
+        archived: lessonsArchived,
+      },
     } satisfies ReflectionUpdatesResult;
   });
 
@@ -3183,6 +3271,10 @@ export function createPersonalStore(deps: PersonalStoreDeps): PersonalStore {
     restoreLesson,
     deleteLesson,
     recordLessonHits,
+    recordLessonRecall,
+    listLessonRecalls,
+    getLessonRecallStats,
+    pruneLessonRecalls,
     archiveStaleZeroHitLessons,
     readLesson,
     appendLesson,

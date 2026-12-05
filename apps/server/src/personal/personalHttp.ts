@@ -1141,11 +1141,15 @@ export const layer = Layer.unwrap(
             config,
             reflectionModelSelection,
             stats: null,
+            lessonStats: null,
             memory: null,
           });
         }
 
         const stats = yield* memory.getHeartbeatStats().pipe(Effect.orElseSucceed(() => null));
+        const lessonStats = yield* memory
+          .getLessonRecallStats()
+          .pipe(Effect.orElseSucceed(() => null));
         const memoryOverview = yield* memory
           .readMemoryOverview()
           .pipe(Effect.orElseSucceed(() => null));
@@ -1162,6 +1166,7 @@ export const layer = Layer.unwrap(
           config,
           reflectionModelSelection,
           stats,
+          lessonStats,
           memory:
             memoryOverview !== null
               ? {
@@ -1491,6 +1496,101 @@ export const layer = Layer.unwrap(
       }),
     );
 
+    const listLessonRecallsRoute = HttpRouter.add(
+      "GET",
+      `${ROUTE_PREFIX}/lessons/recalls`,
+      Effect.gen(function* () {
+        yield* requireSessionWithScope(AuthOrchestrationReadScope);
+        const enabled = yield* memory.isEnabled();
+        if (!enabled) {
+          return jsonNoStore({ enabled: false, summary: null, recalls: [] });
+        }
+
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const url = new URL(request.url, "http://localhost");
+        const daysParam = url.searchParams.get("days")?.trim();
+        const limitParam = url.searchParams.get("limit")?.trim();
+        const scopeParam = url.searchParams.get("scope")?.trim();
+        const matchedOnlyParam = url.searchParams.get("matchedOnly")?.trim();
+
+        let days = 7;
+        if (daysParam !== undefined && daysParam.length > 0) {
+          const parsedDays = Number(daysParam);
+          if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 30) {
+            return jsonNoStore(
+              {
+                error: 'Query parameter "days" must be an integer between 1 and 30.',
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+          days = parsedDays;
+        }
+
+        let limit = 20;
+        if (limitParam !== undefined && limitParam.length > 0) {
+          const parsedLimit = Number(limitParam);
+          if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
+            return jsonNoStore(
+              {
+                error: 'Query parameter "limit" must be an integer between 1 and 100.',
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+          limit = parsedLimit;
+        }
+
+        let matchedOnly = true;
+        if (matchedOnlyParam !== undefined && matchedOnlyParam.length > 0) {
+          if (matchedOnlyParam === "true") {
+            matchedOnly = true;
+          } else if (matchedOnlyParam === "false") {
+            matchedOnly = false;
+          } else {
+            return jsonNoStore(
+              {
+                error: 'Query parameter "matchedOnly" must be "true" or "false".',
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+        }
+
+        const now = yield* DateTime.now;
+        const nowIso = DateTime.formatIso(now);
+        const sinceIso = DateTime.formatIso(
+          DateTime.makeUnsafe(DateTime.toEpochMillis(now) - days * 24 * 60 * 60 * 1000),
+        );
+
+        const scopedFilter =
+          scopeParam !== undefined && scopeParam.length > 0 ? scopeParam : undefined;
+
+        return yield* Effect.all(
+          [
+            memory.getLessonRecallStats(days, nowIso, limit, scopedFilter),
+            memory.listLessonRecalls({
+              ...(scopedFilter !== undefined ? { scope: scopedFilter } : {}),
+              matchedOnly,
+              sinceIso,
+              limit,
+            }),
+          ],
+          { concurrency: "unbounded" },
+        ).pipe(
+          Effect.map(([summary, recalls]) => jsonNoStore({ enabled: true, summary, recalls })),
+          Effect.catch((error) =>
+            Effect.logWarning("Failed to list personal lesson recalls.", { error }).pipe(
+              Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
+            ),
+          ),
+        );
+      }),
+    );
+
     const createLessonRoute = HttpRouter.add(
       "POST",
       `${ROUTE_PREFIX}/lessons`,
@@ -1765,6 +1865,7 @@ export const layer = Layer.unwrap(
       runReflectionRoute,
       addNoteRoute,
       listLessonsRoute,
+      listLessonRecallsRoute,
       createLessonRoute,
       patchLessonRoute,
       deleteLessonRoute,

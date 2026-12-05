@@ -615,4 +615,167 @@ describe("PersonalCognitionView", () => {
       window.removeEventListener("unhandledrejection", onUnhandled);
     }
   });
+
+  it("renders the 7d recall effectiveness bar, expands recent recalls, and jumps to the matching scope and lesson on chip click", async () => {
+    const memory = makeMemory({
+      lessonItems: [
+        {
+          id: "l-global-1",
+          scope: "global",
+          title: "Global concise style",
+          body: "Prefer concise Chinese summaries.",
+          keywords: ["concise"],
+          source: "user",
+          status: "active",
+          hitCount: 1,
+          lastHitAt: "2026-12-04T09:00:00.000Z",
+          sourceThreadIds: [],
+          createdAt: "2026-11-28T10:00:00.000Z",
+          updatedAt: "2026-12-01T10:00:00.000Z",
+        },
+        {
+          id: "l-ct-1",
+          scope: "ct-studio",
+          title: "BigQuery WBR query",
+          body: "Use query-dw for WBR analytics.",
+          keywords: ["bigquery", "wbr"],
+          source: "agent",
+          status: "active",
+          hitCount: 4,
+          lastHitAt: "2026-12-05T08:00:00.000Z",
+          sourceThreadIds: [],
+          createdAt: "2026-11-28T10:00:00.000Z",
+          updatedAt: "2026-12-02T10:00:00.000Z",
+        },
+        {
+          id: "l-ct-zero",
+          scope: "ct-studio",
+          title: "Unused rule",
+          body: "Zero hits so far.",
+          keywords: ["unused"],
+          source: "reflection",
+          status: "active",
+          hitCount: 0,
+          lastHitAt: null,
+          sourceThreadIds: [],
+          createdAt: "2026-12-01T10:00:00.000Z",
+          updatedAt: "2026-12-01T10:00:00.000Z",
+        },
+      ],
+    });
+
+    const lessonStats = {
+      windowDays: 7,
+      totalTurns: 20,
+      matchedTurns: 9,
+      hitRate: 0.45,
+      totalMatches: 12,
+      activeLessons: 3,
+      archivedLessons: 1,
+      zeroHitActiveLessons: 1,
+      topLessons: [
+        {
+          id: "l-ct-1",
+          scope: "ct-studio",
+          title: "BigQuery WBR query",
+          hitCount: 4,
+          windowHits: 3,
+          status: "active" as const,
+        },
+      ],
+      recentRecalls: [
+        {
+          id: 101,
+          threadId: "t-wbr",
+          scope: "ct-studio",
+          promptSnippet: "Check BigQuery WBR metrics for last week",
+          matchedLessonIds: ["l-ct-1", "l-deleted-99"],
+          matchedCount: 2,
+          activeCandidateCount: 3,
+          createdAt: "2026-12-05T08:00:00.000Z",
+        },
+      ],
+    };
+
+    const scrollIntoViewSpy = vi
+      .spyOn(HTMLElement.prototype, "scrollIntoView")
+      .mockImplementation(() => {});
+
+    try {
+      await using screen = await render(
+        <PersonalCognitionView
+          memory={memory}
+          lessonStats={lessonStats}
+          timestampFormat="24-hour"
+          onAddFeedback={vi.fn()}
+          now={FIXED_NOW}
+        />,
+      );
+
+      // Effectiveness strip renders 7d hit rate, active/archived, zero-hit badge, and collapsed toggle
+      const bar = screen.container.querySelector('[data-slot="cognition-lesson-effectiveness"]');
+      expect(bar).not.toBeNull();
+      expect(bar?.textContent).toContain("7d recall: 45% (9/20 turns)");
+      expect(bar?.textContent).toContain("3 active · 1 archived");
+      expect(bar?.textContent).toContain("1 zero-hit");
+      expect(screen.container.querySelector('[data-slot="cognition-recent-recalls"]')).toBeNull();
+
+      // Expand Recent Recalls drawer
+      await screen.getByRole("button", { name: /Recent recalls \(1\)/ }).click();
+      const drawer = screen.container.querySelector('[data-slot="cognition-recent-recalls"]');
+      expect(drawer).not.toBeNull();
+      await expect
+        .element(screen.getByText("Check BigQuery WBR metrics for last week"))
+        .toBeVisible();
+      expect(
+        screen.container.querySelector('[data-slot="cognition-top-recalled"]')?.textContent,
+      ).toContain("×3");
+
+      // Deleted lesson in recentRecalls renders as a non-interactive muted badge (not a button)
+      const deletedBadge = screen.container.querySelector(
+        '[data-slot="cognition-recall-lesson-deleted"][data-lesson-id="l-deleted-99"]',
+      );
+      expect(deletedBadge).not.toBeNull();
+      expect(deletedBadge?.tagName).not.toBe("BUTTON");
+      expect(
+        screen.container.querySelector(
+          'button[data-slot="cognition-recall-lesson-chip"][data-lesson-id="l-deleted-99"]',
+        ),
+      ).toBeNull();
+
+      // Click matched lesson chip -> jumps from "global" to "ct-studio" scope, focuses l-ct-1 card, and scrolls
+      const recallChip = screen.container.querySelector<HTMLButtonElement>(
+        '[data-slot="cognition-recall-lesson-chip"][data-lesson-id="l-ct-1"]',
+      );
+      expect(recallChip).not.toBeNull();
+      recallChip?.click();
+
+      await expect
+        .element(screen.getByRole("tab", { name: /ct-studio/ }))
+        .toHaveAttribute("aria-selected", "true");
+      await vi.waitFor(() => {
+        const focusedCard = screen.container.querySelector(
+          '[data-slot="structured-lesson-card"][data-lesson-id="l-ct-1"]',
+        );
+        expect(focusedCard?.getAttribute("data-focused")).toBe("true");
+        expect(scrollIntoViewSpy).toHaveBeenCalledTimes(1);
+      });
+
+      // Re-clicking the already-focused lesson chip increments focus seq and re-triggers scrollIntoView
+      recallChip?.click();
+      await vi.waitFor(() => {
+        expect(scrollIntoViewSpy).toHaveBeenCalledTimes(2);
+      });
+
+      // Manually changing scope clears the focused highlight
+      await screen.getByRole("tab", { name: /global/ }).click();
+      await screen.getByRole("tab", { name: /ct-studio/ }).click();
+      const cardAfterScopeSwitch = screen.container.querySelector(
+        '[data-slot="structured-lesson-card"][data-lesson-id="l-ct-1"]',
+      );
+      expect(cardAfterScopeSwitch?.getAttribute("data-focused")).toBeNull();
+    } finally {
+      scrollIntoViewSpy.mockRestore();
+    }
+  });
 });

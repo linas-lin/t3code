@@ -15,7 +15,7 @@ import {
   buildPersonalContextBlockDetailed,
   buildReadOnlyPreferencesBlock,
 } from "./personalContext.ts";
-import { derivePersonalPaths } from "./personalPaths.ts";
+import { GLOBAL_MEMORY_SCOPE, derivePersonalPaths, normalizeMemoryScope } from "./personalPaths.ts";
 import { sanitizePersonalText } from "./personalSanitizer.ts";
 import { createPersonalStore } from "./personalStore.ts";
 import type {
@@ -35,6 +35,10 @@ import type {
   PersonalLesson,
   PersonalLessonListFilter,
   PersonalLessonPatchInput,
+  PersonalLessonRecallInput,
+  PersonalLessonRecallListFilter,
+  PersonalLessonRecallRecord,
+  PersonalLessonRecallSummary,
   PersonalLessonUpsertInput,
   PersonalMemoryOverview,
   PersonalState,
@@ -118,6 +122,20 @@ export interface PersonalMemoryServiceShape {
     ids: ReadonlyArray<string>,
     nowIso?: string,
   ) => Effect.Effect<number, PersonalStoreError>;
+  readonly recordLessonRecall: (
+    input: PersonalLessonRecallInput,
+    nowIso?: string,
+  ) => Effect.Effect<PersonalLessonRecallRecord, PersonalStoreError>;
+  readonly listLessonRecalls: (
+    filter?: PersonalLessonRecallListFilter,
+  ) => Effect.Effect<ReadonlyArray<PersonalLessonRecallRecord>, PersonalStoreError>;
+  readonly getLessonRecallStats: (
+    windowDays?: number,
+    nowIso?: string,
+    recentLimit?: number,
+    scope?: string | null,
+  ) => Effect.Effect<PersonalLessonRecallSummary, PersonalStoreError>;
+  readonly pruneLessonRecalls: (cutoffIso: string) => Effect.Effect<number, PersonalStoreError>;
   readonly archiveStaleZeroHitLessons: (
     cutoffIso: string,
     nowIso?: string,
@@ -266,8 +284,41 @@ const make = Effect.gen(function* () {
         lessonItems: activeLessons,
       });
 
-      if (built.selectedLessonIds.length > 0) {
-        yield* store.recordLessonHits(built.selectedLessonIds, input.nowIso).pipe(Effect.ignore);
+      const trimmedPrompt = input.userPrompt?.trim() ?? "";
+      if (trimmedPrompt.length > 0) {
+        if (built.selectedLessonIds.length > 0) {
+          yield* store.recordLessonHits(built.selectedLessonIds, input.nowIso).pipe(Effect.ignore);
+        }
+
+        if (activeLessons.length > 0) {
+          const normalizedScope = normalizeMemoryScope(input.projectSlug);
+          const activeCandidateCount = activeLessons.filter((lesson) => {
+            const lessonScope = normalizeMemoryScope(lesson.scope);
+            return lessonScope === GLOBAL_MEMORY_SCOPE || lessonScope === normalizedScope;
+          }).length;
+          if (activeCandidateCount > 0) {
+            const sanitizedPrompt = sanitizePersonalText(trimmedPrompt)
+              .text.replace(/\s+/g, " ")
+              .trim();
+            const promptSnippet =
+              sanitizedPrompt.length <= 160
+                ? sanitizedPrompt
+                : `${sanitizedPrompt.slice(0, 159).trimEnd()}…`;
+
+            yield* store
+              .recordLessonRecall(
+                {
+                  threadId: input.threadId,
+                  scope: normalizedScope,
+                  promptSnippet,
+                  matchedLessonIds: built.selectedLessonIds,
+                  activeCandidateCount,
+                },
+                input.nowIso,
+              )
+              .pipe(Effect.ignore);
+          }
+        }
       }
 
       return built.text;
@@ -376,6 +427,61 @@ const make = Effect.gen(function* () {
     return yield* store.getLesson(id);
   });
 
+  const recordLessonMutationActivity = Effect.fn(
+    "PersonalMemoryService.recordLessonMutationActivity",
+  )(function* (input: {
+    readonly action: "create" | "update" | "archive" | "restore" | "delete";
+    readonly lesson: PersonalLesson;
+    readonly reason?: string | undefined;
+    readonly redactedCount?: number | undefined;
+  }) {
+    const titlePrefix =
+      input.action === "create"
+        ? "新增经验"
+        : input.action === "update"
+          ? "更新经验"
+          : input.action === "archive"
+            ? "归档经验"
+            : input.action === "restore"
+              ? "恢复经验"
+              : "删除经验";
+    const defaultReason =
+      input.action === "create"
+        ? "新增经验条目"
+        : input.action === "update"
+          ? "更新经验条目"
+          : input.action === "archive"
+            ? "归档经验条目"
+            : input.action === "restore"
+              ? "恢复经验条目"
+              : "删除经验条目";
+    const summaryRaw = (input.lesson.title || input.lesson.body).trim().replace(/\s+/g, " ");
+    const summaryText = summaryRaw.length > 160 ? `${summaryRaw.slice(0, 159)}…` : summaryRaw;
+    const refsJson =
+      input.lesson.sourceThreadIds.length === 1
+        ? encodeUnknownJson({ threadId: input.lesson.sourceThreadIds[0] })
+        : null;
+
+    yield* store
+      .recordActivity({
+        kind: "memory",
+        outcome: "acted",
+        title: `${titlePrefix}（${input.lesson.scope}）`,
+        summary: summaryText || titlePrefix,
+        reason: input.reason?.trim() || defaultReason,
+        scope: input.lesson.scope,
+        contextJson: encodeUnknownJson({
+          lessonId: input.lesson.id,
+          action: input.action,
+          scope: input.lesson.scope,
+          title: input.lesson.title,
+          ...(input.redactedCount !== undefined ? { redactedCount: input.redactedCount } : {}),
+        }),
+        refsJson,
+      })
+      .pipe(Effect.ignore);
+  });
+
   const upsertLesson = Effect.fn("PersonalMemoryService.upsertLesson")(function* (
     input: PersonalLessonUpsertInput,
     reason?: string,
@@ -384,6 +490,12 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const result = yield* store.upsertLesson(input, reason);
         initialized = true;
+        yield* recordLessonMutationActivity({
+          action: result.created ? "create" : "update",
+          lesson: result.lesson,
+          reason,
+          redactedCount: result.redactedCount,
+        });
         return result;
       }),
     );
@@ -396,8 +508,38 @@ const make = Effect.gen(function* () {
   ) {
     return yield* writeLock.withPermit(
       Effect.gen(function* () {
+        const existing = yield* store.getLesson(id);
         const result = yield* store.updateLesson(id, patch, reason);
         initialized = true;
+        if (result !== null) {
+          const statusChanged = existing !== null && existing.status !== result.lesson.status;
+          const contentChanged =
+            existing === null ||
+            existing.title !== result.lesson.title ||
+            existing.body !== result.lesson.body ||
+            existing.scope !== result.lesson.scope ||
+            existing.keywords.length !== result.lesson.keywords.length ||
+            existing.keywords.some((kw, idx) => kw !== result.lesson.keywords[idx]) ||
+            existing.source !== result.lesson.source ||
+            existing.sourceThreadIds.length !== result.lesson.sourceThreadIds.length ||
+            existing.sourceThreadIds.some(
+              (threadId, idx) => threadId !== result.lesson.sourceThreadIds[idx],
+            );
+
+          if (statusChanged || contentChanged) {
+            const action: "update" | "archive" | "restore" = statusChanged
+              ? result.lesson.status === "archived"
+                ? "archive"
+                : "restore"
+              : "update";
+            yield* recordLessonMutationActivity({
+              action,
+              lesson: result.lesson,
+              reason,
+              redactedCount: result.redactedCount,
+            });
+          }
+        }
         return result;
       }),
     );
@@ -409,8 +551,16 @@ const make = Effect.gen(function* () {
   ) {
     return yield* writeLock.withPermit(
       Effect.gen(function* () {
+        const existing = yield* store.getLesson(id);
         const result = yield* store.archiveLesson(id, reason);
         initialized = true;
+        if (result !== null && existing?.status !== "archived") {
+          yield* recordLessonMutationActivity({
+            action: "archive",
+            lesson: result,
+            reason,
+          });
+        }
         return result;
       }),
     );
@@ -422,8 +572,16 @@ const make = Effect.gen(function* () {
   ) {
     return yield* writeLock.withPermit(
       Effect.gen(function* () {
+        const existing = yield* store.getLesson(id);
         const result = yield* store.restoreLesson(id, reason);
         initialized = true;
+        if (result !== null && existing?.status !== "active") {
+          yield* recordLessonMutationActivity({
+            action: "restore",
+            lesson: result,
+            reason,
+          });
+        }
         return result;
       }),
     );
@@ -435,8 +593,16 @@ const make = Effect.gen(function* () {
   ) {
     return yield* writeLock.withPermit(
       Effect.gen(function* () {
+        const existing = yield* store.getLesson(id);
         const result = yield* store.deleteLesson(id, reason);
         initialized = true;
+        if (result.deleted && existing !== null) {
+          yield* recordLessonMutationActivity({
+            action: "delete",
+            lesson: existing,
+            reason,
+          });
+        }
         return result;
       }),
     );
@@ -448,6 +614,38 @@ const make = Effect.gen(function* () {
   ) {
     yield* ensureReady();
     return yield* store.recordLessonHits(ids, nowIso);
+  });
+
+  const recordLessonRecall = Effect.fn("PersonalMemoryService.recordLessonRecall")(function* (
+    input: PersonalLessonRecallInput,
+    nowIso?: string,
+  ) {
+    yield* ensureReady();
+    return yield* store.recordLessonRecall(input, nowIso);
+  });
+
+  const listLessonRecalls = Effect.fn("PersonalMemoryService.listLessonRecalls")(function* (
+    filter?: PersonalLessonRecallListFilter,
+  ) {
+    yield* ensureReady();
+    return yield* store.listLessonRecalls(filter);
+  });
+
+  const getLessonRecallStats = Effect.fn("PersonalMemoryService.getLessonRecallStats")(function* (
+    windowDays?: number,
+    nowIso?: string,
+    recentLimit?: number,
+    scope?: string | null,
+  ) {
+    yield* ensureReady();
+    return yield* store.getLessonRecallStats(windowDays, nowIso, recentLimit, scope);
+  });
+
+  const pruneLessonRecalls = Effect.fn("PersonalMemoryService.pruneLessonRecalls")(function* (
+    cutoffIso: string,
+  ) {
+    yield* ensureReady();
+    return yield* store.pruneLessonRecalls(cutoffIso);
   });
 
   const archiveStaleZeroHitLessons = Effect.fn("PersonalMemoryService.archiveStaleZeroHitLessons")(
@@ -704,6 +902,10 @@ const make = Effect.gen(function* () {
     restoreLesson,
     deleteLesson,
     recordLessonHits,
+    recordLessonRecall,
+    listLessonRecalls,
+    getLessonRecallStats,
+    pruneLessonRecalls,
     archiveStaleZeroHitLessons,
     updateWorkingItem,
     snoozeWorkingItem,

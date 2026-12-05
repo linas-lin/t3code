@@ -4,6 +4,7 @@ import {
   createPersonalLesson,
   deletePersonalLesson,
   fetchPersonalActivities,
+  fetchPersonalLessonRecalls,
   fetchPersonalLessons,
   fetchPersonalTasks,
   requestPersonalApiJson,
@@ -191,5 +192,27 @@ describe("personalApiClient query string encoding", () => {
       "http://127.0.0.1:3773/api/personal/lessons/l-abc-1",
     );
     expect(fetchMock.mock.calls[3]?.[1]?.method).toBe("DELETE");
+  });
+
+  it("encodes fetchPersonalLessonRecalls query params without %3F", async () => {
+    fetchMock.mockResolvedValueOnce(
+      makeOkJsonResponse({ enabled: true, summary: null, recalls: [] }),
+    );
+
+    await fetchPersonalLessonRecalls({
+      days: 14,
+      limit: 25,
+      scope: "t3code",
+      matchedOnly: false,
+    });
+
+    const requestedUrl = String(fetchMock.mock.calls[0]?.[0]);
+    expect(requestedUrl).not.toContain("%3F");
+    const parsed = new URL(requestedUrl);
+    expect(parsed.pathname).toBe("/api/personal/lessons/recalls");
+    expect(parsed.searchParams.get("days")).toBe("14");
+    expect(parsed.searchParams.get("limit")).toBe("25");
+    expect(parsed.searchParams.get("scope")).toBe("t3code");
+    expect(parsed.searchParams.get("matchedOnly")).toBe("false");
   });
 });

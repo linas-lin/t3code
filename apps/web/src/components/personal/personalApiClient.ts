@@ -140,11 +140,58 @@ export interface PersonalOverviewMemory {
   readonly optOutThreadCount: number;
 }
 
+export interface PersonalLessonRecallTopLesson {
+  readonly id: string;
+  readonly scope: string;
+  readonly title: string;
+  readonly hitCount: number;
+  readonly windowHits: number;
+  readonly status: PersonalLessonStatus;
+}
+
+export interface PersonalLessonRecallRecord {
+  readonly id: number;
+  readonly threadId: string;
+  readonly scope: string;
+  readonly promptSnippet: string;
+  readonly matchedLessonIds: ReadonlyArray<string>;
+  readonly matchedCount: number;
+  readonly activeCandidateCount: number;
+  readonly createdAt: string;
+}
+
+export interface PersonalLessonRecallSummary {
+  readonly windowDays: number;
+  readonly totalTurns: number;
+  readonly matchedTurns: number;
+  readonly hitRate: number;
+  readonly totalMatches: number;
+  readonly activeLessons: number;
+  readonly archivedLessons: number;
+  readonly zeroHitActiveLessons: number;
+  readonly topLessons: ReadonlyArray<PersonalLessonRecallTopLesson>;
+  readonly recentRecalls: ReadonlyArray<PersonalLessonRecallRecord>;
+}
+
+export interface PersonalLessonRecallsFilter {
+  readonly days?: number;
+  readonly limit?: number;
+  readonly scope?: string;
+  readonly matchedOnly?: boolean;
+}
+
+export interface PersonalLessonRecallsResponse {
+  readonly enabled: boolean;
+  readonly summary: PersonalLessonRecallSummary | null;
+  readonly recalls: ReadonlyArray<PersonalLessonRecallRecord>;
+}
+
 export interface PersonalOverviewResponse {
   readonly enabled: boolean;
   readonly config: HeartbeatConfig | null;
   readonly reflectionModelSelection: ModelSelection | null;
   readonly stats: HeartbeatStatsSummary | null;
+  readonly lessonStats?: PersonalLessonRecallSummary | null;
   readonly memory: PersonalOverviewMemory | null;
 }
 
@@ -522,6 +569,28 @@ export function fetchPersonalLessons(
   }
   return requestPersonalApiJson<PersonalLessonListResponse>(
     "/lessons",
+    Object.keys(searchParams).length > 0 ? { searchParams } : {},
+  );
+}
+
+export function fetchPersonalLessonRecalls(
+  filter: PersonalLessonRecallsFilter = {},
+): Promise<PersonalLessonRecallsResponse> {
+  const searchParams: Record<string, string> = {};
+  if (filter.days !== undefined) {
+    searchParams.days = String(filter.days);
+  }
+  if (filter.limit !== undefined) {
+    searchParams.limit = String(filter.limit);
+  }
+  if (filter.scope && filter.scope.trim().length > 0) {
+    searchParams.scope = filter.scope.trim();
+  }
+  if (filter.matchedOnly !== undefined) {
+    searchParams.matchedOnly = String(filter.matchedOnly);
+  }
+  return requestPersonalApiJson<PersonalLessonRecallsResponse>(
+    "/lessons/recalls",
     Object.keys(searchParams).length > 0 ? { searchParams } : {},
   );
 }

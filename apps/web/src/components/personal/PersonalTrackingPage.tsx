@@ -1333,6 +1333,7 @@ export function PersonalTrackingPage() {
               ) : (
                 <PersonalCognitionView
                   memory={overview?.memory ?? null}
+                  lessonStats={overview?.lessonStats ?? null}
                   loading={loadingOverview || (overview === null && pageError === null)}
                   onRetry={() => void loadOverview()}
                   timestampFormat={timestampFormat}

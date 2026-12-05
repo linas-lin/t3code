@@ -23,6 +23,11 @@ import type {
   PersonalLesson,
   PersonalLessonListFilter,
   PersonalLessonPatchInput,
+  PersonalLessonRecallInput,
+  PersonalLessonRecallListFilter,
+  PersonalLessonRecallRecord,
+  PersonalLessonRecallSummary,
+  PersonalLessonRecallTopLesson,
   PersonalLessonSource,
   PersonalLessonStatus,
   PersonalLessonUpsertInput,
@@ -47,6 +52,14 @@ const ACTIVITY_RETENTION_DAYS = 14;
 const ACTIVITY_MAX_ROWS = 2000;
 const DEFAULT_ACTIVITY_LIST_LIMIT = 50;
 const MAX_ACTIVITY_LIST_LIMIT = 200;
+const LESSON_RECALL_RETENTION_DAYS = 30;
+const LESSON_RECALL_PRUNE_INTERVAL = 50;
+const MAX_LESSON_RECALL_ROWS = 5000;
+const MAX_LESSON_RECALL_PROMPT_CHARS = 160;
+const DEFAULT_LESSON_RECALL_WINDOW_DAYS = 7;
+const DEFAULT_LESSON_RECALL_LIMIT = 20;
+const MAX_LESSON_RECALL_LIST_LIMIT = 500;
+const TOP_RECALLED_LESSONS_LIMIT = 5;
 
 const ENGLISH_STOP_WORDS = new Set([
   "a",
@@ -201,6 +214,17 @@ interface PersonalLessonRow {
   updated_at: string;
 }
 
+interface PersonalLessonRecallRow {
+  id: number;
+  thread_id: string;
+  scope: string;
+  prompt_snippet: string;
+  matched_lesson_ids_json: string;
+  matched_count: number;
+  active_candidate_count: number;
+  created_at: string;
+}
+
 export interface UpsertPersonalLessonDetailedResult {
   readonly lesson: PersonalLesson;
   readonly redactedCount: number;
@@ -284,6 +308,20 @@ export interface PersonalTaskDb {
   readonly deleteLesson: (id: string) => boolean;
   readonly recordLessonHits: (ids: ReadonlyArray<string>, nowIso: string) => number;
   readonly archiveStaleZeroHitLessons: (cutoffIso: string, nowIso: string) => ReadonlyArray<string>;
+  readonly recordLessonRecall: (
+    input: PersonalLessonRecallInput,
+    nowIso: string,
+  ) => PersonalLessonRecallRecord;
+  readonly listLessonRecalls: (
+    filter?: PersonalLessonRecallListFilter,
+  ) => ReadonlyArray<PersonalLessonRecallRecord>;
+  readonly getLessonRecallStats: (
+    windowDays?: number,
+    nowIso?: string,
+    recentLimit?: number,
+    scope?: string | null,
+  ) => PersonalLessonRecallSummary;
+  readonly pruneLessonRecalls: (cutoffIso: string, maxRows?: number) => number;
   readonly runInTransaction: <T>(fn: () => T) => T;
   readonly getKv: (key: string) => string | null;
   readonly setKv: (key: string, value: string, nowIso: string) => void;
@@ -296,6 +334,11 @@ function parseTimestampMs(value: string | null | undefined): number | null {
   }
   const parsed = Date.parse(value);
   return Number.isNaN(parsed) ? null : parsed;
+}
+
+function normalizeUtcIso(value: string): string {
+  const ms = parseTimestampMs(value);
+  return ms !== null ? DateTime.formatIso(DateTime.makeUnsafe(ms)) : value.trim();
 }
 
 function isExpiredAt(expiresAt: string | null, nowMs: number | null): boolean {
@@ -537,6 +580,31 @@ function rowToPersonalLesson(row: PersonalLessonRow): PersonalLesson {
     sourceThreadIds: [...parseJsonStringArray(row.source_thread_ids_json)],
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function sanitizeRecallPromptSnippet(raw: string | null | undefined): string {
+  if (!raw) {
+    return "";
+  }
+  const collapsed = sanitizePersonalText(raw).text.replace(/\s+/g, " ").trim();
+  if (collapsed.length <= MAX_LESSON_RECALL_PROMPT_CHARS) {
+    return collapsed;
+  }
+  return `${collapsed.slice(0, MAX_LESSON_RECALL_PROMPT_CHARS - 1).trimEnd()}…`;
+}
+
+function rowToPersonalLessonRecall(row: PersonalLessonRecallRow): PersonalLessonRecallRecord {
+  const matchedLessonIds = [...parseJsonStringArray(row.matched_lesson_ids_json)];
+  return {
+    id: Number(row.id),
+    threadId: row.thread_id,
+    scope: normalizeMemoryScope(row.scope),
+    promptSnippet: row.prompt_snippet ?? "",
+    matchedLessonIds,
+    matchedCount: Math.max(0, Math.trunc(row.matched_count ?? matchedLessonIds.length)),
+    activeCandidateCount: Math.max(0, Math.trunc(row.active_candidate_count ?? 0)),
+    createdAt: row.created_at,
   };
 }
 
@@ -1119,6 +1187,23 @@ function initializeSchema(db: NodeSqlite.DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS idx_personal_lessons_status_hits_updated
       ON personal_lessons (status, hit_count, updated_at);
+
+    CREATE TABLE IF NOT EXISTS personal_lesson_recalls (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      thread_id TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      prompt_snippet TEXT NOT NULL DEFAULT '',
+      matched_lesson_ids_json TEXT NOT NULL DEFAULT '[]',
+      matched_count INTEGER NOT NULL DEFAULT 0,
+      active_candidate_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_personal_lesson_recalls_created_at
+      ON personal_lesson_recalls (created_at DESC);
+
+    CREATE INDEX IF NOT EXISTS idx_personal_lesson_recalls_scope_created_at
+      ON personal_lesson_recalls (scope, created_at DESC);
   `);
 }
 
@@ -2401,6 +2486,263 @@ export function createPersonalTaskDb(dbPath: string): PersonalTaskDb {
     return ids;
   };
 
+  const pruneLessonRecalls = (cutoffIso: string, maxRows = MAX_LESSON_RECALL_ROWS): number => {
+    const conn = ensureDb();
+    const normalizedCutoffIso = normalizeUtcIso(cutoffIso);
+    const ttlResult = conn
+      .prepare("DELETE FROM personal_lesson_recalls WHERE created_at < ?")
+      .run(normalizedCutoffIso);
+    const normalizedMaxRows = Number.isFinite(maxRows)
+      ? Math.max(0, Math.trunc(maxRows))
+      : MAX_LESSON_RECALL_ROWS;
+    const capResult = conn
+      .prepare(
+        `
+        DELETE FROM personal_lesson_recalls
+        WHERE id NOT IN (
+          SELECT id FROM personal_lesson_recalls
+          ORDER BY created_at DESC, id DESC
+          LIMIT ?
+        )
+      `,
+      )
+      .run(normalizedMaxRows);
+    return Number(ttlResult.changes) + Number(capResult.changes);
+  };
+
+  const recordLessonRecall = (
+    input: PersonalLessonRecallInput,
+    nowIso: string,
+  ): PersonalLessonRecallRecord => {
+    const conn = ensureDb();
+    const normalizedNowIso = normalizeUtcIso(nowIso);
+    const threadId = input.threadId.trim();
+    const scope = normalizeMemoryScope(input.scope);
+    const promptSnippet = sanitizeRecallPromptSnippet(input.promptSnippet);
+    const matchedLessonIds = dedupeStrings(input.matchedLessonIds);
+    const matchedCount = matchedLessonIds.length;
+    const activeCandidateCount = Math.max(0, Math.trunc(input.activeCandidateCount));
+
+    const result = conn
+      .prepare(
+        `
+        INSERT INTO personal_lesson_recalls (
+          thread_id,
+          scope,
+          prompt_snippet,
+          matched_lesson_ids_json,
+          matched_count,
+          active_candidate_count,
+          created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `,
+      )
+      .run(
+        threadId,
+        scope,
+        promptSnippet,
+        JSON.stringify(matchedLessonIds),
+        matchedCount,
+        activeCandidateCount,
+        normalizedNowIso,
+      );
+
+    const id = Number(result.lastInsertRowid);
+    if (id % LESSON_RECALL_PRUNE_INTERVAL === 0) {
+      const nowMs = parseTimestampMs(normalizedNowIso);
+      if (nowMs !== null) {
+        const cutoffIso = DateTime.formatIso(
+          DateTime.makeUnsafe(nowMs - LESSON_RECALL_RETENTION_DAYS * 24 * 60 * 60 * 1000),
+        );
+        pruneLessonRecalls(cutoffIso);
+      }
+    }
+
+    return {
+      id,
+      threadId,
+      scope,
+      promptSnippet,
+      matchedLessonIds,
+      matchedCount,
+      activeCandidateCount,
+      createdAt: normalizedNowIso,
+    };
+  };
+
+  const listLessonRecalls = (
+    filter?: PersonalLessonRecallListFilter,
+  ): ReadonlyArray<PersonalLessonRecallRecord> => {
+    const where: Array<string> = [];
+    const params: Array<NodeSqlite.SQLInputValue> = [];
+
+    const rawScope = filter?.scope?.trim() ?? "";
+    if (rawScope.length > 0 && rawScope !== "*" && rawScope.toLowerCase() !== "all") {
+      where.push("scope = ?");
+      params.push(normalizeMemoryScope(rawScope));
+    }
+
+    if (filter?.matchedOnly === true) {
+      where.push("matched_count > 0");
+    }
+
+    if (filter?.sinceIso !== undefined && filter.sinceIso.trim().length > 0) {
+      where.push("created_at >= ?");
+      params.push(normalizeUtcIso(filter.sinceIso));
+    }
+
+    const limit =
+      filter?.limit !== undefined && Number.isFinite(filter.limit)
+        ? Math.max(1, Math.min(MAX_LESSON_RECALL_LIST_LIMIT, Math.trunc(filter.limit)))
+        : DEFAULT_LESSON_RECALL_LIMIT;
+    params.push(limit);
+
+    const whereClause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const rows = ensureDb()
+      .prepare(
+        `
+        SELECT * FROM personal_lesson_recalls
+        ${whereClause}
+        ORDER BY created_at DESC, id DESC
+        LIMIT ?
+      `,
+      )
+      .all(...params) as unknown as Array<PersonalLessonRecallRow>;
+
+    return rows.map(rowToPersonalLessonRecall);
+  };
+
+  const getLessonRecallStats = (
+    windowDays = DEFAULT_LESSON_RECALL_WINDOW_DAYS,
+    nowIso?: string,
+    recentLimit = DEFAULT_LESSON_RECALL_LIMIT,
+    scope?: string | null,
+  ): PersonalLessonRecallSummary => {
+    const normalizedWindowDays = Number.isFinite(windowDays)
+      ? Math.max(1, Math.min(LESSON_RECALL_RETENTION_DAYS, Math.trunc(windowDays)))
+      : DEFAULT_LESSON_RECALL_WINDOW_DAYS;
+    const normalizedRecentLimit = Number.isFinite(recentLimit)
+      ? Math.max(1, Math.min(100, Math.trunc(recentLimit)))
+      : DEFAULT_LESSON_RECALL_LIMIT;
+    const parsedNowMs = parseTimestampMs(nowIso);
+    const resolvedNowMs =
+      parsedNowMs !== null ? parsedNowMs : DateTime.toEpochMillis(DateTime.nowUnsafe());
+    const sinceIso = DateTime.formatIso(
+      DateTime.makeUnsafe(resolvedNowMs - normalizedWindowDays * 24 * 60 * 60 * 1000),
+    );
+
+    const rawScope = scope?.trim() ?? "";
+    const normalizedScope =
+      rawScope.length > 0 && rawScope !== "*" && rawScope.toLowerCase() !== "all"
+        ? normalizeMemoryScope(rawScope)
+        : null;
+
+    const windowRows = (normalizedScope !== null
+      ? ensureDb()
+          .prepare(
+            `
+              SELECT matched_lesson_ids_json, matched_count
+              FROM personal_lesson_recalls
+              WHERE created_at >= ? AND scope = ?
+            `,
+          )
+          .all(sinceIso, normalizedScope)
+      : ensureDb()
+          .prepare(
+            `
+              SELECT matched_lesson_ids_json, matched_count
+              FROM personal_lesson_recalls
+              WHERE created_at >= ?
+            `,
+          )
+          .all(sinceIso)) as unknown as Array<{
+      readonly matched_lesson_ids_json: string;
+      readonly matched_count: number;
+    }>;
+
+    let totalTurns = 0;
+    let matchedTurns = 0;
+    let totalMatches = 0;
+    const windowHitsByLessonId = new Map<string, number>();
+
+    for (const row of windowRows) {
+      totalTurns += 1;
+      const dedupedIds = dedupeStrings(parseJsonStringArray(row.matched_lesson_ids_json));
+      const count = Math.max(0, Math.trunc(row.matched_count ?? 0));
+      if (count > 0 || dedupedIds.length > 0) {
+        matchedTurns += 1;
+        totalMatches += dedupedIds.length > 0 ? dedupedIds.length : count;
+        for (const lessonId of dedupedIds) {
+          windowHitsByLessonId.set(lessonId, (windowHitsByLessonId.get(lessonId) ?? 0) + 1);
+        }
+      }
+    }
+
+    const allLessons =
+      normalizedScope !== null ? listLessons({ scope: normalizedScope }) : listLessons();
+    let activeLessons = 0;
+    let archivedLessons = 0;
+    let zeroHitActiveLessons = 0;
+    const activeTopCandidates: Array<{
+      readonly lesson: PersonalLesson;
+      readonly windowHits: number;
+    }> = [];
+
+    for (const lesson of allLessons) {
+      if (lesson.status === "active") {
+        activeLessons += 1;
+        if (lesson.hitCount === 0) {
+          zeroHitActiveLessons += 1;
+        }
+        const windowHits = windowHitsByLessonId.get(lesson.id) ?? 0;
+        if (windowHits > 0) {
+          activeTopCandidates.push({ lesson, windowHits });
+        }
+      } else {
+        archivedLessons += 1;
+      }
+    }
+
+    activeTopCandidates.sort((a, b) => {
+      if (b.windowHits !== a.windowHits) return b.windowHits - a.windowHits;
+      if (b.lesson.hitCount !== a.lesson.hitCount) return b.lesson.hitCount - a.lesson.hitCount;
+      const updatedCmp = b.lesson.updatedAt.localeCompare(a.lesson.updatedAt);
+      if (updatedCmp !== 0) return updatedCmp;
+      return a.lesson.id.localeCompare(b.lesson.id);
+    });
+
+    const topLessons: ReadonlyArray<PersonalLessonRecallTopLesson> = activeTopCandidates
+      .slice(0, TOP_RECALLED_LESSONS_LIMIT)
+      .map(({ lesson, windowHits }) => ({
+        id: lesson.id,
+        scope: lesson.scope,
+        title: lesson.title,
+        hitCount: lesson.hitCount,
+        windowHits,
+        status: lesson.status,
+      }));
+
+    const recentRecalls = listLessonRecalls({
+      ...(normalizedScope !== null ? { scope: normalizedScope } : {}),
+      matchedOnly: true,
+      sinceIso,
+      limit: normalizedRecentLimit,
+    });
+
+    return {
+      windowDays: normalizedWindowDays,
+      totalTurns,
+      matchedTurns,
+      hitRate: totalTurns === 0 ? 0 : matchedTurns / totalTurns,
+      totalMatches,
+      activeLessons,
+      archivedLessons,
+      zeroHitActiveLessons,
+      topLessons,
+      recentRecalls,
+    };
+  };
+
   const getKv = (key: string): string | null => {
     const row = ensureDb().prepare("SELECT value FROM personal_kv WHERE key = ?").get(key) as
       | KvRow
@@ -2500,6 +2842,10 @@ export function createPersonalTaskDb(dbPath: string): PersonalTaskDb {
     deleteLesson,
     recordLessonHits,
     archiveStaleZeroHitLessons,
+    recordLessonRecall,
+    listLessonRecalls,
+    getLessonRecallStats,
+    pruneLessonRecalls,
     runInTransaction,
     getKv,
     setKv,

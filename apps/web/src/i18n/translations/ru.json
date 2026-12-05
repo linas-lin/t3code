@@ -14080,6 +14080,91 @@
   "4fc630d6b2bf647f": "Restore",
   "6d9005cd66f9fbf1": "Confirm delete",
   "aba29e77e52bca46": "Delete",
+  "9e8ea943dafffb44": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "d recall: ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "% (",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    "/",
+    {
+      "i": 4,
+      "v": "v"
+    },
+    " turns)"
+  ],
+  "88d77c1fd5d1b257": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "d recall: 0 turns"
+  ],
+  "79c2c0572a9f7640": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " active · ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " archived"
+  ],
+  "90032c65a421ef3c": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " zero-hit"
+  ],
+  "fad4a66cd75f1896": [
+    "Recent recalls (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "cdd30fd02af8c1a3": [
+    "Top recalled (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "d):"
+  ],
+  "c143c49e7854aa82": [
+    "No matched recalls in the last ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " days."
+  ],
+  "367fa829a25b69b4": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "/",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "matched"
+  ],
   "7b8b4e17932cde19": "Loading cognition...",
   "06ff3d38c38449cc": "Cognition snapshot unavailable",
   "2e56476da69652f1": "Personal Agent memory could not be loaded right now. Try reloading to fetch the latest profile, guardrails, and lessons.",

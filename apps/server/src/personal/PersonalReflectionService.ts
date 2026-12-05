@@ -85,9 +85,22 @@ const DEFAULT_INITIAL_DELAY_MS = 2 * 60 * 1000;
 const DEFAULT_INCREMENTAL_INTERVAL_MS = 3 * 60 * 60 * 1000;
 const DEFAULT_DAILY_COMPACT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const LESSON_RECALL_PRUNE_DAYS = 30;
 
 const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/g;
 const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+function formatLessonDeltaSummary(counts: {
+  readonly added: number;
+  readonly updated: number;
+  readonly archived: number;
+}): string | null {
+  const parts: Array<string> = [];
+  if (counts.added > 0) parts.push(`新增 ${counts.added} 条经验`);
+  if (counts.updated > 0) parts.push(`更新 ${counts.updated} 条经验`);
+  if (counts.archived > 0) parts.push(`归档 ${counts.archived} 条经验`);
+  return parts.length > 0 ? parts.join("、") : null;
+}
 
 function estimateTokens(text: string): number {
   if (!text || text.length === 0) {
@@ -546,6 +559,9 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
             scannedThreads,
             reflectedThreads: reflectedThreadIds.length,
             updatedFiles: [],
+            lessonsAdded: 0,
+            lessonsUpdated: 0,
+            lessonsArchived: 0,
           }),
           refsJson:
             reflectedThreadIds.length === 1
@@ -619,7 +635,26 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
     const changedFiles = applied.updatedFiles
       .filter((filePath) => path.basename(filePath) !== "state.json")
       .map((filePath) => path.basename(filePath));
-    const activityOutcome: PersonalActivityOutcome = changedFiles.length > 0 ? "acted" : "noop";
+    const {
+      added: lessonsAdded,
+      updated: lessonsUpdated,
+      archived: lessonsArchived,
+    } = applied.lessonCounts;
+    const lessonDeltaText = formatLessonDeltaSummary(applied.lessonCounts);
+    const activityOutcome: PersonalActivityOutcome =
+      changedFiles.length > 0 || lessonsAdded > 0 || lessonsUpdated > 0 || lessonsArchived > 0
+        ? "acted"
+        : "noop";
+    const fallbackIncrementalSummary =
+      activityOutcome === "acted"
+        ? [
+            `已反思 ${reflectedThreadIds.length} 个会话`,
+            lessonDeltaText,
+            changedFiles.length > 0 ? `更新 ${changedFiles.join("、")}` : null,
+          ]
+            .filter((part): part is string => part !== null)
+            .join("，") + "。"
+        : `已反思 ${reflectedThreadIds.length} 个会话，未发现需沉淀的新长期记忆或待办。`;
     yield* memory
       .recordActivity({
         kind: "reflection",
@@ -628,11 +663,7 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
           activityOutcome === "acted"
             ? `增量记忆反思：更新 ${changedFiles.length} 个文件`
             : "增量记忆反思：审查后无需更新",
-        summary:
-          parsed.summary ??
-          (activityOutcome === "acted"
-            ? `已反思 ${reflectedThreadIds.length} 个会话并更新 ${changedFiles.join("、")}。`
-            : `已反思 ${reflectedThreadIds.length} 个会话，未发现需沉淀的新长期记忆或待办。`),
+        summary: parsed.summary ?? fallbackIncrementalSummary,
         reason:
           parsed.reason ??
           (hasLookback
@@ -644,6 +675,9 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
           scannedThreads,
           reflectedThreads: reflectedThreadIds.length,
           updatedFiles: changedFiles,
+          lessonsAdded,
+          lessonsUpdated,
+          lessonsArchived,
         }),
         refsJson:
           reflectedThreadIds.length === 1
@@ -673,7 +707,11 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
     nowIso: string,
     startedMs: number,
   ): Effect.fn.Return<ReflectionRunResult, PersonalReflectionError> {
-    // Step 1 (deterministic, 0 tokens): auto-archive stale zero-hit active lessons (> 45 days).
+    // Step 1 (deterministic, 0 tokens): prune old recall telemetry (> 30d) and auto-archive stale zero-hit active lessons (> 45d).
+    const recallCutoffMs = DateTime.toEpochMillis(now) - LESSON_RECALL_PRUNE_DAYS * DAY_MS;
+    const recallCutoffIso = DateTime.formatIso(DateTime.makeUnsafe(recallCutoffMs));
+    yield* memory.pruneLessonRecalls(recallCutoffIso).pipe(Effect.ignore);
+
     const staleCutoffMs = DateTime.toEpochMillis(now) - STALE_ZERO_HIT_LESSON_DAYS * DAY_MS;
     const staleCutoffIso = DateTime.formatIso(DateTime.makeUnsafe(staleCutoffMs));
     const staleArchivedIds = yield* memory
@@ -780,6 +818,9 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
                 scannedThreads: 0,
                 reflectedThreads: 0,
                 updatedFiles: changedFiles,
+                lessonsAdded: 0,
+                lessonsUpdated: 0,
+                lessonsArchived: 0,
                 staleArchivedCount: 0,
                 compactedScopes: [],
               }),
@@ -850,6 +891,9 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
             scannedThreads: 0,
             reflectedThreads: 0,
             updatedFiles: changedFiles,
+            lessonsAdded: 0,
+            lessonsUpdated: 0,
+            lessonsArchived: 0,
             staleArchivedCount: staleArchivedIds.length,
             compactedScopes: [],
           }),
@@ -1059,6 +1103,9 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
             scannedThreads: 0,
             reflectedThreads: 0,
             updatedFiles: [],
+            lessonsAdded: 0,
+            lessonsUpdated: 0,
+            lessonsArchived: 0,
             staleArchivedCount: 0,
             compactedScopes,
           }),
@@ -1132,8 +1179,20 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
     const changedFiles = allUpdatedFiles
       .filter((filePath) => path.basename(filePath) !== "state.json")
       .map((filePath) => path.basename(filePath));
+    const {
+      added: lessonsAdded,
+      updated: lessonsUpdated,
+      archived: lessonsArchived,
+    } = applied.lessonCounts;
+    const lessonDeltaText = formatLessonDeltaSummary(applied.lessonCounts);
     const activityOutcome: PersonalActivityOutcome =
-      changedFiles.length > 0 || staleArchivedIds.length > 0 ? "acted" : "noop";
+      changedFiles.length > 0 ||
+      staleArchivedIds.length > 0 ||
+      lessonsAdded > 0 ||
+      lessonsUpdated > 0 ||
+      lessonsArchived > 0
+        ? "acted"
+        : "noop";
     const summaryText =
       summaries.length > 0
         ? summaries.join("；")
@@ -1142,6 +1201,7 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
               staleArchivedIds.length > 0
                 ? `自动归档 ${staleArchivedIds.length} 条长期未命中经验`
                 : null,
+              lessonDeltaText,
               changedFiles.length > 0 ? `更新了 ${changedFiles.join("、")}` : null,
             ]
               .filter((part): part is string => part !== null)
@@ -1164,6 +1224,9 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
           scannedThreads: 0,
           reflectedThreads: 0,
           updatedFiles: changedFiles,
+          lessonsAdded,
+          lessonsUpdated,
+          lessonsArchived,
           staleArchivedCount: staleArchivedIds.length,
           compactedScopes,
         }),

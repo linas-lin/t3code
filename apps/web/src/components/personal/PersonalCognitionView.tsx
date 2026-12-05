@@ -2,11 +2,14 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import type { Element as HastElement } from "hast";
 import type { Components } from "hast-util-to-jsx-runtime";
 import {
+  ActivityIcon,
   AlertCircleIcon,
   ArchiveIcon,
   ArchiveRestoreIcon,
   BookOpenIcon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   ClockIcon,
   Code2Icon,
   EyeIcon,
@@ -23,7 +26,7 @@ import {
   UserIcon,
   XIcon,
 } from "lucide-react";
-import { type ComponentProps, useState } from "react";
+import { type ComponentProps, useEffect, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
 import {
@@ -44,6 +47,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import type {
   PersonalLesson,
   PersonalLessonPatchInput,
+  PersonalLessonRecallSummary,
   PersonalLessonStatus,
   PersonalNoteTarget,
   PersonalOverviewMemory,
@@ -73,6 +77,7 @@ export interface PersonalCognitionAddRequest {
 
 export interface PersonalCognitionViewProps {
   readonly memory: PersonalOverviewMemory | null;
+  readonly lessonStats?: PersonalLessonRecallSummary | null;
   readonly loading?: boolean;
   readonly onRetry?: () => void;
   readonly timestampFormat: "locale" | "12-hour" | "24-hour";
@@ -616,10 +621,12 @@ function LessonItemCard({
 
 function StructuredLessonCard({
   lesson,
+  focused = false,
   onUpdateLesson,
   onDeleteLesson,
 }: {
   readonly lesson: PersonalLesson;
+  readonly focused?: boolean;
   readonly onUpdateLesson?:
     | ((id: string, patch: PersonalLessonPatchInput) => Promise<void> | void)
     | undefined;
@@ -781,11 +788,13 @@ function StructuredLessonCard({
     <article
       data-slot="structured-lesson-card"
       data-lesson-id={lesson.id}
+      data-focused={focused ? "true" : undefined}
       className={cn(
-        "rounded-lg border px-3.5 py-3",
+        "rounded-lg border px-3.5 py-3 transition-colors",
         lesson.status === "archived"
           ? "border-border/40 bg-muted/25 opacity-90"
           : "border-border/50 bg-background/50",
+        focused && "border-primary/60 bg-primary/5 ring-2 ring-primary/40",
       )}
     >
       <div className="mb-1.5 flex flex-wrap items-start justify-between gap-2">
@@ -900,8 +909,214 @@ function StructuredLessonCard({
   );
 }
 
+function LessonRecallEffectivenessPanel({
+  stats,
+  lessonById,
+  timestampFormat,
+  expanded,
+  onToggleExpanded,
+  onSelectLesson,
+}: {
+  readonly stats: PersonalLessonRecallSummary;
+  readonly lessonById: ReadonlyMap<string, PersonalLesson>;
+  readonly timestampFormat: "locale" | "12-hour" | "24-hour";
+  readonly expanded: boolean;
+  readonly onToggleExpanded: () => void;
+  readonly onSelectLesson: (lessonId: string) => void;
+}) {
+  const hitRatePct = Math.round(stats.hitRate * 100);
+  const topWithHits = stats.topLessons.filter((item) => item.windowHits > 0);
+
+  return (
+    <div
+      data-slot="cognition-lesson-effectiveness"
+      className="mt-3 rounded-lg border border-border/50 bg-background/40 px-3 py-2 text-xs"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+            <ActivityIcon className="size-3.5 shrink-0 text-primary/80" />
+            {stats.totalTurns > 0 ? (
+              <span className="tabular-nums">
+                <T>
+                  <Var>{stats.windowDays}</Var>d recall: <Var>{hitRatePct}</Var>% (
+                  <Var>{stats.matchedTurns}</Var>/<Var>{stats.totalTurns}</Var> turns)
+                </T>
+              </span>
+            ) : (
+              <span className="tabular-nums">
+                <T>
+                  <Var>{stats.windowDays}</Var>d recall: 0 turns
+                </T>
+              </span>
+            )}
+          </span>
+          <span className="tabular-nums">
+            <T>
+              <Var>{stats.activeLessons}</Var> active · <Var>{stats.archivedLessons}</Var> archived
+            </T>
+          </span>
+          {stats.zeroHitActiveLessons > 0 ? (
+            <Badge variant="outline" size="sm">
+              <span className="tabular-nums text-muted-foreground">
+                <T>
+                  <Var>{stats.zeroHitActiveLessons}</Var> zero-hit
+                </T>
+              </span>
+            </Badge>
+          ) : null}
+        </div>
+
+        <Button
+          size="xs"
+          variant="ghost"
+          aria-expanded={expanded}
+          onClick={onToggleExpanded}
+          data-slot="cognition-recent-recalls-toggle"
+        >
+          <span className="tabular-nums">
+            <T>
+              Recent recalls (<Var>{stats.recentRecalls.length}</Var>)
+            </T>
+          </span>
+          {expanded ? (
+            <ChevronUpIcon className="size-3.5" />
+          ) : (
+            <ChevronDownIcon className="size-3.5" />
+          )}
+        </Button>
+      </div>
+
+      {expanded ? (
+        <div
+          data-slot="cognition-recent-recalls"
+          className="mt-2.5 space-y-2.5 border-t border-border/50 pt-2.5"
+        >
+          {topWithHits.length > 0 ? (
+            <div data-slot="cognition-top-recalled" className="flex flex-wrap items-center gap-1.5">
+              <span className="text-2xs font-medium text-muted-foreground">
+                <T>
+                  Top recalled (<Var>{stats.windowDays}</Var>d):
+                </T>
+              </span>
+              {topWithHits.map((item) =>
+                lessonById.has(item.id) ? (
+                  <Button
+                    key={item.id}
+                    size="xs"
+                    variant="outline"
+                    data-slot="cognition-top-lesson-chip"
+                    data-lesson-id={item.id}
+                    onClick={() => onSelectLesson(item.id)}
+                  >
+                    <span className="max-w-44 truncate">{item.title}</span>
+                    <span className="ms-1 text-2xs text-muted-foreground tabular-nums">
+                      ×{item.windowHits}
+                    </span>
+                  </Button>
+                ) : (
+                  <Badge
+                    key={item.id}
+                    variant="outline"
+                    size="sm"
+                    data-slot="cognition-top-lesson-deleted"
+                    data-lesson-id={item.id}
+                  >
+                    <span className="max-w-44 truncate text-muted-foreground line-through opacity-70">
+                      {item.title}
+                    </span>
+                    <span className="ms-1 text-2xs text-muted-foreground tabular-nums opacity-70">
+                      ×{item.windowHits}
+                    </span>
+                  </Badge>
+                ),
+              )}
+            </div>
+          ) : null}
+
+          {stats.recentRecalls.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              <T>
+                No matched recalls in the last <Var>{stats.windowDays}</Var> days.
+              </T>
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {stats.recentRecalls.map((recall) => (
+                <div
+                  key={recall.id}
+                  data-slot="cognition-recall-row"
+                  className="rounded-md border border-border/40 bg-card/50 px-2.5 py-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="secondary" size="sm">
+                        <span className="font-mono">{recall.scope}</span>
+                      </Badge>
+                      <MemoryTimestampValue
+                        iso={recall.createdAt}
+                        timestampFormat={timestampFormat}
+                      />
+                    </div>
+                    <span className="tabular-nums">
+                      <T>
+                        <Var>{recall.matchedCount}</Var>/<Var>{recall.activeCandidateCount}</Var>{" "}
+                        matched
+                      </T>
+                    </span>
+                  </div>
+                  {recall.promptSnippet.trim().length > 0 ? (
+                    <p className="mt-1 line-clamp-2 break-words text-xs text-foreground/85">
+                      {recall.promptSnippet}
+                    </p>
+                  ) : null}
+                  {recall.matchedLessonIds.length > 0 ? (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                      {recall.matchedLessonIds.map((lessonId) => {
+                        const matchedLesson = lessonById.get(lessonId);
+                        if (!matchedLesson) {
+                          return (
+                            <Badge
+                              key={lessonId}
+                              variant="outline"
+                              size="sm"
+                              data-slot="cognition-recall-lesson-deleted"
+                              data-lesson-id={lessonId}
+                            >
+                              <span className="max-w-52 truncate font-mono text-2xs text-muted-foreground line-through opacity-70">
+                                {lessonId}
+                              </span>
+                            </Badge>
+                          );
+                        }
+                        return (
+                          <Button
+                            key={lessonId}
+                            size="xs"
+                            variant="outline"
+                            data-slot="cognition-recall-lesson-chip"
+                            data-lesson-id={lessonId}
+                            onClick={() => onSelectLesson(lessonId)}
+                          >
+                            <span className="max-w-52 truncate">{matchedLesson.title}</span>
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function PersonalCognitionView({
   memory,
+  lessonStats = null,
   loading = false,
   onRetry,
   timestampFormat,
@@ -921,6 +1136,12 @@ export function PersonalCognitionView({
   const [internalViewMode, setInternalViewMode] = useState<CognitionViewMode>("reader");
   const [internalSelectedScope, setInternalSelectedScope] = useState<string>("global");
   const [lessonStatusFilter, setLessonStatusFilter] = useState<PersonalLessonStatus>("active");
+  const [showRecentRecalls, setShowRecentRecalls] = useState(false);
+  const [focusedLesson, setFocusedLesson] = useState<{
+    readonly id: string;
+    readonly seq: number;
+  } | null>(null);
+  const lessonsSectionRef = useRef<HTMLElement | null>(null);
 
   const searchQuery = controlledSearchQuery ?? internalSearchQuery;
   const setSearchQuery = onSearchQueryChange ?? setInternalSearchQuery;
@@ -928,6 +1149,41 @@ export function PersonalCognitionView({
   const setViewMode = onViewModeChange ?? setInternalViewMode;
   const selectedScope = controlledSelectedScope ?? internalSelectedScope;
   const setSelectedScope = onSelectedScopeChange ?? setInternalSelectedScope;
+
+  const handleUserSearchChange = (nextQuery: string) => {
+    setFocusedLesson(null);
+    setSearchQuery(nextQuery);
+  };
+  const handleUserScopeChange = (nextScope: string) => {
+    setFocusedLesson(null);
+    setSelectedScope(nextScope);
+  };
+  const handleUserStatusChange = (nextStatus: PersonalLessonStatus) => {
+    setFocusedLesson(null);
+    setLessonStatusFilter(nextStatus);
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the jumped-to lesson card DOM node into view
+  useEffect(() => {
+    if (!focusedLesson) {
+      return;
+    }
+    const container = lessonsSectionRef.current;
+    if (!container) {
+      return;
+    }
+    const cards = container.querySelectorAll<HTMLElement>(
+      '[data-slot="structured-lesson-card"][data-lesson-id]',
+    );
+    for (const card of cards) {
+      if (card.dataset.lessonId === focusedLesson.id) {
+        if (typeof card.scrollIntoView === "function") {
+          card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+        break;
+      }
+    }
+  }, [focusedLesson]);
 
   if (loading && memory === null) {
     return (
@@ -1056,6 +1312,22 @@ export function PersonalCognitionView({
     filtered.guardrailsDescriptionMatched;
   const showLessonsCard = !filtered.isFiltering || hasAnyLessonMatches;
 
+  const lessonById = new Map<string, PersonalLesson>(
+    (memory.lessonItems ?? []).map((lesson) => [lesson.id, lesson] as const),
+  );
+  const handleSelectRecalledLesson = (lessonId: string) => {
+    const target = lessonById.get(lessonId);
+    if (!target) {
+      return;
+    }
+    if (searchQuery.trim().length > 0) {
+      setSearchQuery("");
+    }
+    setSelectedScope(target.scope);
+    setLessonStatusFilter(target.status);
+    setFocusedLesson((prev) => ({ id: lessonId, seq: (prev?.seq ?? 0) + 1 }));
+  };
+
   return (
     <div className="space-y-4" data-slot="personal-cognition-view">
       {/* Metadata Strip */}
@@ -1107,7 +1379,7 @@ export function PersonalCognitionView({
                 size="sm"
                 type="search"
                 value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
+                onChange={(event) => handleUserSearchChange(event.target.value)}
                 placeholder={gt`Search profile, guardrails, and lessons...`}
                 aria-label={gt`Search cognition`}
               />
@@ -1116,7 +1388,7 @@ export function PersonalCognitionView({
                   <Button
                     size="icon-xs"
                     variant="ghost"
-                    onClick={() => setSearchQuery("")}
+                    onClick={() => handleUserSearchChange("")}
                     aria-label={gt`Clear search`}
                   >
                     <XIcon className="size-3.5" />
@@ -1295,7 +1567,7 @@ export function PersonalCognitionView({
                         variant={isSelected ? "default" : "outline"}
                         role="tab"
                         aria-selected={isSelected}
-                        onClick={() => setSelectedScope(lessonDoc.scope)}
+                        onClick={() => handleUserScopeChange(lessonDoc.scope)}
                       >
                         <span className="font-mono">{lessonDoc.scope}</span>
                         <span className="ms-1 text-2xs opacity-75 tabular-nums">
@@ -1339,7 +1611,7 @@ export function PersonalCognitionView({
                     </T>
                   </EmptyDescription>
                 </EmptyHeader>
-                <Button size="sm" variant="outline" onClick={() => setSearchQuery("")}>
+                <Button size="sm" variant="outline" onClick={() => handleUserSearchChange("")}>
                   <T>Clear search</T>
                 </Button>
               </Empty>
@@ -1511,6 +1783,7 @@ export function PersonalCognitionView({
               {/* Lessons by Scope Card */}
               {showLessonsCard ? (
                 <section
+                  ref={lessonsSectionRef}
                   data-slot="cognition-lessons-card"
                   className="rounded-xl border border-border/60 bg-card/60 p-4"
                 >
@@ -1531,7 +1804,7 @@ export function PersonalCognitionView({
                           onValueChange={(values) => {
                             const next = values[0];
                             if (next === "active" || next === "archived") {
-                              setLessonStatusFilter(next);
+                              handleUserStatusChange(next);
                             }
                           }}
                           aria-label={gt`Lesson status filter`}
@@ -1571,6 +1844,17 @@ export function PersonalCognitionView({
                     </div>
                   </div>
 
+                  {lessonStats ? (
+                    <LessonRecallEffectivenessPanel
+                      stats={lessonStats}
+                      lessonById={lessonById}
+                      timestampFormat={timestampFormat}
+                      expanded={showRecentRecalls}
+                      onToggleExpanded={() => setShowRecentRecalls((prev) => !prev)}
+                      onSelectLesson={handleSelectRecalledLesson}
+                    />
+                  ) : null}
+
                   {hasStructuredLessons && structuredLessons ? (
                     structuredLessons.scopes.length === 0 ? (
                       <p className="mt-3 text-xs text-muted-foreground">
@@ -1605,7 +1889,7 @@ export function PersonalCognitionView({
                                 }
                                 role="tab"
                                 aria-selected={isSelected}
-                                onClick={() => setSelectedScope(group.scope)}
+                                onClick={() => handleUserScopeChange(group.scope)}
                               >
                                 <span className="font-mono">{group.scope}</span>
                                 <span className="ms-1 text-2xs opacity-75 tabular-nums">
@@ -1625,6 +1909,7 @@ export function PersonalCognitionView({
                                 <StructuredLessonCard
                                   key={lesson.id}
                                   lesson={lesson}
+                                  focused={focusedLesson?.id === lesson.id}
                                   onUpdateLesson={onUpdateLesson}
                                   onDeleteLesson={onDeleteLesson}
                                 />
@@ -1646,7 +1931,7 @@ export function PersonalCognitionView({
                                       key={group.scope}
                                       size="xs"
                                       variant="outline"
-                                      onClick={() => setSelectedScope(group.scope)}
+                                      onClick={() => handleUserScopeChange(group.scope)}
                                     >
                                       <span className="font-mono">{group.scope}</span>
                                       <span className="ms-1 text-2xs opacity-75 tabular-nums">
@@ -1663,7 +1948,7 @@ export function PersonalCognitionView({
                                   <Button
                                     size="xs"
                                     variant="outline"
-                                    onClick={() => setLessonStatusFilter(oppositeLessonStatus)}
+                                    onClick={() => handleUserStatusChange(oppositeLessonStatus)}
                                   >
                                     {oppositeLessonStatus === "archived" ? (
                                       <T>
@@ -1713,7 +1998,7 @@ export function PersonalCognitionView({
                               }
                               role="tab"
                               aria-selected={isSelected}
-                              onClick={() => setSelectedScope(entry.document.scope)}
+                              onClick={() => handleUserScopeChange(entry.document.scope)}
                             >
                               <span className="font-mono">{entry.document.scope}</span>
                               <span className="ms-1 text-2xs opacity-75 tabular-nums">
@@ -1749,7 +2034,7 @@ export function PersonalCognitionView({
                                       key={entry.document.scope}
                                       size="xs"
                                       variant="outline"
-                                      onClick={() => setSelectedScope(entry.document.scope)}
+                                      onClick={() => handleUserScopeChange(entry.document.scope)}
                                     >
                                       <span className="font-mono">{entry.document.scope}</span>
                                       <span className="ms-1 text-2xs opacity-75 tabular-nums">

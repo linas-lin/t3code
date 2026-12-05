@@ -1,3 +1,4 @@
+import * as NodeSqlite from "node:sqlite";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
@@ -912,6 +913,338 @@ describe("personalTaskDb", () => {
         ).toThrow("simulated failure");
         expect(db.getKv("tx_rolled_back")).toBeNull();
         expect(db.listLessons().some((l) => l.title === "Should roll back")).toBe(false);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "supports personal_lesson_recalls recording, secret sanitization, filtering, 7d effectiveness stats, and 30-day pruning",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-personal-recalls-db-" });
+        const db = createPersonalTaskDb(path.join(dir, "personal.db"));
+        yield* Effect.addFinalizer(() => Effect.sync(() => db.close()));
+
+        const nowIso = "2026-11-26T12:00:00.000Z";
+        const secret = "ghp_1234567890abcdef1234567890abcdef1234";
+
+        const l1 = db.upsertLesson(
+          {
+            scope: "t3code",
+            title: "SQLite WAL rule",
+            body: "Always close SQLite handles cleanly.",
+            keywords: ["sqlite", "wal"],
+          },
+          "2026-11-20T10:00:00.000Z",
+        );
+        const l2 = db.upsertLesson(
+          {
+            scope: "global",
+            title: "Use rg over grep",
+            body: "Prefer ripgrep for fast searches.",
+            keywords: ["rg", "search"],
+          },
+          "2026-11-20T10:00:00.000Z",
+        );
+        const l3 = db.upsertLesson(
+          {
+            scope: "t3code",
+            title: "Zero hit active lesson",
+            body: "Never matched yet.",
+            keywords: ["unused"],
+          },
+          "2026-11-20T10:00:00.000Z",
+        );
+        const lArch = db.upsertLesson(
+          {
+            scope: "global",
+            title: "Archived lesson",
+            body: "Retired.",
+            status: "archived",
+          },
+          "2026-11-20T10:00:00.000Z",
+        );
+
+        // Give l2 higher lifetime hitCount to verify tie-breaking vs windowHits
+        db.recordLessonHits([l2.id], "2026-11-21T10:00:00.000Z");
+        db.recordLessonHits([l2.id], "2026-11-21T11:00:00.000Z");
+        db.recordLessonHits([l1.id], "2026-11-25T10:00:00.000Z");
+        expect(l3.hitCount).toBe(0);
+        expect(lArch.status).toBe("archived");
+
+        // Record an old recall (>30 days ago) that should be excluded from 7d stats and pruned
+        const oldRecall = db.recordLessonRecall(
+          {
+            threadId: "t-old",
+            scope: "t3code",
+            promptSnippet: "Very old prompt outside 30-day window",
+            matchedLessonIds: [l1.id],
+            activeCandidateCount: 3,
+          },
+          "2026-10-15T10:00:00.000Z",
+        );
+
+        // Record recent matched recall with secret + whitespace + >160 chars
+        const longPrompt = `Check   token ${secret}   and SQLite WAL cleanup ${"detail ".repeat(40)}`;
+        const r1 = db.recordLessonRecall(
+          {
+            threadId: "t-1",
+            scope: "T3Code",
+            promptSnippet: longPrompt,
+            matchedLessonIds: [l1.id, l2.id],
+            activeCandidateCount: 3,
+          },
+          "2026-11-25T10:00:00.000Z",
+        );
+        expect(r1.scope).toBe("t3code");
+        expect(r1.promptSnippet).toContain(REDACTED_VALUE);
+        expect(r1.promptSnippet).not.toContain(secret);
+        expect(r1.promptSnippet.length).toBeLessThanOrEqual(160);
+        expect(r1.matchedCount).toBe(2);
+
+        // Second matched recall in window hitting l1 again (l1 has 2 windowHits, l2 has 1)
+        const r2 = db.recordLessonRecall(
+          {
+            threadId: "t-2",
+            scope: "t3code",
+            promptSnippet: "SQLite WAL error on teardown",
+            matchedLessonIds: [l1.id],
+            activeCandidateCount: 3,
+          },
+          "2026-11-26T10:00:00.000Z",
+        );
+
+        // Two unmatched recalls in window (different scopes)
+        db.recordLessonRecall(
+          {
+            threadId: "t-3",
+            scope: "t3code",
+            promptSnippet: "Unrelated question about CSS grid",
+            matchedLessonIds: [],
+            activeCandidateCount: 3,
+          },
+          "2026-11-26T10:30:00.000Z",
+        );
+        db.recordLessonRecall(
+          {
+            threadId: "t-4",
+            scope: "global",
+            promptSnippet: "Another unmatched global prompt",
+            matchedLessonIds: [],
+            activeCandidateCount: 1,
+          },
+          "2026-11-26T11:00:00.000Z",
+        );
+
+        // listLessonRecalls filtering
+        expect(db.listLessonRecalls({ matchedOnly: true }).map((r) => r.id)).toEqual([
+          r2.id,
+          r1.id,
+          oldRecall.id,
+        ]);
+        expect(
+          db.listLessonRecalls({ scope: "global", matchedOnly: false }).map((r) => r.threadId),
+        ).toEqual(["t-4"]);
+        expect(
+          db
+            .listLessonRecalls({
+              sinceIso: "2026-11-20T00:00:00.000Z",
+              matchedOnly: false,
+              limit: 2,
+            })
+            .map((r) => r.threadId),
+        ).toEqual(["t-4", "t-3"]);
+
+        // getLessonRecallStats over 7d window
+        const stats = db.getLessonRecallStats(7, nowIso, 20);
+        expect(stats.windowDays).toBe(7);
+        expect(stats.totalTurns).toBe(4);
+        expect(stats.matchedTurns).toBe(2);
+        expect(stats.hitRate).toBe(0.5);
+        expect(stats.totalMatches).toBe(3);
+        expect(stats.activeLessons).toBe(3);
+        expect(stats.archivedLessons).toBe(1);
+        expect(stats.zeroHitActiveLessons).toBe(1);
+        expect(
+          stats.topLessons.map((item) => ({ id: item.id, windowHits: item.windowHits })),
+        ).toEqual([
+          { id: l1.id, windowHits: 2 },
+          { id: l2.id, windowHits: 1 },
+        ]);
+        expect(stats.recentRecalls.map((r) => r.id)).toEqual([r2.id, r1.id]);
+
+        // pruneLessonRecalls removes rows older than 30 days
+        const pruned = db.pruneLessonRecalls("2026-10-27T12:00:00.000Z");
+        expect(pruned).toBe(1);
+        expect(
+          db.listLessonRecalls({ matchedOnly: false }).some((r) => r.id === oldRecall.id),
+        ).toBe(false);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "dedupes raw matched_lesson_ids_json in stats, normalizes timestamps to UTC, enforces prune max-row cap, and supports scoped stats",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-lesson-recalls-edge-" });
+        const dbPath = path.join(dir, "personal.db");
+        const db = createPersonalTaskDb(dbPath);
+        yield* Effect.addFinalizer(() => Effect.sync(() => db.close()));
+
+        const nowIso = "2026-11-26T12:00:00.000Z";
+        const lA = db.upsertLesson(
+          {
+            scope: "proj-a",
+            title: "Proj A lesson",
+            body: "Proj A rule.",
+            keywords: ["alpha"],
+            source: "user",
+          },
+          "2026-11-20T08:00:00.000Z",
+        );
+        db.upsertLesson(
+          {
+            scope: "proj-a",
+            title: "Proj A zero-hit",
+            body: "Never matched yet.",
+            keywords: ["never"],
+            source: "user",
+          },
+          "2026-11-20T08:01:00.000Z",
+        );
+        db.upsertLesson(
+          {
+            scope: "proj-a",
+            title: "Proj A archived",
+            body: "Archived rule.",
+            keywords: ["old"],
+            source: "user",
+            status: "archived",
+          },
+          "2026-11-20T08:02:00.000Z",
+        );
+        const lB = db.upsertLesson(
+          {
+            scope: "proj-b",
+            title: "Proj B lesson",
+            body: "Proj B rule.",
+            keywords: ["beta"],
+            source: "user",
+          },
+          "2026-11-20T08:03:00.000Z",
+        );
+
+        // Non-UTC offset timestamp is canonicalized to UTC ISO on write & filter
+        const rA1 = db.recordLessonRecall(
+          {
+            threadId: "t-a1",
+            scope: "proj-a",
+            promptSnippet: "Alpha prompt with offset",
+            matchedLessonIds: [lA.id],
+            activeCandidateCount: 2,
+          },
+          "2026-11-26T18:00:00+08:00", // == 2026-11-26T10:00:00.000Z
+        );
+        expect(rA1.createdAt).toBe("2026-11-26T10:00:00.000Z");
+        expect(
+          db
+            .listLessonRecalls({
+              sinceIso: "2026-11-26T18:00:00+08:00",
+              matchedOnly: false,
+            })
+            .map((r) => r.id),
+        ).toEqual([rA1.id]);
+
+        // Unmatched turn in proj-a and matched turn in proj-b
+        const rA2 = db.recordLessonRecall(
+          {
+            threadId: "t-a2",
+            scope: "proj-a",
+            promptSnippet: "Unmatched alpha turn",
+            matchedLessonIds: [],
+            activeCandidateCount: 2,
+          },
+          "2026-11-26T10:30:00.000Z",
+        );
+        const rB1 = db.recordLessonRecall(
+          {
+            threadId: "t-b1",
+            scope: "proj-b",
+            promptSnippet: "Beta prompt",
+            matchedLessonIds: [lB.id],
+            activeCandidateCount: 1,
+          },
+          "2026-11-26T11:00:00.000Z",
+        );
+
+        // Inject a malformed duplicate matched_lesson_ids_json row directly in SQLite to test defense-in-depth dedupe
+        const rawConn = new NodeSqlite.DatabaseSync(dbPath);
+        try {
+          rawConn
+            .prepare(
+              `
+              INSERT INTO personal_lesson_recalls (
+                thread_id, scope, prompt_snippet, matched_lesson_ids_json,
+                matched_count, active_candidate_count, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            `,
+            )
+            .run(
+              "t-a-dup",
+              "proj-a",
+              "Duplicate IDs row",
+              JSON.stringify([lA.id, lA.id]),
+              2,
+              2,
+              "2026-11-26T11:30:00.000Z",
+            );
+        } finally {
+          rawConn.close();
+        }
+
+        // Scoped stats for proj-a: 3 turns (rA1, rA2, t-a-dup), 2 matched, lA windowHits = 2 (deduped from 3)
+        const scopedStats = db.getLessonRecallStats(7, nowIso, 20, "proj-a");
+        expect(scopedStats.totalTurns).toBe(3);
+        expect(scopedStats.matchedTurns).toBe(2);
+        expect(scopedStats.totalMatches).toBe(2);
+        expect(scopedStats.activeLessons).toBe(2);
+        expect(scopedStats.archivedLessons).toBe(1);
+        expect(scopedStats.zeroHitActiveLessons).toBe(2);
+        expect(scopedStats.topLessons.map((t) => ({ id: t.id, windowHits: t.windowHits }))).toEqual(
+          [{ id: lA.id, windowHits: 2 }],
+        );
+        expect(scopedStats.recentRecalls.every((r) => r.scope === "proj-a")).toBe(true);
+
+        // Global stats include both proj-a and proj-b
+        const globalStats = db.getLessonRecallStats(7, nowIso, 20);
+        expect(globalStats.totalTurns).toBe(4);
+        expect(globalStats.matchedTurns).toBe(3);
+        expect(globalStats.activeLessons).toBe(3);
+        expect(globalStats.archivedLessons).toBe(1);
+
+        // pruneLessonRecalls enforces max-row cap (keeping newest rows) & normalizes offset cutoff
+        const rB2 = db.recordLessonRecall(
+          {
+            threadId: "t-b2",
+            scope: "proj-b",
+            promptSnippet: "Newest turn",
+            matchedLessonIds: [lB.id],
+            activeCandidateCount: 1,
+          },
+          "2026-11-26T11:45:00.000Z",
+        );
+        // Cutoff with +08:00 offset (2026-11-26T18:15:00+08:00 == 10:15:00Z) drops rA1 (10:00Z);
+        // then maxRows=2 drops rA2 (10:30Z) and rB1 (11:00Z), keeping t-a-dup (11:30Z) and rB2 (11:45Z).
+        const pruned = db.pruneLessonRecalls("2026-11-26T18:15:00+08:00", 2);
+        expect(pruned).toBe(3);
+        const remaining = db.listLessonRecalls({ matchedOnly: false });
+        expect(remaining.map((r) => r.threadId)).toEqual(["t-b2", "t-a-dup"]);
+        expect(rA2.id).toBeGreaterThan(0);
+        expect(rB1.id).toBeGreaterThan(0);
+        expect(rB2.id).toBeGreaterThan(0);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

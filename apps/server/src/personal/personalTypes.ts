@@ -420,10 +420,65 @@ export interface ReflectionUpdatesInput {
   readonly statePatch?: Partial<Omit<PersonalState, "version">> | undefined;
 }
 
+export interface ReflectionLessonCounts {
+  readonly added: number;
+  readonly updated: number;
+  readonly archived: number;
+}
+
 export interface ReflectionUpdatesResult {
   readonly updatedFiles: ReadonlyArray<string>;
   readonly redactedCount: number;
   readonly state: PersonalState;
+  readonly lessonCounts: ReflectionLessonCounts;
+}
+
+export interface PersonalLessonRecallRecord {
+  readonly id: number;
+  readonly threadId: string;
+  readonly scope: string;
+  readonly promptSnippet: string;
+  readonly matchedLessonIds: ReadonlyArray<string>;
+  readonly matchedCount: number;
+  readonly activeCandidateCount: number;
+  readonly createdAt: string;
+}
+
+export interface PersonalLessonRecallInput {
+  readonly threadId: string;
+  readonly scope?: string | null | undefined;
+  readonly promptSnippet?: string | null | undefined;
+  readonly matchedLessonIds: ReadonlyArray<string>;
+  readonly activeCandidateCount: number;
+}
+
+export interface PersonalLessonRecallListFilter {
+  readonly scope?: string | null | undefined;
+  readonly matchedOnly?: boolean | undefined;
+  readonly sinceIso?: string | undefined;
+  readonly limit?: number | undefined;
+}
+
+export interface PersonalLessonRecallTopLesson {
+  readonly id: string;
+  readonly scope: string;
+  readonly title: string;
+  readonly hitCount: number;
+  readonly windowHits: number;
+  readonly status: PersonalLessonStatus;
+}
+
+export interface PersonalLessonRecallSummary {
+  readonly windowDays: number;
+  readonly totalTurns: number;
+  readonly matchedTurns: number;
+  readonly hitRate: number;
+  readonly totalMatches: number;
+  readonly activeLessons: number;
+  readonly archivedLessons: number;
+  readonly zeroHitActiveLessons: number;
+  readonly topLessons: ReadonlyArray<PersonalLessonRecallTopLesson>;
+  readonly recentRecalls: ReadonlyArray<PersonalLessonRecallRecord>;
 }
 
 export interface PersonalTaskUpsertInput {

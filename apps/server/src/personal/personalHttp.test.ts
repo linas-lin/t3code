@@ -6,6 +6,7 @@ import {
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -900,6 +901,7 @@ describe("personalHttp", () => {
             config: configState,
             reflectionModelSelection: validModel,
             stats: null,
+            lessonStats: null,
             memory: null,
           });
 
@@ -1194,6 +1196,412 @@ describe("personalHttp", () => {
             expect(incognitoCtx).toBe("");
             expect((yield* memory.getLesson(created.lesson.id))?.hitCount).toBe(1);
           }).pipe(Effect.provide(memoryLayer));
+        }).pipe(Effect.provide(NodeServices.layer)),
+      ),
+  );
+
+  it.live(
+    "tracks recall evaluations via buildTurnContext, exposes /overview lessonStats and /lessons/recalls, and logs CRUD memory activities without double-logging /notes",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "personal-http-recalls-audit-",
+          });
+          const { webHandler, memoryLayer } = yield* acquireTestWebHandler({
+            baseDir,
+            enablePersonalAgent: true,
+          });
+
+          const secretToken = "ghp_abcdef1234567890abcdef1234567890abcd";
+
+          // 1. Create, update, archive, restore, and delete via /api/personal/lessons -> each logs a memory activity
+          const createRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/lessons", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  scope: "t3code",
+                  title: "SQLite WAL rule",
+                  body: "Close SQLite handles before temp cleanup.",
+                  keywords: ["sqlite", "wal"],
+                }),
+              }),
+            ),
+          );
+          expect(createRes.status).toBe(200);
+          const created = (yield* Effect.promise(() => createRes.json())) as {
+            readonly lesson: { readonly id: string };
+          };
+          const lessonId = created.lesson.id;
+
+          const patchUpdateRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(`http://127.0.0.1:3773/api/personal/lessons/${lessonId}`, {
+                method: "PATCH",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ title: "SQLite WAL cleanup" }),
+              }),
+            ),
+          );
+          expect(patchUpdateRes.status).toBe(200);
+
+          const patchArchiveRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(`http://127.0.0.1:3773/api/personal/lessons/${lessonId}`, {
+                method: "PATCH",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ status: "archived" }),
+              }),
+            ),
+          );
+          expect(patchArchiveRes.status).toBe(200);
+
+          const patchRestoreRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(`http://127.0.0.1:3773/api/personal/lessons/${lessonId}`, {
+                method: "PATCH",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ status: "active" }),
+              }),
+            ),
+          );
+          expect(patchRestoreRes.status).toBe(200);
+
+          // Also create a second lesson to delete so lessonId remains active for recall tests
+          const tempCreateRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/lessons", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  scope: "global",
+                  title: "Temp rule to delete",
+                  body: "Will be deleted shortly.",
+                }),
+              }),
+            ),
+          );
+          const tempCreated = (yield* Effect.promise(() => tempCreateRes.json())) as {
+            readonly lesson: { readonly id: string };
+          };
+          const delRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(`http://127.0.0.1:3773/api/personal/lessons/${tempCreated.lesson.id}`, {
+                method: "DELETE",
+              }),
+            ),
+          );
+          expect(delRes.status).toBe(200);
+
+          // POST /api/personal/notes (target: "lesson") should log exactly ONE memory activity (no double-logging)
+          const noteRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/notes", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  target: "lesson",
+                  scope: "global",
+                  content: "Prefer narrow diffs when refactoring.",
+                }),
+              }),
+            ),
+          );
+          expect(noteRes.status).toBe(200);
+
+          const activityRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/activity?kind=memory&limit=50"),
+            ),
+          );
+          expect(activityRes.status).toBe(200);
+          const activities = (yield* Effect.promise(() => activityRes.json())) as {
+            readonly items: ReadonlyArray<PersonalActivityRecord>;
+          };
+          // 6 structured CRUD ops (create, update, archive, restore, create temp, delete temp) + 1 addNote = 7
+          expect(activities.items).toHaveLength(7);
+          const titles = activities.items.map((item) => item.title);
+          expect(titles).toContain("新增经验（t3code）");
+          expect(titles).toContain("更新经验（t3code）");
+          expect(titles).toContain("归档经验（t3code）");
+          expect(titles).toContain("恢复经验（t3code）");
+          expect(titles).toContain("删除经验（global）");
+
+          // 2. Drive buildTurnContext with matched, unmatched, secret-bearing, empty, and incognito prompts
+          yield* Effect.gen(function* () {
+            const memory = yield* PersonalMemoryService.PersonalMemoryService;
+            const nowIso = DateTime.formatIso(yield* DateTime.now);
+            yield* memory.buildTurnContext({
+              threadId: "t-match",
+              projectSlug: "t3code",
+              userPrompt: `Fix SQLite WAL teardown error with token ${secretToken}`,
+              nowIso,
+            });
+            yield* memory.buildTurnContext({
+              threadId: "t-miss",
+              projectSlug: "t3code",
+              userPrompt: "Explain Rust borrow checker lifetimes",
+              nowIso,
+            });
+            // Empty prompt -> MUST NOT record recall row
+            yield* memory.buildTurnContext({
+              threadId: "t-empty",
+              projectSlug: "t3code",
+              userPrompt: "   ",
+              nowIso,
+            });
+            // Incognito thread -> MUST NOT record recall row
+            yield* memory.setThreadOptOut("t-secret", true);
+            yield* memory.buildTurnContext({
+              threadId: "t-secret",
+              projectSlug: "t3code",
+              userPrompt: "SQLite WAL secret incognito prompt",
+              nowIso,
+            });
+          }).pipe(Effect.provide(memoryLayer));
+
+          // 3. GET /api/personal/overview includes accurate lessonStats
+          const overviewRes = yield* Effect.promise(() =>
+            webHandler.handler(new Request("http://127.0.0.1:3773/api/personal/overview")),
+          );
+          expect(overviewRes.status).toBe(200);
+          const overview = (yield* Effect.promise(() => overviewRes.json())) as {
+            readonly lessonStats: {
+              readonly windowDays: number;
+              readonly totalTurns: number;
+              readonly matchedTurns: number;
+              readonly hitRate: number;
+              readonly activeLessons: number;
+              readonly zeroHitActiveLessons: number;
+              readonly recentRecalls: ReadonlyArray<{
+                readonly threadId: string;
+                readonly promptSnippet: string;
+                readonly matchedLessonIds: ReadonlyArray<string>;
+              }>;
+            };
+          };
+          expect(overview.lessonStats.windowDays).toBe(7);
+          expect(overview.lessonStats.totalTurns).toBe(2);
+          expect(overview.lessonStats.matchedTurns).toBe(1);
+          expect(overview.lessonStats.hitRate).toBe(0.5);
+          expect(overview.lessonStats.activeLessons).toBe(2);
+          expect(overview.lessonStats.zeroHitActiveLessons).toBe(1);
+          expect(overview.lessonStats.recentRecalls).toHaveLength(1);
+          expect(overview.lessonStats.recentRecalls[0]?.threadId).toBe("t-match");
+          expect(overview.lessonStats.recentRecalls[0]?.matchedLessonIds).toEqual([lessonId]);
+          expect(overview.lessonStats.recentRecalls[0]?.promptSnippet).not.toContain(secretToken);
+
+          // 4. GET /api/personal/lessons/recalls supports matchedOnly, scope, days, limit & rejects bad params
+          const allRecallsRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(
+                "http://127.0.0.1:3773/api/personal/lessons/recalls?days=14&limit=10&scope=t3code&matchedOnly=false",
+              ),
+            ),
+          );
+          expect(allRecallsRes.status).toBe(200);
+          const allRecalls = (yield* Effect.promise(() => allRecallsRes.json())) as {
+            readonly enabled: boolean;
+            readonly summary: { readonly windowDays: number; readonly totalTurns: number };
+            readonly recalls: ReadonlyArray<{ readonly threadId: string }>;
+          };
+          expect(allRecalls.enabled).toBe(true);
+          expect(allRecalls.summary.windowDays).toBe(14);
+          expect(allRecalls.summary.totalTurns).toBe(2);
+          expect(allRecalls.recalls.map((r) => r.threadId).sort()).toEqual(["t-match", "t-miss"]);
+
+          const badDaysRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/lessons/recalls?days=99"),
+            ),
+          );
+          expect(badDaysRes.status).toBe(400);
+
+          // Disabled Personal Agent returns empty summary/recalls matching GET /api/personal/lessons
+          const disabled = yield* acquireTestWebHandler({
+            baseDir,
+            enablePersonalAgent: false,
+          });
+          const disRecalls = yield* Effect.promise(() =>
+            disabled.webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/lessons/recalls"),
+            ),
+          );
+          expect(disRecalls.status).toBe(200);
+          expect(yield* Effect.promise(() => disRecalls.json())).toEqual({
+            enabled: false,
+            summary: null,
+            recalls: [],
+          });
+        }).pipe(Effect.provide(NodeServices.layer)),
+      ),
+  );
+
+  it.live(
+    "skips recall row when scope has 0 eligible candidates, skips spurious update activity on no-op status PATCH, and scopes recall summary",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3code-personal-recall-fixes-",
+          });
+          const { webHandler, memoryLayer } = yield* acquireTestWebHandler({ baseDir });
+
+          // Seed a lesson ONLY in "other-proj" (global stays empty)
+          const createOtherRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/lessons", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  scope: "other-proj",
+                  title: "Other project rule",
+                  body: "Always check Kafka consumer lag before scaling.",
+                  keywords: ["kafka", "lag"],
+                }),
+              }),
+            ),
+          );
+          expect(createOtherRes.status).toBe(200);
+          const createdOther = (yield* Effect.promise(() => createOtherRes.json())) as {
+            readonly lesson: { readonly id: string };
+          };
+          const otherLessonId = createdOther.lesson.id;
+
+          // Turn in "empty-proj" has 0 eligible candidates (global empty, only other-proj has lessons) -> MUST NOT insert recall row
+          yield* Effect.gen(function* () {
+            const memory = yield* PersonalMemoryService.PersonalMemoryService;
+            const nowIso = DateTime.formatIso(yield* DateTime.now);
+            yield* memory.buildTurnContext({
+              threadId: "t-zero-candidates",
+              projectSlug: "empty-proj",
+              userPrompt: "Investigate Kafka consumer lag",
+              nowIso,
+            });
+          }).pipe(Effect.provide(memoryLayer));
+
+          const emptyRecallsRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/lessons/recalls?matchedOnly=false"),
+            ),
+          );
+          expect(emptyRecallsRes.status).toBe(200);
+          const emptyRecallsBody = (yield* Effect.promise(() => emptyRecallsRes.json())) as {
+            readonly summary: { readonly totalTurns: number };
+            readonly recalls: ReadonlyArray<unknown>;
+          };
+          expect(emptyRecallsBody.summary.totalTurns).toBe(0);
+          expect(emptyRecallsBody.recalls).toHaveLength(0);
+
+          // Seed a second lesson in "t3code" and run turns in both scopes to test scoped GET /api/personal/lessons/recalls?scope=...
+          const createT3Res = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/notes", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  target: "lesson",
+                  scope: "t3code",
+                  title: "Vitest browser cleanup",
+                  content: "Close dialogs before unmounting.",
+                  keywords: ["vitest", "dialog"],
+                }),
+              }),
+            ),
+          );
+          expect(createT3Res.status).toBe(200);
+
+          yield* Effect.gen(function* () {
+            const memory = yield* PersonalMemoryService.PersonalMemoryService;
+            const nowIso = DateTime.formatIso(yield* DateTime.now);
+            yield* memory.buildTurnContext({
+              threadId: "t-other-hit",
+              projectSlug: "other-proj",
+              userPrompt: "Debug kafka lag spikes",
+              nowIso,
+            });
+            yield* memory.buildTurnContext({
+              threadId: "t-t3-miss",
+              projectSlug: "t3code",
+              userPrompt: "Unrelated CSS spacing question",
+              nowIso,
+            });
+          }).pipe(Effect.provide(memoryLayer));
+
+          const scopedRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(
+                "http://127.0.0.1:3773/api/personal/lessons/recalls?scope=other-proj&matchedOnly=false",
+              ),
+            ),
+          );
+          expect(scopedRes.status).toBe(200);
+          const scopedBody = (yield* Effect.promise(() => scopedRes.json())) as {
+            readonly summary: {
+              readonly totalTurns: number;
+              readonly matchedTurns: number;
+              readonly activeLessons: number;
+              readonly topLessons: ReadonlyArray<{ readonly scope: string }>;
+            };
+            readonly recalls: ReadonlyArray<{ readonly scope: string; readonly threadId: string }>;
+          };
+          expect(scopedBody.summary.totalTurns).toBe(1);
+          expect(scopedBody.summary.matchedTurns).toBe(1);
+          expect(scopedBody.summary.activeLessons).toBe(1);
+          expect(scopedBody.summary.topLessons.every((l) => l.scope === "other-proj")).toBe(true);
+          expect(scopedBody.recalls.map((r) => r.threadId)).toEqual(["t-other-hit"]);
+
+          // Idempotent re-archiving via PATCH /api/personal/lessons/:id MUST NOT record a spurious "更新经验" activity
+          const archiveFirst = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(`http://127.0.0.1:3773/api/personal/lessons/${otherLessonId}`, {
+                method: "PATCH",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ status: "archived" }),
+              }),
+            ),
+          );
+          expect(archiveFirst.status).toBe(200);
+
+          const activitiesBefore = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/activity?kind=memory&limit=50"),
+            ),
+          );
+          const beforeItems = (
+            (yield* Effect.promise(() => activitiesBefore.json())) as {
+              readonly items: ReadonlyArray<{ readonly title: string }>;
+            }
+          ).items;
+
+          const archiveAgain = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(`http://127.0.0.1:3773/api/personal/lessons/${otherLessonId}`, {
+                method: "PATCH",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ status: "archived" }),
+              }),
+            ),
+          );
+          expect(archiveAgain.status).toBe(200);
+
+          const activitiesAfter = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/activity?kind=memory&limit=50"),
+            ),
+          );
+          const afterItems = (
+            (yield* Effect.promise(() => activitiesAfter.json())) as {
+              readonly items: ReadonlyArray<{ readonly title: string }>;
+            }
+          ).items;
+
+          expect(afterItems).toHaveLength(beforeItems.length);
+          expect(afterItems.some((item) => item.title.includes("更新经验"))).toBe(false);
         }).pipe(Effect.provide(NodeServices.layer)),
       ),
   );
