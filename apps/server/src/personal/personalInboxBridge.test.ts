@@ -40,6 +40,7 @@ function makeInboxItem(overrides?: Partial<InboxItemView>): InboxItemView {
     scope: null,
     createdAt: "2026-04-20T08:00:00.000Z",
     updatedAt: "2026-04-20T09:00:00.000Z",
+    agentPolicy: "auto",
     ...overrides,
   };
 }
@@ -57,9 +58,34 @@ function makeMockPluginService(
 
 describe("personalInboxBridge", () => {
   describe("canAutoCloseInboxItem hard guardrail", () => {
-    it("blocks personal-agent own items, high priority, pinned, and action+me items", () => {
+    it("blocks non-auto agentPolicy, personal-agent own items, high priority, pinned, and action+me items", () => {
       expect(
-        canAutoCloseInboxItem(makeInboxItem({ source: PERSONAL_AGENT_INBOX_SOURCE, lane: "fyi" })),
+        canAutoCloseInboxItem(
+          makeInboxItem({ agentPolicy: "observe", lane: "fyi", priority: "low" }),
+        ),
+      ).toEqual({
+        allowed: false,
+        reason: "Blocked: item agentPolicy is 'observe' (only 'auto' items may be auto-closed).",
+      });
+
+      expect(
+        canAutoCloseInboxItem(
+          makeInboxItem({ agentPolicy: "ignore", lane: "fyi", priority: "low" }),
+        ),
+      ).toEqual({
+        allowed: false,
+        reason: "Blocked: item agentPolicy is 'ignore' (only 'auto' items may be auto-closed).",
+      });
+
+      // Defense-in-depth fallback for legacy personal-agent items without agentPolicy
+      expect(
+        canAutoCloseInboxItem({
+          source: PERSONAL_AGENT_INBOX_SOURCE,
+          lane: "fyi",
+          priority: "low",
+          audience: "me",
+          pinned: false,
+        }),
       ).toMatchObject({ allowed: false, reason: expect.stringContaining("personal-agent") });
 
       expect(
@@ -75,9 +101,21 @@ describe("personalInboxBridge", () => {
       ).toMatchObject({ allowed: false, reason: expect.stringContaining("action") });
     });
 
-    it("allows fyi, low-priority non-personal-action, and non-me audience items", () => {
+    it("allows eligible auto (or omitted agentPolicy) fyi, low-priority non-personal-action, and non-me audience items", () => {
       expect(
-        canAutoCloseInboxItem(makeInboxItem({ lane: "fyi", priority: "normal", audience: "me" })),
+        canAutoCloseInboxItem(
+          makeInboxItem({ agentPolicy: "auto", lane: "fyi", priority: "normal", audience: "me" }),
+        ),
+      ).toEqual({ allowed: true });
+
+      expect(
+        canAutoCloseInboxItem({
+          source: "github-assist",
+          lane: "fyi",
+          priority: "normal",
+          audience: "me",
+          pinned: false,
+        }),
       ).toEqual({ allowed: true });
 
       expect(
@@ -241,6 +279,30 @@ describe("personalInboxBridge", () => {
                   title: "Incident alert in #ops",
                   updatedAt: "2026-04-20T10:10:00.000Z",
                 }),
+                makeInboxItem({
+                  id: 202,
+                  source: "ba-pulse",
+                  title: "Observe-only daily report",
+                  agentPolicy: "observe",
+                  updatedAt: "2026-04-20T10:11:00.000Z",
+                }),
+                // Defensive client-side filter should drop both ignore items and legacy personal-agent items
+                makeInboxItem({
+                  id: 203,
+                  source: "some-plugin",
+                  title: "Ignored by policy",
+                  agentPolicy: "ignore",
+                  updatedAt: "2026-04-20T10:12:00.000Z",
+                }),
+                {
+                  ...makeInboxItem({
+                    id: 204,
+                    source: PERSONAL_AGENT_INBOX_SOURCE,
+                    title: "Legacy self-authored item without agentPolicy",
+                    updatedAt: "2026-04-20T10:13:00.000Z",
+                  }),
+                  agentPolicy: undefined,
+                },
               ],
             }),
             { status: 200 },
@@ -254,8 +316,14 @@ describe("personalInboxBridge", () => {
 
         const delta = yield* bridge.fetchExternalOpenDelta("2026-04-20T10:00:00.000Z");
         expect(delta.available).toBe(true);
-        expect(delta.items).toHaveLength(1);
-        expect(requestedUrls[0]).toContain("excludeSource=personal-agent");
+        expect(delta.items.map((item) => ({ id: item.id, agentPolicy: item.agentPolicy }))).toEqual(
+          [
+            { id: 201, agentPolicy: "auto" },
+            { id: 202, agentPolicy: "observe" },
+          ],
+        );
+        expect(requestedUrls[0]).toContain("excludeAgentPolicy=ignore");
+        expect(requestedUrls[0]).not.toContain("excludeSource=");
         expect(requestedUrls[0]).toContain("status=open");
         expect(requestedUrls[0]).toContain("updatedAfter=2026-04-20T10%3A00%3A00.000Z");
 
@@ -263,10 +331,10 @@ describe("personalInboxBridge", () => {
         expect(agentItems.available).toBe(true);
         expect(agentItems.items[0]?.externalId).toBe("personal-task:t-1");
 
-        const reopen = yield* bridge.fetchRecentlyReopenedFeedback(
-          "2026-04-20T10:00:00.000Z",
-          delta.items,
-        );
+        const reopen = yield* bridge.fetchRecentlyReopenedFeedback("2026-04-20T10:00:00.000Z", [
+          ...delta.items,
+          makeInboxItem({ id: 299, source: "some-plugin", agentPolicy: "ignore" }),
+        ]);
         expect(reopen.available).toBe(true);
         expect(reopen.feedback).toHaveLength(1);
         expect(reopen.feedback[0]).toMatchObject({
@@ -274,17 +342,18 @@ describe("personalInboxBridge", () => {
           reopenedAt: "2026-04-20T10:10:00.000Z",
         });
         expect(reopen.feedback[0]?.item.id).toBe(201);
+        expect(requestedUrls.some((url) => url.includes("/api/items/299/events"))).toBe(false);
       }),
   );
 
   it.effect(
-    "ingests items with enforced personal-agent source, valid surfaces, target, actions, and attachments",
+    "ingests items with enforced personal-agent source, default ignore agentPolicy, explicit agentPolicy override, valid surfaces, target, actions, and attachments",
     () =>
       Effect.gen(function* () {
         let sentBody: unknown = null;
         const mockFetch: typeof globalThis.fetch = async (_input, init) => {
           sentBody = JSON.parse(String(init?.body ?? "{}"));
-          return new Response(JSON.stringify({ inserted: 1, updated: 0, unchanged: 0 }), {
+          return new Response(JSON.stringify({ inserted: 2, updated: 0, unchanged: 0 }), {
             status: 200,
           });
         };
@@ -318,14 +387,21 @@ describe("personalInboxBridge", () => {
               { name: "analysis.md", mime: "text/markdown", path: "/tmp/brief.md", kind: "file" },
             ],
           },
+          {
+            externalId: "personal-task:explicit-observe",
+            kind: "brief",
+            title: "Explicit observe item",
+            agentPolicy: "observe",
+          },
         ]);
 
-        expect(res).toEqual({ available: true, ok: true, inserted: 1, updated: 0, unchanged: 0 });
+        expect(res).toEqual({ available: true, ok: true, inserted: 2, updated: 0, unchanged: 0 });
         const payload = sentBody as { items: ReadonlyArray<Record<string, unknown>> };
-        expect(payload.items).toHaveLength(1);
+        expect(payload.items).toHaveLength(2);
         expect(payload.items[0]).toMatchObject({
           externalId: "personal-task:abc",
           source: "personal-agent",
+          agentPolicy: "ignore",
           kind: "brief",
           title: "Analysis ready",
           summary: "Summary text",
@@ -338,6 +414,11 @@ describe("personalInboxBridge", () => {
           attachments: [
             { name: "analysis.md", mime: "text/markdown", path: "/tmp/brief.md", kind: "file" },
           ],
+        });
+        expect(payload.items[1]).toMatchObject({
+          externalId: "personal-task:explicit-observe",
+          source: "personal-agent",
+          agentPolicy: "observe",
         });
       }),
   );

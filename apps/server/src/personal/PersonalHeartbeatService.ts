@@ -33,6 +33,7 @@ import { PersonalMemoryService } from "./PersonalMemoryService.ts";
 import { buildLessonsIndex, parseProactivePauseRules } from "./personalContext.ts";
 import { collectActiveFocus, type ActiveFocusSnapshot } from "./personalFocus.ts";
 import {
+  canAutoCloseInboxItem,
   createPersonalInboxBridge,
   type InboxCloseAction,
   type InboxItemView,
@@ -621,7 +622,7 @@ function buildHeartbeatTriagePrompt(input: {
       const snippet =
         !summary && item.payload ? trimCap(item.payload, MAX_INBOX_ITEM_SNIPPET_CHARS) : "";
       const bodyPart = summary || snippet;
-      return `- id=${item.id} | source=${item.source} | lane=${item.lane} | priority=${item.priority} | audience=${item.audience} | pinned=${item.pinned} | title=${trimCap(item.title, 120)}${bodyPart ? ` | snippet=${bodyPart}` : ""}`;
+      return `- id=${item.id} | source=${item.source} | agentPolicy=${item.agentPolicy} | lane=${item.lane} | priority=${item.priority} | audience=${item.audience} | pinned=${item.pinned} | title=${trimCap(item.title, 120)}${bodyPart ? ` | snippet=${bodyPart}` : ""}`;
     });
     sections.push(
       `[待处理外部 Inbox 增量（共 ${input.inboxDelta.length} 条）]\n${lines.join("\n")}`,
@@ -671,8 +672,10 @@ function buildHeartbeatTriagePrompt(input: {
 }
 
 安全与分诊规则：
-1. 绝对不要 autoClose 满足任一条件的条目：priority="high"、pinned=true、lane="action" 且 audience="me"、或 source="personal-agent"（服务端也会硬拦截）。
-2. 仅对噪音/纯 FYI/低优先级/非本人直接待办的条目考虑 autoClose 或 digests 合并降噪；当 autoTriageMode="off" 时不要输出 autoClose 和 digests。
+1. 按 agentPolicy 区分条目处理权限：
+   - agentPolicy="observe"：仅作为只读上下文参考（可据此辅助判断、通过 upsertTasks 更新追踪项或在确有必要时 queueAnalyze），绝对不要放入 autoClose，也不要合并/吸收到 digests（服务端会硬拦截）。
+   - agentPolicy="auto"：可参与自动分诊与降噪，但仍绝对不要 autoClose 或在 digests 中关闭满足任一保护条件的条目：priority="high"、pinned=true、或 lane="action" 且 audience="me"（服务端也会硬拦截）。
+2. 仅对 agentPolicy="auto" 且属于噪音/纯 FYI/低优先级/非本人直接待办的条目考虑 autoClose 或 digests 合并降噪；当 autoTriageMode="off" 时不要输出 autoClose 和 digests。
 3. 需要读代码/查只读 MCP 才能搞清楚的重要事项，通过 queueAnalyze 派发后台只读分析（Capability B），控制克制、避免滥发；对已存在 lastError / analysisThreadId 或近期刚运行过的任务，除非出现实质性新信息，不要反复通过 queueAnalyze 重排，优先延后（snoozeTasks）或改为提醒（pushInbox）。
 4. 友好偏航/时机提醒（pushInbox 中 kind="drift_nudge"）：
    - 仅当当前实时活跃会话明显偏离 Profile 的「## 当前重心」、与 Profile/Guardrails 明确延后或禁做事项冲突、或明显处于不合适的时间窗口时才触发。
@@ -1935,7 +1938,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
     const inboxCursor = yield* memory.getKv(KV_INBOX_CURSOR).pipe(Effect.orElseSucceed(() => null));
     const deltaRes = yield* inboxBridge.fetchExternalOpenDelta(inboxCursor);
     const inboxAvailable = deltaRes.available || agentItemsRes.available;
-    const inboxDelta = deltaRes.items;
+    const inboxDelta = deltaRes.items.filter((item) => item.agentPolicy !== "ignore");
 
     const newReopenFeedback: Array<ReopenedAgentFeedback> = [];
     if (deltaRes.available) {
@@ -2379,6 +2382,16 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
         const item = inboxItemById.get(action.inboxItemId);
         if (!item) continue;
         referencedInboxIds.add(item.id);
+        const guardrail = canAutoCloseInboxItem(item);
+        if (!guardrail.allowed) {
+          blockedAutoCloseCount += 1;
+          pushHighlight({
+            action: "auto_close_blocked",
+            label: `#${item.id} ${trimCap(item.title, 60)}`,
+            reason: guardrail.reason,
+          });
+          continue;
+        }
         lines.push(
           `- [#${item.id}] (${item.source}) ${trimCap(item.title, 100)} (建议 ${action.action}：${action.reason || "低优先级噪音"})`,
         );
@@ -2418,6 +2431,36 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
     // 4b. Execute digests (digest_and_close in auto mode; digest-only in suggest mode; skip in off mode)
     if (config.autoTriageMode !== "off") {
       for (const [idx, digest] of parsedTriage.digests.entries()) {
+        const uniqueItemIds = [...new Set(digest.closeInboxItemIds)];
+        const eligibleDigestItems: Array<InboxItemView> = [];
+        const blockedDigestItems: Array<{
+          readonly item: InboxItemView;
+          readonly reason: string;
+        }> = [];
+        for (const itemId of uniqueItemIds) {
+          if (closedItemIds.has(itemId)) continue;
+          const item = inboxItemById.get(itemId);
+          if (!item) continue;
+          referencedInboxIds.add(item.id);
+          const guardrail = canAutoCloseInboxItem(item);
+          if (!guardrail.allowed) {
+            blockedDigestItems.push({ item, reason: guardrail.reason });
+          } else {
+            eligibleDigestItems.push(item);
+          }
+        }
+        if (blockedDigestItems.length > 0 && eligibleDigestItems.length === 0) {
+          for (const blocked of blockedDigestItems) {
+            blockedAutoCloseCount += 1;
+            pushHighlight({
+              action: "auto_close_blocked",
+              label: `#${blocked.item.id} ${trimCap(blocked.item.title, 60)}`,
+              reason: blocked.reason,
+            });
+          }
+          continue;
+        }
+
         const ingestDigest = yield* inboxBridge.ingestItems([
           {
             externalId: `personal-digest:${startedMs}:${idx}`,
@@ -2440,11 +2483,8 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
             ...(digest.reason ? { reason: trimCap(digest.reason, 120) } : {}),
           });
           if (config.autoTriageMode === "auto") {
-            for (const itemId of digest.closeInboxItemIds) {
-              if (closedItemIds.has(itemId)) continue;
-              const item = inboxItemById.get(itemId);
-              if (!item) continue;
-              referencedInboxIds.add(item.id);
+            for (const item of eligibleDigestItems) {
+              if (closedItemIds.has(item.id)) continue;
               const closeRes = yield* inboxBridge.closeItemAsAgent(
                 item,
                 "done",
@@ -2452,11 +2492,24 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
               );
               if (closeRes.blocked) {
                 blockedAutoCloseCount += 1;
+                pushHighlight({
+                  action: "auto_close_blocked",
+                  label: `#${item.id} ${trimCap(item.title, 60)}`,
+                  reason: closeRes.blockedReason ?? "受红线规则保护",
+                });
               } else if (closeRes.closed) {
                 autoClosedCount += 1;
                 closedItemIds.add(item.id);
               }
             }
+          }
+          for (const blocked of blockedDigestItems) {
+            blockedAutoCloseCount += 1;
+            pushHighlight({
+              action: "auto_close_blocked",
+              label: `#${blocked.item.id} ${trimCap(blocked.item.title, 60)}`,
+              reason: blocked.reason,
+            });
           }
         }
       }

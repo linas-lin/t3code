@@ -22,6 +22,7 @@ export type InboxPriority = "high" | "normal" | "low";
 export type InboxAudience = "me" | "team" | "broadcast";
 export type InboxStatus = "open" | "snoozed" | "closed";
 export type InboxCloseAction = "done" | "mute";
+export type InboxAgentPolicy = "auto" | "observe" | "ignore";
 
 const VALID_SURFACES = new Set<InboxSurface>(["inbox", "threadBanner", "threadPanel"]);
 
@@ -89,6 +90,7 @@ export interface InboxItemView {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly audience: InboxAudience;
+  readonly agentPolicy: InboxAgentPolicy;
 }
 
 export interface InboxItemEventView {
@@ -123,6 +125,7 @@ export interface PersonalInboxIngestItem {
   readonly attachments?: ReadonlyArray<InboxItemAttachment> | undefined;
   readonly expiresAt?: string | null | undefined;
   readonly audience?: InboxAudience | undefined;
+  readonly agentPolicy?: InboxAgentPolicy | undefined;
 }
 
 export type AutoCloseGuardrailResult =
@@ -233,6 +236,8 @@ function parseInboxItemView(raw: unknown): InboxItemView | null {
     raw.priority === "high" || raw.priority === "low" ? raw.priority : "normal";
   const audience: InboxAudience =
     raw.audience === "team" || raw.audience === "broadcast" ? raw.audience : "me";
+  const agentPolicy: InboxAgentPolicy =
+    raw.agentPolicy === "observe" || raw.agentPolicy === "ignore" ? raw.agentPolicy : "auto";
   const tone: InboxTone =
     raw.tone === "info" || raw.tone === "warning" || raw.tone === "danger" ? raw.tone : "neutral";
   const status: InboxStatus =
@@ -273,6 +278,7 @@ function parseInboxItemView(raw: unknown): InboxItemView | null {
     createdAt: typeof raw.createdAt === "string" ? raw.createdAt : "",
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "",
     audience,
+    agentPolicy,
   };
 }
 
@@ -332,8 +338,17 @@ function isTimestampAfter(candidateIso: string, cursorIso: string | null | undef
  * Hard code-level auto-close guardrail. Never relies on LLM compliance alone.
  */
 export function canAutoCloseInboxItem(
-  item: Pick<InboxItemView, "source" | "priority" | "pinned" | "lane" | "audience">,
+  item: Pick<InboxItemView, "source" | "priority" | "pinned" | "lane" | "audience"> & {
+    readonly agentPolicy?: InboxAgentPolicy | undefined;
+  },
 ): AutoCloseGuardrailResult {
+  const agentPolicy = item.agentPolicy ?? "auto";
+  if (agentPolicy !== "auto") {
+    return {
+      allowed: false,
+      reason: `Blocked: item agentPolicy is '${agentPolicy}' (only 'auto' items may be auto-closed).`,
+    };
+  }
   if (item.source === PERSONAL_AGENT_INBOX_SOURCE) {
     return {
       allowed: false,
@@ -483,13 +498,20 @@ export function createPersonalInboxBridge(
     updatedAfter?: string | null,
   ): Effect.Effect<InboxItemsFetchResult> => {
     const params = new URLSearchParams({
-      excludeSource: PERSONAL_AGENT_INBOX_SOURCE,
+      excludeAgentPolicy: "ignore",
       status: "open",
     });
     if (updatedAfter && updatedAfter.trim().length > 0) {
       params.set("updatedAfter", updatedAfter.trim());
     }
-    return fetchItemsQuery(params.toString());
+    return fetchItemsQuery(params.toString()).pipe(
+      Effect.map((result) => ({
+        ...result,
+        items: result.items.filter(
+          (item) => item.agentPolicy !== "ignore" && item.source !== PERSONAL_AGENT_INBOX_SOURCE,
+        ),
+      })),
+    );
   };
 
   const fetchAgentItems = (): Effect.Effect<InboxItemsFetchResult> => {
@@ -522,7 +544,12 @@ export function createPersonalInboxBridge(
     }
 
     const bounded = candidateItems
-      .filter((item) => item.source !== PERSONAL_AGENT_INBOX_SOURCE && item.status === "open")
+      .filter(
+        (item) =>
+          item.agentPolicy !== "ignore" &&
+          item.source !== PERSONAL_AGENT_INBOX_SOURCE &&
+          item.status === "open",
+      )
       .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt))
       .slice(0, MAX_REOPEN_CHECK_ITEMS);
 
@@ -581,6 +608,7 @@ export function createPersonalInboxBridge(
         externalId: item.externalId,
         kind: item.kind,
         title: item.title,
+        agentPolicy: item.agentPolicy ?? "ignore",
         ...(summary && summary.length > 0 ? { summary } : {}),
         ...(markdown && markdown.length > 0 ? { payload: markdown } : {}),
         lane: item.lane ?? "fyi",

@@ -145,6 +145,7 @@ function makeInboxItem(overrides?: Partial<InboxItemView>): InboxItemView {
     scope: null,
     createdAt: "2026-04-20T09:00:00.000Z",
     updatedAt: "2026-04-20T10:00:00.000Z",
+    agentPolicy: "auto",
     ...overrides,
   };
 }
@@ -1945,4 +1946,136 @@ describe("PersonalHeartbeatService", () => {
       expect(h.launchedAnalyses).toHaveLength(1);
     }).pipe(Effect.provide(h.fullLayer));
   });
+
+  it.effect(
+    "serializes agentPolicy into triage prompt, skips ignore items, blocks observe auto-close/duplicate digests, and handles mixed digests safely",
+    () => {
+      const h = makeHarness({
+        inboxState: {
+          externalItems: [
+            makeInboxItem({
+              id: 1001,
+              source: "system-noise",
+              title: "Should be ignored completely",
+              lane: "fyi",
+              priority: "low",
+              agentPolicy: "ignore",
+              updatedAt: "2026-04-20T11:50:00.000Z",
+            }),
+          ],
+        },
+      });
+
+      return Effect.gen(function* () {
+        const memory = yield* PersonalMemoryService.PersonalMemoryService;
+        const heartbeat = yield* PersonalHeartbeatService;
+
+        // 1. Only ignore items -> 0-token noop fast-path (never sent to LLM)
+        const ignoreOnlyTick = yield* heartbeat.runHeartbeatNow();
+        expect(ignoreOnlyTick.outcome).toBe("noop");
+        expect(ignoreOnlyTick.inboxDeltaCount).toBe(0);
+        expect(h.triagePrompts).toHaveLength(0);
+
+        // 2. Observe item visible as read-only context; LLM tries autoClose + observe-only digest + upsertTask
+        h.inboxState.externalItems.push(
+          makeInboxItem({
+            id: 1002,
+            source: "ba-pulse",
+            title: "Daily BA Pulse dashboard",
+            summary: "Conversion dipped 3%",
+            lane: "fyi",
+            priority: "low",
+            audience: "team",
+            agentPolicy: "observe",
+            updatedAt: "2026-04-20T11:55:00.000Z",
+          }),
+        );
+        h.triageQueue.push(
+          JSON.stringify({
+            autoClose: [
+              { inboxItemId: 1002, action: "done", reason: "LLM wrongly tried to close observe" },
+            ],
+            digests: [
+              {
+                title: "Duplicate observe digest",
+                summary: "Should NOT be emitted",
+                closeInboxItemIds: [1002],
+              },
+            ],
+            upsertTasks: [
+              {
+                sourceRef: "inbox:1002",
+                title: "关注 BA 转化率下降 3%",
+                scope: "global",
+                triggerMode: "on_chat",
+                actionKind: "remind",
+                priority: "medium",
+              },
+            ],
+          }),
+        );
+
+        const observeTick = yield* heartbeat.runHeartbeatNow();
+        expect(observeTick.outcome).toBe("triage");
+        expect(observeTick.autoClosedCount).toBe(0);
+        expect(observeTick.digestCount).toBe(0);
+        expect(observeTick.pushedInboxCount).toBe(0);
+        expect(observeTick.blockedAutoCloseCount).toBe(2); // 1 from autoClose + 1 from blocked observe-only digest
+        expect(observeTick.upsertedTasksCount).toBe(1);
+        expect(h.inboxState.closedCalls).toHaveLength(0);
+        expect(h.inboxState.ingestedBatches).toHaveLength(0);
+
+        const prompt = h.triagePrompts[0]!;
+        expect(prompt).toContain("id=1002");
+        expect(prompt).toContain("agentPolicy=observe");
+        expect(prompt).not.toContain("id=1001");
+        expect(prompt).not.toContain("Should be ignored completely");
+
+        const tracked = yield* memory.getTaskBySourceRef("inbox:1002");
+        expect(tracked?.title).toBe("关注 BA 转化率下降 3%");
+
+        // 3. Mixed digest referencing both an auto item and an observe item -> emits digest, closes only auto item
+        h.inboxState.externalItems.push(
+          makeInboxItem({
+            id: 1003,
+            source: "github-assist",
+            title: "Auto-eligible CI notice",
+            lane: "fyi",
+            priority: "low",
+            agentPolicy: "auto",
+            updatedAt: "2026-04-20T11:58:00.000Z",
+          }),
+          makeInboxItem({
+            id: 1004,
+            source: "ba-pulse",
+            title: "Second observe report",
+            lane: "fyi",
+            priority: "low",
+            agentPolicy: "observe",
+            updatedAt: "2026-04-20T11:59:00.000Z",
+          }),
+        );
+        h.triageQueue.push(
+          JSON.stringify({
+            digests: [
+              {
+                title: "Mixed digest",
+                summary: "Should emit and close only #1003",
+                closeInboxItemIds: [1003, 1004],
+              },
+            ],
+          }),
+        );
+
+        const mixedTick = yield* heartbeat.runHeartbeatNow();
+        expect(mixedTick.digestCount).toBe(1);
+        expect(mixedTick.pushedInboxCount).toBe(1);
+        expect(mixedTick.autoClosedCount).toBe(1);
+        expect(mixedTick.blockedAutoCloseCount).toBe(1);
+        expect(h.inboxState.closedCalls.map((c) => c.id)).toEqual([1003]);
+        expect(h.triagePrompts[1]).toContain("agentPolicy=auto");
+        expect(h.triagePrompts[1]).toContain("agentPolicy=observe");
+      }).pipe(Effect.provide(h.fullLayer));
+    },
+  );
 });
