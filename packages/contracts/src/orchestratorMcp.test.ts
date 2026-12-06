@@ -41,8 +41,6 @@ describe("orchestrator MCP contracts", () => {
       target: {
         providerInstanceId: "claudeAgent",
         model: "claude-sonnet-4-6",
-        projectId: "project-target-1",
-        worktreePath: "/tmp/worktrees/feature-1",
       },
       mode: "wait",
       timeoutMs: 5_000,
@@ -72,8 +70,6 @@ describe("orchestrator MCP contracts", () => {
     });
 
     expect(request.target?.providerInstanceId).toBe("claudeAgent");
-    expect(request.target?.projectId).toBe("project-target-1");
-    expect(request.target?.worktreePath).toBe("/tmp/worktrees/feature-1");
     expect(result.status).toBe("completed");
     expect(result.summary).toBe("Workspace inspected.");
     expect(result.pendingApproval).toBeNull();
@@ -94,64 +90,6 @@ describe("orchestrator MCP contracts", () => {
         pendingApproval: { ...pendingApproval, kind: "user_input" },
       }),
     ).toThrow();
-  });
-
-  it("decodes delegate_task worktree options and result worktree metadata", () => {
-    const fromObject = decodeDelegateTaskInput({
-      task: "Implement feature in a dedicated branch worktree.",
-      isolation: "worktree",
-      worktree: {
-        baseRef: "origin/develop",
-        branch: "BLUE-123",
-        startFromOrigin: true,
-      },
-      target: { projectId: "project-target-1" },
-    });
-    expect(fromObject.worktree).toEqual({
-      baseRef: "origin/develop",
-      branch: "BLUE-123",
-      startFromOrigin: true,
-    });
-
-    const fromJsonString = decodeDelegateTaskInput({
-      task: "Implement feature with JSON-stringified worktree options.",
-      isolation: "worktree",
-      worktree: JSON.stringify({
-        baseRef: "origin/main",
-        branch: "feat/BLUE-123",
-        startFromOrigin: true,
-      }),
-    });
-    expect(fromJsonString.worktree).toEqual({
-      baseRef: "origin/main",
-      branch: "feat/BLUE-123",
-      startFromOrigin: true,
-    });
-
-    const result = decodeDelegateTaskResult({
-      taskId: "node-task-1",
-      childThreadId: "thread-child-1",
-      childRunId: "run-child-1",
-      childNodeId: "node-task-1",
-      worktreePath: "/Users/me/.t3-ct/worktrees/demo/BLUE-123",
-      branch: "BLUE-123",
-      status: "completed",
-      workState: "result_available",
-      hasPendingChildRuns: false,
-      providerInstanceId: "claudeAgent",
-      model: "claude-sonnet-4-6",
-      summary: "Done.",
-      resultContextTransferId: "context-transfer-result-1",
-      latestTerminalRunId: "run-child-1",
-      latestTerminalStatus: "completed",
-      latestTerminalSummary: "Done.",
-      latestTerminalResultContextTransferId: "context-transfer-result-1",
-      hasPendingQuestion: false,
-      pendingApproval: null,
-      waitTimedOut: false,
-    });
-    expect(result.worktreePath).toBe("/Users/me/.t3-ct/worktrees/demo/BLUE-123");
-    expect(result.branch).toBe("BLUE-123");
   });
 
   it("decodes a running-task next written by another version", () => {

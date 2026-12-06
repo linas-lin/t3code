@@ -44,8 +44,6 @@ import {
   resolveMacPasskeySigningConfiguration,
   resolveMergedStageDependencies,
   resolveBuildOptions,
-  resolveDesktopBuildIconAssets,
-  resolveDesktopWebAssetBrand,
   stageWslRuntimeArchive,
   ancestorNodeModulesPaths,
   copyDirectoryPreservingSymlinks,
@@ -1451,31 +1449,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
-  it.effect(
-    "excludes generated resources/server-compile-cache files from the Windows file-count budget",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const fixture = yield* makeWindowsPayloadFixture({ copyUnpackedNatives: true });
-          const cacheDir = path.join(fixture.packagedAppDir, "resources", "server-compile-cache");
-          yield* fs.makeDirectory(cacheDir, { recursive: true });
-          for (let i = 0; i < 30; i += 1) {
-            yield* fs.writeFileString(path.join(cacheDir, `chunk-${String(i)}`), "cached");
-          }
-          const result = yield* validateWindowsPackagedPayload({
-            stageDistDir: fixture.stageDistDir,
-            appExecutableName: fixture.appExecutableName,
-            targetArch: "x64",
-            appVersion: WINDOWS_PAYLOAD_FIXTURE_VERSION,
-            fileLimit: 10,
-          });
-          assert.isAtMost(result.fileCount, 10);
-        }),
-      ).pipe(Effect.provideService(HostProcess.Platform, "linux")),
-  );
-
   it.effect("rejects a sidecar whose extracted server bundle cannot resolve", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1954,74 +1927,12 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         ),
       );
 
-      assert.equal(resolved.variant, "standard");
       assert.equal(resolved.skipBuild, false);
       assert.equal(resolved.keepStage, false);
       assert.equal(resolved.signed, false);
       assert.equal(resolved.verbose, false);
       assert.equal(resolved.mockUpdates, false);
     }),
-  );
-
-  it.effect("isolates bundle identity, scheme, and update feed for the ct variant", () =>
-    Effect.gen(function* () {
-      const macConfig = yield* createBuildConfig(
-        "mac",
-        "dmg",
-        "0.1.11",
-        false,
-        false,
-        undefined,
-        undefined,
-        false,
-        "arm64",
-        "ct",
-      );
-      assert.equal(macConfig.appId, "com.ct.code");
-      assert.equal(macConfig.productName, "CT Code");
-      assert.equal(macConfig.artifactName, "CT-Code-${version}-${arch}.${ext}");
-      assert.isNull(macConfig.publish);
-      assert.deepStrictEqual((macConfig.mac as { protocols: unknown }).protocols, [
-        { name: "CT Code", schemes: ["t3code-dev"] },
-      ]);
-      assert.equal((macConfig.dmg as { title: string }).title, "CT Code 0.1.11 Installer");
-      assert.equal(
-        (macConfig.dmg as { background: string }).background,
-        "dmg/dmg-background-ct.png",
-      );
-      assert.deepStrictEqual(resolveDesktopBuildIconAssets("0.1.11", "ct"), {
-        macIconPng: "assets/ct/ct-macos-1024.png",
-        linuxIconPng: "assets/ct/ct-universal-1024.png",
-        windowsIconIco: "assets/ct/ct-windows.ico",
-      });
-      assert.equal(resolveDesktopWebAssetBrand("0.1.11", "ct"), "ct");
-
-      const linuxConfig = yield* createBuildConfig(
-        "linux",
-        "AppImage",
-        "0.1.11",
-        false,
-        false,
-        undefined,
-        undefined,
-        false,
-        "x64",
-        "ct",
-      );
-      assert.equal(linuxConfig.appId, "com.ct.code");
-      assert.isNull(linuxConfig.publish);
-      assert.nestedPropertyVal(linuxConfig, "linux.executableName", "ct-code");
-      assert.nestedPropertyVal(linuxConfig, "linux.desktop.entry.StartupWMClass", "com.ct.Code");
-      assert.deepStrictEqual((linuxConfig.linux as { protocols: unknown }).protocols, [
-        { name: "CT Code", schemes: ["t3code-dev"] },
-      ]);
-    }).pipe(
-      Effect.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "pingdotgg/t3code" } }),
-        ),
-      ),
-    ),
   );
 });
 

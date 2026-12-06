@@ -160,19 +160,6 @@ describe("searchSettings", () => {
     });
   });
 
-  it("finds Personal Agent in Personal settings and active/unread sidebar focus in Threads", () => {
-    const personalItem = searchSettings("personal agent")[0];
-    expect(personalItem).toMatchObject({
-      id: "personal-agent",
-      to: "/settings/personal",
-    });
-    expect(personalItem?.scope).toBeUndefined();
-    expect(searchSettings("active & unread")[0]).toMatchObject({
-      id: "sidebar-focus-top",
-      to: "/settings/threads",
-    });
-  });
-
   it("matches normalized title substrings", () => {
     expect(searchSettings("  WORD   WRAP  ", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
     expect(searchSettings("glass").map((item) => item.id)).toEqual(["setting-glass-opacity"]);

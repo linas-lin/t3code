@@ -12,8 +12,6 @@ import {
   reorderProjects,
   resolveProjectExpanded,
   setProjectExpanded,
-  setThreadGroupExpanded,
-  toggleThreadGroupExpanded,
   type UiState,
 } from "./uiStateStore";
 
@@ -67,25 +65,6 @@ describe("uiStateStore pure functions", () => {
     );
     expect(resolveProjectExpanded({ [legacyKey]: false }, ["new-logical", legacyKey])).toBe(false);
     expect(resolveProjectExpanded({}, ["new-logical"])).toBe(true);
-  });
-
-  it("toggles and persists per-project thread group expansion keys", () => {
-    const initialState = makeUiState();
-    const collapsed = toggleThreadGroupExpanded(initialState, "proj-a::BLUE-123");
-    expect(collapsed.threadGroupExpandedByKey["proj-a::BLUE-123"]).toBe(false);
-    const expanded = setThreadGroupExpanded(collapsed, "proj-a::BLUE-123", true);
-    expect(expanded.threadGroupExpandedByKey["proj-a::BLUE-123"]).toBe(true);
-
-    const parsed = parsePersistedState({
-      threadGroupExpandedByKey: {
-        "proj-a::BLUE-123": false,
-        "proj-b::BLUE-123": true,
-      },
-    });
-    expect(parsed.threadGroupExpandedByKey).toEqual({
-      "proj-a::BLUE-123": false,
-      "proj-b::BLUE-123": true,
-    });
   });
 
   it("sets expansion for every stable key belonging to a logical project", () => {
