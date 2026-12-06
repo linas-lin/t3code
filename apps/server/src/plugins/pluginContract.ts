@@ -17,6 +17,7 @@ const PLUGIN_PERMISSIONS = [
   "network",
   "mcp",
   "host-callback",
+  "read-only-policy",
 ] as const;
 export type PluginPermission = (typeof PLUGIN_PERMISSIONS)[number];
 
@@ -76,11 +77,62 @@ export interface CtPluginRightDrawerConfig {
   readonly shortcut?: string | undefined;
 }
 
+export type CtPluginReadOnlyScriptRuntime = "node" | "python" | "shell";
+
+export interface CtPluginReadOnlyScriptRule {
+  readonly runtime: CtPluginReadOnlyScriptRuntime;
+  readonly path: string;
+  readonly subcommands?: ReadonlyArray<string> | undefined;
+  readonly leadingValueFlags?: ReadonlyArray<string> | undefined;
+  readonly exactArgSequences?: ReadonlyArray<ReadonlyArray<string>> | undefined;
+}
+
+export interface CtPluginReadOnlyMcpRule {
+  readonly servers: ReadonlyArray<string>;
+  readonly tools?: ReadonlyArray<string> | undefined;
+  readonly toolPrefixes?: ReadonlyArray<string> | undefined;
+}
+
+export interface CtPluginReadOnlyPolicyConfig {
+  readonly workspace: {
+    readonly matchBoundWorkspace?: boolean | undefined;
+    readonly markers?: ReadonlyArray<string> | undefined;
+  };
+  readonly allowBuiltInReadOnlyCommands?: boolean | undefined;
+  readonly scripts?: ReadonlyArray<CtPluginReadOnlyScriptRule> | undefined;
+  readonly mcpTools?: ReadonlyArray<CtPluginReadOnlyMcpRule> | undefined;
+  readonly sensitivePathNames?: ReadonlyArray<string> | undefined;
+}
+
+export interface CtPluginCodeExplorerRepoCollection {
+  readonly matchBoundWorkspace?: boolean | undefined;
+  readonly markers?: ReadonlyArray<string> | undefined;
+  readonly subdir: string;
+  readonly originLabel?: string | undefined;
+  readonly rootWarning?: string | undefined;
+  readonly deprioritizeRoot?: boolean | undefined;
+}
+
+export interface CtPluginCodeExplorerConfig {
+  readonly repoCollections?: ReadonlyArray<CtPluginCodeExplorerRepoCollection> | undefined;
+}
+
+export interface CtPluginInboxCapability {
+  readonly apiVersion: 1;
+  readonly basePath?: string | undefined;
+}
+
+export interface CtPluginCapabilities {
+  readonly inbox?: CtPluginInboxCapability | undefined;
+}
+
 export interface CtPluginContributes {
   readonly tab?: CtPluginTabConfig | undefined;
   readonly rightDrawer?: CtPluginRightDrawerConfig | undefined;
   readonly slots?: ReadonlyArray<PluginSlot> | undefined;
   readonly supportedContainers?: ReadonlyArray<PluginViewContainer> | undefined;
+  readonly readOnlyPolicy?: CtPluginReadOnlyPolicyConfig | undefined;
+  readonly codeExplorer?: CtPluginCodeExplorerConfig | undefined;
 }
 
 export interface CtPluginMcpToolDeclaration {
@@ -120,6 +172,7 @@ export interface CtPluginManifest {
   readonly build?: CtPluginBuildConfig | undefined;
   readonly permissions?: ReadonlyArray<PluginPermission> | undefined;
   readonly contributes?: CtPluginContributes | undefined;
+  readonly capabilities?: CtPluginCapabilities | undefined;
   readonly mcp?: CtPluginMcpConfig | undefined;
   readonly workspaceBinding?: CtPluginWorkspaceBindingDeclaration | false | undefined;
 }
@@ -1072,12 +1125,48 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
       supportedContainers = [...dedupedContainers];
     }
 
+    let readOnlyPolicy: CtPluginReadOnlyPolicyConfig | undefined;
+    if (raw.contributes.readOnlyPolicy !== undefined) {
+      if (!permissions?.includes("read-only-policy")) {
+        return {
+          ok: false,
+          error:
+            "Manifest field 'contributes.readOnlyPolicy' requires the \"read-only-policy\" permission.",
+        };
+      }
+      const policyResult = parseReadOnlyPolicyConfig(raw.contributes.readOnlyPolicy);
+      if (!policyResult.ok) {
+        return { ok: false, error: policyResult.error };
+      }
+      readOnlyPolicy = policyResult.readOnlyPolicy;
+    }
+
+    let codeExplorer: CtPluginCodeExplorerConfig | undefined;
+    if (raw.contributes.codeExplorer !== undefined) {
+      const explorerResult = parseCodeExplorerConfig(raw.contributes.codeExplorer);
+      if (!explorerResult.ok) {
+        return { ok: false, error: explorerResult.error };
+      }
+      codeExplorer = explorerResult.codeExplorer;
+    }
+
     contributes = {
       ...(tab !== undefined ? { tab } : {}),
       ...(rightDrawer !== undefined ? { rightDrawer } : {}),
       ...(slots !== undefined ? { slots } : {}),
       ...(supportedContainers !== undefined ? { supportedContainers } : {}),
+      ...(readOnlyPolicy !== undefined ? { readOnlyPolicy } : {}),
+      ...(codeExplorer !== undefined ? { codeExplorer } : {}),
     };
+  }
+
+  let capabilities: CtPluginCapabilities | undefined;
+  if (raw.capabilities !== undefined) {
+    const capResult = parsePluginCapabilities(raw.capabilities, backend !== undefined);
+    if (!capResult.ok) {
+      return { ok: false, error: capResult.error };
+    }
+    capabilities = capResult.capabilities;
   }
 
   let mcp: CtPluginMcpConfig | undefined;
@@ -1115,9 +1204,617 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
       ...(build !== undefined ? { build } : {}),
       ...(permissions !== undefined ? { permissions } : {}),
       ...(contributes !== undefined ? { contributes } : {}),
+      ...(capabilities !== undefined ? { capabilities } : {}),
       ...(mcp !== undefined ? { mcp } : {}),
       ...(workspaceBinding !== undefined ? { workspaceBinding } : {}),
     },
+  };
+}
+
+const CONTROL_CHAR_PATTERN = /[\r\n\0\p{Cc}]/u;
+const READ_ONLY_POLICY_MAX_MARKERS = 16;
+const READ_ONLY_POLICY_MAX_SCRIPTS = 64;
+const READ_ONLY_POLICY_MAX_SUBCOMMANDS = 64;
+const READ_ONLY_POLICY_MAX_LEADING_FLAGS = 16;
+const READ_ONLY_POLICY_MAX_ARG_SEQUENCES = 32;
+const READ_ONLY_POLICY_MAX_ARG_SEQ_LENGTH = 16;
+const READ_ONLY_POLICY_MAX_MCP_RULES = 32;
+const READ_ONLY_POLICY_MAX_MCP_SERVERS = 16;
+const READ_ONLY_POLICY_MAX_MCP_TOOLS = 128;
+const READ_ONLY_POLICY_MAX_MCP_PREFIXES = 32;
+const READ_ONLY_POLICY_MAX_SENSITIVE_NAMES = 64;
+const READ_ONLY_MCP_SERVER_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const READ_ONLY_MCP_TOOL_PATTERN = /^[A-Za-z0-9_]{1,96}$/;
+const READ_ONLY_MCP_PREFIX_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
+const READ_ONLY_FLAG_PATTERN = /^--?[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const READ_ONLY_SENSITIVE_NAME_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+const CODE_EXPLORER_MAX_COLLECTIONS = 8;
+const CODE_EXPLORER_MAX_MARKERS = 16;
+const CODE_EXPLORER_MARKER_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+const CODE_EXPLORER_MAX_ORIGIN_LABEL = 40;
+const CODE_EXPLORER_MAX_ROOT_WARNING = 200;
+const DEFAULT_INBOX_CAPABILITY_BASE_PATH = "/api/items";
+
+function parseReadOnlyPolicyConfig(
+  raw: unknown,
+):
+  | { readonly ok: true; readonly readOnlyPolicy: CtPluginReadOnlyPolicyConfig }
+  | { readonly ok: false; readonly error: string } {
+  if (!isRecord(raw)) {
+    return { ok: false, error: "Manifest field 'contributes.readOnlyPolicy' must be an object." };
+  }
+  if (!isRecord(raw.workspace)) {
+    return {
+      ok: false,
+      error: "Manifest field 'contributes.readOnlyPolicy.workspace' must be an object.",
+    };
+  }
+  if (
+    raw.workspace.matchBoundWorkspace !== undefined &&
+    typeof raw.workspace.matchBoundWorkspace !== "boolean"
+  ) {
+    return {
+      ok: false,
+      error:
+        "Manifest field 'contributes.readOnlyPolicy.workspace.matchBoundWorkspace' must be a boolean.",
+    };
+  }
+
+  let markers: ReadonlyArray<string> | undefined;
+  if (raw.workspace.markers !== undefined) {
+    if (!Array.isArray(raw.workspace.markers)) {
+      return {
+        ok: false,
+        error: "Manifest field 'contributes.readOnlyPolicy.workspace.markers' must be an array.",
+      };
+    }
+    if (raw.workspace.markers.length > READ_ONLY_POLICY_MAX_MARKERS) {
+      return {
+        ok: false,
+        error: `Manifest field 'contributes.readOnlyPolicy.workspace.markers' accepts at most ${READ_ONLY_POLICY_MAX_MARKERS} entries.`,
+      };
+    }
+    const deduped = new Set<string>();
+    for (let i = 0; i < raw.workspace.markers.length; i += 1) {
+      const rawMarker = raw.workspace.markers[i];
+      if (typeof rawMarker === "string" && CONTROL_CHAR_PATTERN.test(rawMarker)) {
+        return {
+          ok: false,
+          error: `Manifest field 'contributes.readOnlyPolicy.workspace.markers[${i}]' must not contain control characters.`,
+        };
+      }
+      const check = validatePluginRelativePath(
+        rawMarker,
+        `contributes.readOnlyPolicy.workspace.markers[${i}]`,
+      );
+      if (!check.ok) {
+        return { ok: false, error: check.error };
+      }
+      deduped.add(check.normalized);
+    }
+    markers = [...deduped];
+  }
+
+  if (
+    raw.allowBuiltInReadOnlyCommands !== undefined &&
+    typeof raw.allowBuiltInReadOnlyCommands !== "boolean"
+  ) {
+    return {
+      ok: false,
+      error:
+        "Manifest field 'contributes.readOnlyPolicy.allowBuiltInReadOnlyCommands' must be a boolean.",
+    };
+  }
+
+  let scripts: ReadonlyArray<CtPluginReadOnlyScriptRule> | undefined;
+  if (raw.scripts !== undefined) {
+    if (!Array.isArray(raw.scripts)) {
+      return {
+        ok: false,
+        error: "Manifest field 'contributes.readOnlyPolicy.scripts' must be an array.",
+      };
+    }
+    if (raw.scripts.length > READ_ONLY_POLICY_MAX_SCRIPTS) {
+      return {
+        ok: false,
+        error: `Manifest field 'contributes.readOnlyPolicy.scripts' accepts at most ${READ_ONLY_POLICY_MAX_SCRIPTS} entries.`,
+      };
+    }
+    const parsedScripts: CtPluginReadOnlyScriptRule[] = [];
+    for (let i = 0; i < raw.scripts.length; i += 1) {
+      const item = raw.scripts[i];
+      const prefix = `contributes.readOnlyPolicy.scripts[${i}]`;
+      if (!isRecord(item)) {
+        return { ok: false, error: `Manifest field '${prefix}' must be an object.` };
+      }
+      if (item.runtime !== "node" && item.runtime !== "python" && item.runtime !== "shell") {
+        return {
+          ok: false,
+          error: `Manifest field '${prefix}.runtime' must be "node", "python", or "shell".`,
+        };
+      }
+      if (typeof item.path === "string" && CONTROL_CHAR_PATTERN.test(item.path)) {
+        return {
+          ok: false,
+          error: `Manifest field '${prefix}.path' must not contain control characters.`,
+        };
+      }
+      const pathCheck = validatePluginRelativePath(item.path, `${prefix}.path`);
+      if (!pathCheck.ok) {
+        return { ok: false, error: pathCheck.error };
+      }
+
+      let subcommands: ReadonlyArray<string> | undefined;
+      if (item.subcommands !== undefined) {
+        if (!Array.isArray(item.subcommands) || item.subcommands.length === 0) {
+          return {
+            ok: false,
+            error: `Manifest field '${prefix}.subcommands' must be a non-empty array.`,
+          };
+        }
+        if (item.subcommands.length > READ_ONLY_POLICY_MAX_SUBCOMMANDS) {
+          return {
+            ok: false,
+            error: `Manifest field '${prefix}.subcommands' accepts at most ${READ_ONLY_POLICY_MAX_SUBCOMMANDS} entries.`,
+          };
+        }
+        const deduped = new Set<string>();
+        for (let j = 0; j < item.subcommands.length; j += 1) {
+          const sub = item.subcommands[j];
+          if (
+            typeof sub !== "string" ||
+            sub.length === 0 ||
+            sub.length > 64 ||
+            /[\s\0\p{Cc}]/u.test(sub)
+          ) {
+            return {
+              ok: false,
+              error: `Manifest field '${prefix}.subcommands[${j}]' must be a non-empty token without whitespace or control characters.`,
+            };
+          }
+          deduped.add(sub);
+        }
+        subcommands = [...deduped];
+      }
+
+      let leadingValueFlags: ReadonlyArray<string> | undefined;
+      if (item.leadingValueFlags !== undefined) {
+        if (!Array.isArray(item.leadingValueFlags)) {
+          return {
+            ok: false,
+            error: `Manifest field '${prefix}.leadingValueFlags' must be an array.`,
+          };
+        }
+        if (item.leadingValueFlags.length > READ_ONLY_POLICY_MAX_LEADING_FLAGS) {
+          return {
+            ok: false,
+            error: `Manifest field '${prefix}.leadingValueFlags' accepts at most ${READ_ONLY_POLICY_MAX_LEADING_FLAGS} entries.`,
+          };
+        }
+        const deduped = new Set<string>();
+        for (let j = 0; j < item.leadingValueFlags.length; j += 1) {
+          const flag = item.leadingValueFlags[j];
+          if (typeof flag !== "string" || !READ_ONLY_FLAG_PATTERN.test(flag)) {
+            return {
+              ok: false,
+              error: `Manifest field '${prefix}.leadingValueFlags[${j}]' must be a valid CLI flag (e.g. "--target").`,
+            };
+          }
+          deduped.add(flag);
+        }
+        leadingValueFlags = [...deduped];
+      }
+
+      let exactArgSequences: ReadonlyArray<ReadonlyArray<string>> | undefined;
+      if (item.exactArgSequences !== undefined) {
+        if (!Array.isArray(item.exactArgSequences) || item.exactArgSequences.length === 0) {
+          return {
+            ok: false,
+            error: `Manifest field '${prefix}.exactArgSequences' must be a non-empty array.`,
+          };
+        }
+        if (item.exactArgSequences.length > READ_ONLY_POLICY_MAX_ARG_SEQUENCES) {
+          return {
+            ok: false,
+            error: `Manifest field '${prefix}.exactArgSequences' accepts at most ${READ_ONLY_POLICY_MAX_ARG_SEQUENCES} entries.`,
+          };
+        }
+        const sequences: Array<ReadonlyArray<string>> = [];
+        for (let j = 0; j < item.exactArgSequences.length; j += 1) {
+          const seq = item.exactArgSequences[j];
+          if (
+            !Array.isArray(seq) ||
+            seq.length === 0 ||
+            seq.length > READ_ONLY_POLICY_MAX_ARG_SEQ_LENGTH
+          ) {
+            return {
+              ok: false,
+              error: `Manifest field '${prefix}.exactArgSequences[${j}]' must be a non-empty array of 1..${READ_ONLY_POLICY_MAX_ARG_SEQ_LENGTH} tokens.`,
+            };
+          }
+          const tokens: string[] = [];
+          for (let k = 0; k < seq.length; k += 1) {
+            const tok = seq[k];
+            if (
+              typeof tok !== "string" ||
+              tok.length === 0 ||
+              tok.length > 128 ||
+              /[\s\0\p{Cc}]/u.test(tok)
+            ) {
+              return {
+                ok: false,
+                error: `Manifest field '${prefix}.exactArgSequences[${j}][${k}]' must be a non-empty token without whitespace or control characters.`,
+              };
+            }
+            tokens.push(tok);
+          }
+          sequences.push(tokens);
+        }
+        exactArgSequences = sequences;
+      }
+
+      parsedScripts.push({
+        runtime: item.runtime,
+        path: pathCheck.normalized,
+        ...(subcommands !== undefined ? { subcommands } : {}),
+        ...(leadingValueFlags !== undefined ? { leadingValueFlags } : {}),
+        ...(exactArgSequences !== undefined ? { exactArgSequences } : {}),
+      });
+    }
+    scripts = parsedScripts;
+  }
+
+  let mcpTools: ReadonlyArray<CtPluginReadOnlyMcpRule> | undefined;
+  if (raw.mcpTools !== undefined) {
+    if (!Array.isArray(raw.mcpTools)) {
+      return {
+        ok: false,
+        error: "Manifest field 'contributes.readOnlyPolicy.mcpTools' must be an array.",
+      };
+    }
+    if (raw.mcpTools.length > READ_ONLY_POLICY_MAX_MCP_RULES) {
+      return {
+        ok: false,
+        error: `Manifest field 'contributes.readOnlyPolicy.mcpTools' accepts at most ${READ_ONLY_POLICY_MAX_MCP_RULES} entries.`,
+      };
+    }
+    const parsedMcpRules: CtPluginReadOnlyMcpRule[] = [];
+    for (let i = 0; i < raw.mcpTools.length; i += 1) {
+      const item = raw.mcpTools[i];
+      const prefix = `contributes.readOnlyPolicy.mcpTools[${i}]`;
+      if (!isRecord(item)) {
+        return { ok: false, error: `Manifest field '${prefix}' must be an object.` };
+      }
+      if (!Array.isArray(item.servers) || item.servers.length === 0) {
+        return {
+          ok: false,
+          error: `Manifest field '${prefix}.servers' must be a non-empty array.`,
+        };
+      }
+      if (item.servers.length > READ_ONLY_POLICY_MAX_MCP_SERVERS) {
+        return {
+          ok: false,
+          error: `Manifest field '${prefix}.servers' accepts at most ${READ_ONLY_POLICY_MAX_MCP_SERVERS} entries.`,
+        };
+      }
+      const dedupedServers = new Set<string>();
+      for (let j = 0; j < item.servers.length; j += 1) {
+        const server = item.servers[j];
+        if (typeof server !== "string" || !READ_ONLY_MCP_SERVER_PATTERN.test(server)) {
+          return {
+            ok: false,
+            error: `Manifest field '${prefix}.servers[${j}]' must match ${READ_ONLY_MCP_SERVER_PATTERN.source}.`,
+          };
+        }
+        dedupedServers.add(server);
+      }
+
+      let tools: ReadonlyArray<string> | undefined;
+      if (item.tools !== undefined) {
+        if (!Array.isArray(item.tools)) {
+          return { ok: false, error: `Manifest field '${prefix}.tools' must be an array.` };
+        }
+        if (item.tools.length > READ_ONLY_POLICY_MAX_MCP_TOOLS) {
+          return {
+            ok: false,
+            error: `Manifest field '${prefix}.tools' accepts at most ${READ_ONLY_POLICY_MAX_MCP_TOOLS} entries.`,
+          };
+        }
+        const dedupedTools = new Set<string>();
+        for (let j = 0; j < item.tools.length; j += 1) {
+          const tool = item.tools[j];
+          if (typeof tool !== "string" || !READ_ONLY_MCP_TOOL_PATTERN.test(tool)) {
+            return {
+              ok: false,
+              error: `Manifest field '${prefix}.tools[${j}]' must match ${READ_ONLY_MCP_TOOL_PATTERN.source}.`,
+            };
+          }
+          dedupedTools.add(tool);
+        }
+        tools = [...dedupedTools];
+      }
+
+      let toolPrefixes: ReadonlyArray<string> | undefined;
+      if (item.toolPrefixes !== undefined) {
+        if (!Array.isArray(item.toolPrefixes)) {
+          return {
+            ok: false,
+            error: `Manifest field '${prefix}.toolPrefixes' must be an array.`,
+          };
+        }
+        if (item.toolPrefixes.length > READ_ONLY_POLICY_MAX_MCP_PREFIXES) {
+          return {
+            ok: false,
+            error: `Manifest field '${prefix}.toolPrefixes' accepts at most ${READ_ONLY_POLICY_MAX_MCP_PREFIXES} entries.`,
+          };
+        }
+        const dedupedPrefixes = new Set<string>();
+        for (let j = 0; j < item.toolPrefixes.length; j += 1) {
+          const p = item.toolPrefixes[j];
+          if (typeof p !== "string" || !READ_ONLY_MCP_PREFIX_PATTERN.test(p)) {
+            return {
+              ok: false,
+              error: `Manifest field '${prefix}.toolPrefixes[${j}]' must be a literal prefix matching ${READ_ONLY_MCP_PREFIX_PATTERN.source}.`,
+            };
+          }
+          dedupedPrefixes.add(p);
+        }
+        toolPrefixes = [...dedupedPrefixes];
+      }
+
+      if ((!tools || tools.length === 0) && (!toolPrefixes || toolPrefixes.length === 0)) {
+        return {
+          ok: false,
+          error: `Manifest field '${prefix}' must specify non-empty 'tools' and/or 'toolPrefixes'.`,
+        };
+      }
+
+      parsedMcpRules.push({
+        servers: [...dedupedServers],
+        ...(tools !== undefined ? { tools } : {}),
+        ...(toolPrefixes !== undefined ? { toolPrefixes } : {}),
+      });
+    }
+    mcpTools = parsedMcpRules;
+  }
+
+  let sensitivePathNames: ReadonlyArray<string> | undefined;
+  if (raw.sensitivePathNames !== undefined) {
+    if (!Array.isArray(raw.sensitivePathNames)) {
+      return {
+        ok: false,
+        error: "Manifest field 'contributes.readOnlyPolicy.sensitivePathNames' must be an array.",
+      };
+    }
+    if (raw.sensitivePathNames.length > READ_ONLY_POLICY_MAX_SENSITIVE_NAMES) {
+      return {
+        ok: false,
+        error: `Manifest field 'contributes.readOnlyPolicy.sensitivePathNames' accepts at most ${READ_ONLY_POLICY_MAX_SENSITIVE_NAMES} entries.`,
+      };
+    }
+    const deduped = new Set<string>();
+    for (let i = 0; i < raw.sensitivePathNames.length; i += 1) {
+      const name = raw.sensitivePathNames[i];
+      if (
+        typeof name !== "string" ||
+        name === "." ||
+        name === ".." ||
+        !READ_ONLY_SENSITIVE_NAME_PATTERN.test(name)
+      ) {
+        return {
+          ok: false,
+          error: `Manifest field 'contributes.readOnlyPolicy.sensitivePathNames[${i}]' must be a safe filename or segment (${READ_ONLY_SENSITIVE_NAME_PATTERN.source}).`,
+        };
+      }
+      deduped.add(name);
+    }
+    sensitivePathNames = [...deduped];
+  }
+
+  return {
+    ok: true,
+    readOnlyPolicy: {
+      workspace: {
+        ...(raw.workspace.matchBoundWorkspace !== undefined
+          ? { matchBoundWorkspace: raw.workspace.matchBoundWorkspace }
+          : {}),
+        ...(markers !== undefined ? { markers } : {}),
+      },
+      ...(raw.allowBuiltInReadOnlyCommands !== undefined
+        ? { allowBuiltInReadOnlyCommands: raw.allowBuiltInReadOnlyCommands }
+        : {}),
+      ...(scripts !== undefined ? { scripts } : {}),
+      ...(mcpTools !== undefined ? { mcpTools } : {}),
+      ...(sensitivePathNames !== undefined ? { sensitivePathNames } : {}),
+    },
+  };
+}
+
+function parseCodeExplorerConfig(
+  raw: unknown,
+):
+  | { readonly ok: true; readonly codeExplorer: CtPluginCodeExplorerConfig }
+  | { readonly ok: false; readonly error: string } {
+  if (!isRecord(raw)) {
+    return { ok: false, error: "Manifest field 'contributes.codeExplorer' must be an object." };
+  }
+  let repoCollections: ReadonlyArray<CtPluginCodeExplorerRepoCollection> | undefined;
+  if (raw.repoCollections !== undefined) {
+    if (!Array.isArray(raw.repoCollections)) {
+      return {
+        ok: false,
+        error: "Manifest field 'contributes.codeExplorer.repoCollections' must be an array.",
+      };
+    }
+    if (raw.repoCollections.length > CODE_EXPLORER_MAX_COLLECTIONS) {
+      return {
+        ok: false,
+        error: `Manifest field 'contributes.codeExplorer.repoCollections' accepts at most ${CODE_EXPLORER_MAX_COLLECTIONS} entries.`,
+      };
+    }
+    const collections: CtPluginCodeExplorerRepoCollection[] = [];
+    for (let i = 0; i < raw.repoCollections.length; i += 1) {
+      const item = raw.repoCollections[i];
+      const prefix = `contributes.codeExplorer.repoCollections[${i}]`;
+      if (!isRecord(item)) {
+        return { ok: false, error: `Manifest field '${prefix}' must be an object.` };
+      }
+      if (item.matchBoundWorkspace !== undefined && typeof item.matchBoundWorkspace !== "boolean") {
+        return {
+          ok: false,
+          error: `Manifest field '${prefix}.matchBoundWorkspace' must be a boolean.`,
+        };
+      }
+      let markers: ReadonlyArray<string> | undefined;
+      if (item.markers !== undefined) {
+        if (!Array.isArray(item.markers)) {
+          return { ok: false, error: `Manifest field '${prefix}.markers' must be an array.` };
+        }
+        if (item.markers.length > CODE_EXPLORER_MAX_MARKERS) {
+          return {
+            ok: false,
+            error: `Manifest field '${prefix}.markers' accepts at most ${CODE_EXPLORER_MAX_MARKERS} entries.`,
+          };
+        }
+        const deduped = new Set<string>();
+        for (let j = 0; j < item.markers.length; j += 1) {
+          const marker = item.markers[j];
+          if (
+            typeof marker !== "string" ||
+            marker === "." ||
+            marker === ".." ||
+            !CODE_EXPLORER_MARKER_PATTERN.test(marker)
+          ) {
+            return {
+              ok: false,
+              error: `Manifest field '${prefix}.markers[${j}]' must be a safe single-segment name.`,
+            };
+          }
+          deduped.add(marker);
+        }
+        markers = [...deduped];
+      }
+      if (typeof item.subdir === "string" && CONTROL_CHAR_PATTERN.test(item.subdir)) {
+        return {
+          ok: false,
+          error: `Manifest field '${prefix}.subdir' must not contain control characters.`,
+        };
+      }
+      const subdirCheck = validatePluginRelativePath(item.subdir, `${prefix}.subdir`);
+      if (!subdirCheck.ok) {
+        return { ok: false, error: subdirCheck.error };
+      }
+
+      let originLabel: string | undefined;
+      if (item.originLabel !== undefined) {
+        if (
+          typeof item.originLabel !== "string" ||
+          CONTROL_CHAR_PATTERN.test(item.originLabel) ||
+          item.originLabel.trim().length === 0 ||
+          item.originLabel.trim().length > CODE_EXPLORER_MAX_ORIGIN_LABEL
+        ) {
+          return {
+            ok: false,
+            error: `Manifest field '${prefix}.originLabel' must be a non-empty string of at most ${CODE_EXPLORER_MAX_ORIGIN_LABEL} characters.`,
+          };
+        }
+        originLabel = item.originLabel.trim();
+      }
+
+      let rootWarning: string | undefined;
+      if (item.rootWarning !== undefined) {
+        if (
+          typeof item.rootWarning !== "string" ||
+          CONTROL_CHAR_PATTERN.test(item.rootWarning) ||
+          item.rootWarning.trim().length === 0 ||
+          item.rootWarning.trim().length > CODE_EXPLORER_MAX_ROOT_WARNING
+        ) {
+          return {
+            ok: false,
+            error: `Manifest field '${prefix}.rootWarning' must be a non-empty string of at most ${CODE_EXPLORER_MAX_ROOT_WARNING} characters.`,
+          };
+        }
+        rootWarning = item.rootWarning.trim();
+      }
+
+      if (item.deprioritizeRoot !== undefined && typeof item.deprioritizeRoot !== "boolean") {
+        return {
+          ok: false,
+          error: `Manifest field '${prefix}.deprioritizeRoot' must be a boolean.`,
+        };
+      }
+
+      collections.push({
+        ...(item.matchBoundWorkspace !== undefined
+          ? { matchBoundWorkspace: item.matchBoundWorkspace }
+          : {}),
+        ...(markers !== undefined ? { markers } : {}),
+        subdir: subdirCheck.normalized,
+        ...(originLabel !== undefined ? { originLabel } : {}),
+        ...(rootWarning !== undefined ? { rootWarning } : {}),
+        ...(item.deprioritizeRoot !== undefined ? { deprioritizeRoot: item.deprioritizeRoot } : {}),
+      });
+    }
+    repoCollections = collections;
+  }
+
+  return {
+    ok: true,
+    codeExplorer: repoCollections !== undefined ? { repoCollections } : {},
+  };
+}
+
+function parsePluginCapabilities(
+  raw: unknown,
+  hasBackend: boolean,
+):
+  | { readonly ok: true; readonly capabilities: CtPluginCapabilities }
+  | { readonly ok: false; readonly error: string } {
+  if (!isRecord(raw)) {
+    return { ok: false, error: "Manifest field 'capabilities' must be an object." };
+  }
+
+  let inbox: CtPluginInboxCapability | undefined;
+  if (raw.inbox !== undefined) {
+    if (!hasBackend) {
+      return {
+        ok: false,
+        error: "Manifest field 'capabilities.inbox' requires 'backend' to be declared.",
+      };
+    }
+    if (!isRecord(raw.inbox)) {
+      return { ok: false, error: "Manifest field 'capabilities.inbox' must be an object." };
+    }
+    if (
+      typeof raw.inbox.apiVersion !== "number" ||
+      !Number.isInteger(raw.inbox.apiVersion) ||
+      raw.inbox.apiVersion !== 1
+    ) {
+      return {
+        ok: false,
+        error: "Manifest field 'capabilities.inbox.apiVersion' must be 1.",
+      };
+    }
+    let basePath = DEFAULT_INBOX_CAPABILITY_BASE_PATH;
+    if (raw.inbox.basePath !== undefined) {
+      const pathCheck = validateHttpRelativePath(raw.inbox.basePath, "capabilities.inbox.basePath");
+      if (!pathCheck.ok) {
+        return { ok: false, error: pathCheck.error };
+      }
+      basePath =
+        pathCheck.path.length > 1 && pathCheck.path.endsWith("/")
+          ? pathCheck.path.slice(0, -1)
+          : pathCheck.path;
+    }
+    inbox = {
+      apiVersion: 1,
+      basePath,
+    };
+  }
+
+  return {
+    ok: true,
+    capabilities: inbox !== undefined ? { inbox } : {},
   };
 }
 

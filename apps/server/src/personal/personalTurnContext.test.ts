@@ -214,7 +214,8 @@ const makeResolveInput = (
 
 describe("personalTurnContext", () => {
   describe("isAutomatedExternalMessageId", () => {
-    it("matches slack-relay:, plugin:, and personal-heartbeat: prefixes only", () => {
+    it("matches plugin-proxy:, slack-relay:, plugin:, and personal-heartbeat: prefixes only", () => {
+      assert.isTrue(isAutomatedExternalMessageId("plugin-proxy:bridge:msg:123"));
       assert.isTrue(isAutomatedExternalMessageId("slack-relay:msg:123"));
       assert.isTrue(isAutomatedExternalMessageId("plugin:ct-slack-relay:msg:123"));
       assert.isTrue(isAutomatedExternalMessageId("plugin:ct-pipeline:msg:123"));
@@ -225,7 +226,7 @@ describe("personalTurnContext", () => {
       assert.isFalse(isAutomatedExternalMessageId("my-personal-heartbeat:msg:123"));
     });
 
-    it("excludes personal-heartbeat: turns from human-chat <personal_context> injection", () => {
+    it("excludes personal-heartbeat: and plugin-proxy: turns from human-chat <personal_context> injection", () => {
       assert.isFalse(
         isEligiblePersonalContextTurn(
           makeEligibilityInput({
@@ -235,11 +236,21 @@ describe("personalTurnContext", () => {
           }),
         ),
       );
+      assert.isFalse(
+        isEligiblePersonalContextTurn(
+          makeEligibilityInput({
+            providerMessage: baseMessage({
+              id: MessageId.make("plugin-proxy:bridge:msg:task-1"),
+            }),
+          }),
+        ),
+      );
     });
   });
 
   describe("isExternalProxyMessageId", () => {
-    it("matches only external proxy prefixes (slack-relay: and plugin:ct-slack-relay:)", () => {
+    it("matches plugin-proxy: and legacy external proxy prefixes (slack-relay: and plugin:ct-slack-relay:)", () => {
+      assert.isTrue(isExternalProxyMessageId("plugin-proxy:any-bridge:msg:123"));
       assert.isTrue(isExternalProxyMessageId("slack-relay:msg:123"));
       assert.isTrue(isExternalProxyMessageId("plugin:ct-slack-relay:msg:123"));
       assert.isFalse(isExternalProxyMessageId("plugin:ct-pipeline:msg:123"));

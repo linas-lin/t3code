@@ -1,5 +1,5 @@
 import * as DocumentText from "../../provider/DocumentText.ts";
-import { isCtStudioSafeReadOnlyClaudeTool } from "../../policy/readOnlyPermissionPolicy.ts";
+import { isSafeReadOnlyClaudeTool } from "../../policy/readOnlyPermissionPolicy.ts";
 import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
@@ -14021,7 +14021,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
           if (
             callbackOptions.matchedAskRule === undefined &&
-            isCtStudioSafeReadOnlyClaudeTool(context.input.runtimePolicy, toolName, nativeToolInput)
+            isSafeReadOnlyClaudeTool(context.input.runtimePolicy, toolName, nativeToolInput)
           ) {
             return {
               behavior: "allow",

@@ -5,11 +5,11 @@ import {
   ancestorDirectoryPaths,
   buildAvailableRepoScopes,
   buildFilteredTreeRows,
+  buildRepoScopeId,
   filterAndSortRepoScopes,
   findFileNameMatchRanges,
   flattenVisibleTreeRows,
   formatCompactParentPath,
-  isCtStudioWorkspace,
   isTestFilePath,
   matchesPathFilter,
   partitionSelectedScopeChips,
@@ -21,46 +21,81 @@ import {
 const ENV = "env-1" as EnvironmentId;
 
 describe("repoScope.logic", () => {
-  it("detects ct-studio workspaces by path suffix or title", () => {
-    expect(isCtStudioWorkspace({ title: "ct-studio", workspaceRoot: "/work/ct-studio" })).toBe(
-      true,
-    );
-    expect(isCtStudioWorkspace({ title: "Team", workspaceRoot: "C:\\dev\\ct-studio\\" })).toBe(
-      true,
-    );
-    expect(
-      isCtStudioWorkspace({ title: "blueapron-project", workspaceRoot: "/work/blueapron-project" }),
-    ).toBe(false);
-  });
+  it("deduplicates registered projects and plugin-discovered repos while putting deprioritized roots last", () => {
+    const rootAnnotations = new Map([
+      [
+        buildRepoScopeId(ENV, "/work/monorepo-root"),
+        {
+          warning: "Contains worktrees/ which may return duplicate search matches.",
+          deprioritized: true,
+        },
+      ],
+    ]);
 
-  it("deduplicates registered projects and ct-studio/repos symlinks while putting ct-studio root last", () => {
     const scopes = buildAvailableRepoScopes({
       projects: [
-        { environmentId: ENV, title: "ct-studio", workspaceRoot: "/work/ct-studio" },
+        { environmentId: ENV, title: "monorepo-root", workspaceRoot: "/work/monorepo-root" },
         {
           environmentId: ENV,
           title: "blueapron-project",
           workspaceRoot: "/work/blueapron-project",
         },
       ],
-      ctStudioRepos: [
+      pluginRepos: [
         {
           environmentId: ENV,
           name: "blueapron-project",
-          cwd: "/work/ct-studio/repos/blueapron-project",
+          cwd: "/work/monorepo-root/repos/blueapron-project",
+          originLabel: "repos/",
         },
-        { environmentId: ENV, name: "protos", cwd: "/work/ct-studio/repos/protos" },
+        {
+          environmentId: ENV,
+          name: "protos",
+          cwd: "/work/monorepo-root/repos/protos",
+          originLabel: "repos/",
+        },
       ],
       customRepos: [{ environmentId: ENV, name: "extra", cwd: "/work/extra/" }],
+      rootAnnotations,
     });
 
     expect(
-      scopes.map((s) => ({ name: s.name, origin: s.origin, ct: Boolean(s.isCtStudioRoot) })),
+      scopes.map((s) => ({
+        name: s.name,
+        origin: s.origin,
+        originLabel: s.originLabel,
+        deprioritized: Boolean(s.deprioritized),
+        warning: s.warning,
+      })),
     ).toEqual([
-      { name: "blueapron-project", origin: "project", ct: false },
-      { name: "extra", origin: "custom", ct: false },
-      { name: "protos", origin: "ct-repos", ct: false },
-      { name: "ct-studio", origin: "project", ct: true },
+      {
+        name: "blueapron-project",
+        origin: "project",
+        originLabel: undefined,
+        deprioritized: false,
+        warning: undefined,
+      },
+      {
+        name: "extra",
+        origin: "custom",
+        originLabel: undefined,
+        deprioritized: false,
+        warning: undefined,
+      },
+      {
+        name: "protos",
+        origin: "plugin",
+        originLabel: "repos/",
+        deprioritized: false,
+        warning: undefined,
+      },
+      {
+        name: "monorepo-root",
+        origin: "project",
+        originLabel: undefined,
+        deprioritized: true,
+        warning: "Contains worktrees/ which may return duplicate search matches.",
+      },
     ]);
   });
 
@@ -72,18 +107,24 @@ describe("repoScope.logic", () => {
     expect(matchesPathFilter("src/billing/Invoice.java", "order/")).toBe(false);
   });
 
-  it("selects active business project initially and avoids auto-selecting ct-studio root", () => {
+  it("selects active primary project initially and avoids auto-selecting deprioritized root", () => {
+    const rootAnnotations = new Map([
+      [buildRepoScopeId(ENV, "/work/monorepo-root"), { deprioritized: true }],
+    ]);
     const scopes = buildAvailableRepoScopes({
       projects: [
-        { environmentId: ENV, title: "ct-studio", workspaceRoot: "/work/ct-studio" },
+        { environmentId: ENV, title: "monorepo-root", workspaceRoot: "/work/monorepo-root" },
         {
           environmentId: ENV,
           title: "blueapron-project",
           workspaceRoot: "/work/blueapron-project",
         },
       ],
-      ctStudioRepos: [{ environmentId: ENV, name: "protos", cwd: "/work/ct-studio/repos/protos" }],
+      pluginRepos: [
+        { environmentId: ENV, name: "protos", cwd: "/work/monorepo-root/repos/protos" },
+      ],
       customRepos: [],
+      rootAnnotations,
     });
 
     expect(
@@ -97,7 +138,7 @@ describe("repoScope.logic", () => {
     expect(
       pickInitialSelectedScopeIds({
         available: scopes,
-        activeCwd: "/work/ct-studio",
+        activeCwd: "/work/monorepo-root",
         activeEnvironmentId: ENV,
       }),
     ).toEqual([]);
@@ -339,16 +380,20 @@ describe("repoScope.logic", () => {
   });
 
   it("filters scopes by name or path, orders selected first, and bounds visible header chips", () => {
+    const rootAnnotations = new Map([
+      [buildRepoScopeId(ENV, "/work/monorepo-root"), { deprioritized: true }],
+    ]);
     const scopes = buildAvailableRepoScopes({
       projects: [
-        { environmentId: ENV, title: "ct-studio", workspaceRoot: "/work/ct-studio" },
+        { environmentId: ENV, title: "monorepo-root", workspaceRoot: "/work/monorepo-root" },
         { environmentId: ENV, title: "alpha-service", workspaceRoot: "/work/alpha-service" },
         { environmentId: ENV, title: "beta-service", workspaceRoot: "/work/beta-service" },
         { environmentId: ENV, title: "gamma-web", workspaceRoot: "/work/repos/gamma-web" },
         { environmentId: ENV, title: "delta-api", workspaceRoot: "/work/repos/delta-api" },
       ],
-      ctStudioRepos: [],
+      pluginRepos: [],
       customRepos: [],
+      rootAnnotations,
     });
 
     const selected = [
@@ -364,7 +409,7 @@ describe("repoScope.logic", () => {
       "alpha-service",
       "beta-service",
       "delta-api",
-      "ct-studio",
+      "monorepo-root",
     ]);
 
     const pathFiltered = filterAndSortRepoScopes(scopes, selected, "/work/repos/");

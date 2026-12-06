@@ -5,39 +5,74 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-export interface CtStudioReadOnlyPolicyInput {
+import { TOOL_CALL, TOOL_SEARCH } from "../mcp/McpToolExposure.ts";
+import {
+  type CompiledReadOnlyPolicy,
+  type CompiledReadOnlyScriptRule,
+  getReadOnlyPolicySnapshot,
+  type ReadOnlyPolicySnapshot,
+} from "./readOnlyPolicyRegistry.ts";
+
+export interface ReadOnlyPolicyInput {
   readonly runtimeMode: RuntimeMode;
   readonly cwd: string | null;
   readonly approvalPolicy?: unknown;
   readonly sandboxPolicy?: unknown;
 }
 
-export interface CtStudioReadOnlyPolicyOptions {
-  readonly isCtStudioWorkspace?: (cwd: string) => boolean;
+export interface ReadOnlyPolicyEvaluationOptions {
+  readonly cwd?: string | null | undefined;
+  readonly snapshot?: ReadOnlyPolicySnapshot | undefined;
+  readonly toolInput?: Record<string, unknown> | undefined;
 }
 
-const CT_STUDIO_WORKSPACE_MARKERS = [
-  ".agents/skills/query-data/scripts/cli.mjs",
-  ".agents/skills/query-dw/scripts/cli.mjs",
-  ".agents/skills/query-logs/scripts/cli.mjs",
-] as const;
+const WORKSPACE_CACHE_MAX_ENTRIES = 256;
+const workspacePolicyMatchCache = new Map<string, boolean>();
+let cachedSnapshotVersion = -1;
 
-const WORKSPACE_CACHE_MAX_ENTRIES = 128;
-const workspaceDetectionCache = new Map<string, boolean>();
+function realpathSafe(targetPath: string): string {
+  try {
+    return NodeFS.realpathSync(targetPath);
+  } catch {
+    return targetPath;
+  }
+}
 
-function isCtStudioWorkspace(cwd: string | null | undefined): boolean {
-  if (typeof cwd !== "string") return false;
-  const trimmed = cwd.trim();
-  if (trimmed.length === 0) return false;
-  const normalized = NodePath.resolve(trimmed);
-  const cached = workspaceDetectionCache.get(normalized);
-  if (cached !== undefined) return cached;
+function matchesCompiledPolicy(
+  resolvedCwd: string,
+  realCwd: string,
+  policy: CompiledReadOnlyPolicy,
+  snapshotVersion: number,
+): boolean {
+  if (
+    policy.matchBoundWorkspace &&
+    policy.boundWorkspaceRoot !== null &&
+    (policy.boundWorkspaceRoot === resolvedCwd ||
+      policy.boundWorkspaceRoot === realCwd ||
+      (policy.boundWorkspaceRealRoot !== null && policy.boundWorkspaceRealRoot === realCwd))
+  ) {
+    return true;
+  }
+  if (policy.markers.length === 0) {
+    return false;
+  }
 
-  let detected = false;
-  for (const marker of CT_STUDIO_WORKSPACE_MARKERS) {
+  if (cachedSnapshotVersion !== snapshotVersion) {
+    workspacePolicyMatchCache.clear();
+    cachedSnapshotVersion = snapshotVersion;
+  }
+
+  const cacheKey = `${policy.pluginId}::${resolvedCwd}`;
+  const cached = workspacePolicyMatchCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  let matched = false;
+  for (const marker of policy.markers) {
     try {
-      if (NodeFS.statSync(NodePath.join(normalized, marker)).isFile()) {
-        detected = true;
+      if (NodeFS.statSync(NodePath.join(resolvedCwd, marker)).isFile()) {
+        matched = true;
         break;
       }
     } catch {
@@ -45,17 +80,36 @@ function isCtStudioWorkspace(cwd: string | null | undefined): boolean {
     }
   }
 
-  if (workspaceDetectionCache.size >= WORKSPACE_CACHE_MAX_ENTRIES) {
-    workspaceDetectionCache.clear();
+  if (workspacePolicyMatchCache.size >= WORKSPACE_CACHE_MAX_ENTRIES) {
+    workspacePolicyMatchCache.clear();
   }
-  workspaceDetectionCache.set(normalized, detected);
-  return detected;
+  workspacePolicyMatchCache.set(cacheKey, matched);
+  return matched;
 }
 
-function isPolicyEligibleForReadOnlyAutoAllow(
-  policy: CtStudioReadOnlyPolicyInput,
-  options?: CtStudioReadOnlyPolicyOptions,
-): boolean {
+function resolveMatchedPolicies(
+  cwd: string | null | undefined,
+  snapshot: ReadOnlyPolicySnapshot,
+): ReadonlyArray<CompiledReadOnlyPolicy> {
+  if (typeof cwd !== "string" || snapshot.policies.length === 0) {
+    return [];
+  }
+  const trimmed = cwd.trim();
+  if (trimmed.length === 0) {
+    return [];
+  }
+  const resolvedCwd = NodePath.resolve(trimmed);
+  const realCwd = realpathSafe(resolvedCwd);
+  const matched: CompiledReadOnlyPolicy[] = [];
+  for (const policy of snapshot.policies) {
+    if (matchesCompiledPolicy(resolvedCwd, realCwd, policy, snapshot.version)) {
+      matched.push(policy);
+    }
+  }
+  return matched;
+}
+
+function isPolicyEligibleForReadOnlyAutoAllow(policy: ReadOnlyPolicyInput): boolean {
   if (policy.runtimeMode === "full-access") return false;
   if (policy.approvalPolicy !== undefined && policy.approvalPolicy !== "never") {
     return false;
@@ -68,80 +122,8 @@ function isPolicyEligibleForReadOnlyAutoAllow(
   ) {
     return false;
   }
-  if (!policy.cwd) return false;
-  const checkWorkspace = options?.isCtStudioWorkspace ?? isCtStudioWorkspace;
-  return checkWorkspace(policy.cwd);
+  return true;
 }
-
-const READ_ONLY_NODE_SKILLS: Readonly<Record<string, ReadonlySet<string>>> = {
-  ".agents/skills/query-data/scripts/cli.mjs": new Set([
-    "profiles",
-    "check",
-    "mysql",
-    "mongo",
-    "discover",
-    "--help",
-    "-h",
-  ]),
-  ".agents/skills/query-dw/scripts/cli.mjs": new Set([
-    "profiles",
-    "check",
-    "datasets",
-    "tables",
-    "describe",
-    "query",
-    "--help",
-    "-h",
-  ]),
-  ".agents/skills/query-logs/scripts/cli.mjs": new Set([
-    "profiles",
-    "check",
-    "search",
-    "chain",
-    "indices",
-    "trace",
-    "--help",
-    "-h",
-  ]),
-  ".agents/skills/slack-relay/scripts/cli.mjs": new Set([
-    "check",
-    "status",
-    "pending",
-    "channels",
-    "users",
-    "--help",
-    "-h",
-  ]),
-  ".agents/skills/slack-assist/scripts/cli.mjs": new Set([
-    "status",
-    "items",
-    "can-reply",
-    "--help",
-    "-h",
-  ]),
-  ".agents/skills/personal-slack-reply/scripts/format-slack.mjs": new Set([
-    "--convert",
-    "--check",
-    "--help",
-    "-h",
-  ]),
-};
-
-const READ_ONLY_SHELL_SCRIPTS = new Set([
-  ".agents/skills/ct-vpn/scripts/check-vpn-status.sh",
-  ".agents/skills/ct-vpn/scripts/proxy-port.sh",
-]);
-
-const READ_ONLY_PYTHON_SKILLS: Readonly<Record<string, ReadonlySet<string>>> = {
-  ".agents/skills/link-repo/scripts/repo.py": new Set([
-    "list",
-    "discover",
-    "status",
-    "--help",
-    "-h",
-  ]),
-  ".agents/skills/setup/scripts/doctor.py": new Set(["*"]),
-};
 
 const SIMPLE_READ_ONLY_BINARIES = new Set([
   "date",
@@ -196,12 +178,11 @@ const SAFE_GIT_BRANCH_FLAGS = new Set([
 
 const SAFE_STDERR_REDIRECT_TOKENS = new Set(["2>&1", "2>/dev/null"]);
 
-const SENSITIVE_PATH_PATTERNS: ReadonlyArray<RegExp> = [
+const BASE_SENSITIVE_PATH_PATTERNS: ReadonlyArray<RegExp> = [
   /(?:^|[/\\])\.env(?:\.[^/\\]*)?$/i,
   /(?:^|[/\\])secrets(?:[/\\]|$)/i,
   /(?:^|[/\\])\.ssh(?:[/\\]|$)/i,
   /(?:^|[/\\])id_(?:rsa|ed25519|ecdsa)/i,
-  /(?:^|[/\\])slack-relay\.json$/i,
   /(?:^|[/\\])credentials(?:\.[^/\\]*)?$/i,
   /(?:^|[/\\])\.netrc$/i,
   /(?:^|[/\\])\.aws(?:[/\\]|$)/i,
@@ -216,11 +197,29 @@ function normalizeRelativeScriptPath(raw: string): string | null {
   return withoutDotPrefix;
 }
 
-function hasSensitivePathArg(args: ReadonlyArray<string>): boolean {
+function collectExtraSensitivePathPatterns(
+  policies: ReadonlyArray<CompiledReadOnlyPolicy>,
+): ReadonlyArray<RegExp> {
+  const extra: RegExp[] = [];
+  for (const policy of policies) {
+    for (const pattern of policy.sensitivePathPatterns) {
+      extra.push(pattern);
+    }
+  }
+  return extra;
+}
+
+function hasSensitivePathArg(
+  args: ReadonlyArray<string>,
+  extraPatterns: ReadonlyArray<RegExp>,
+): boolean {
   for (const arg of args) {
     const trimmed = arg.trim();
     if (!trimmed) continue;
-    for (const pattern of SENSITIVE_PATH_PATTERNS) {
+    for (const pattern of BASE_SENSITIVE_PATH_PATTERNS) {
+      if (pattern.test(trimmed)) return true;
+    }
+    for (const pattern of extraPatterns) {
       if (pattern.test(trimmed)) return true;
     }
   }
@@ -472,8 +471,11 @@ function parseSafeShellSegments(rawCommand: string): ReadonlyArray<ReadonlyArray
   return segments.length > 0 ? segments : null;
 }
 
-function isSafeSedSegment(args: ReadonlyArray<string>): boolean {
-  if (hasSensitivePathArg(args)) return false;
+function isSafeSedSegment(
+  args: ReadonlyArray<string>,
+  extraSensitivePatterns: ReadonlyArray<RegExp>,
+): boolean {
+  if (hasSensitivePathArg(args, extraSensitivePatterns)) return false;
   let hasQuietPrintFlag = false;
   for (const arg of args) {
     if (
@@ -499,7 +501,10 @@ function isSafeSedSegment(args: ReadonlyArray<string>): boolean {
   return /^[0-9$,\s;p!=q]+$/.test(scriptExpr);
 }
 
-function isSafeGitSegment(args: ReadonlyArray<string>): boolean {
+function isSafeGitSegment(
+  args: ReadonlyArray<string>,
+  extraSensitivePatterns: ReadonlyArray<RegExp>,
+): boolean {
   if (args.length === 0) return false;
   let idx = 0;
 
@@ -507,7 +512,9 @@ function isSafeGitSegment(args: ReadonlyArray<string>): boolean {
     const token = args[idx]!;
     if (token === "-C") {
       const dir = args[idx + 1];
-      if (!dir || dir.includes("..") || hasSensitivePathArg([dir])) return false;
+      if (!dir || dir.includes("..") || hasSensitivePathArg([dir], extraSensitivePatterns)) {
+        return false;
+      }
       idx += 2;
       continue;
     }
@@ -523,7 +530,7 @@ function isSafeGitSegment(args: ReadonlyArray<string>): boolean {
   const subcommand = args[idx];
   if (!subcommand) return false;
   const rest = args.slice(idx + 1);
-  if (hasSensitivePathArg(rest)) return false;
+  if (hasSensitivePathArg(rest, extraSensitivePatterns)) return false;
 
   if (subcommand === "branch") {
     return rest.every((token) => SAFE_GIT_BRANCH_FLAGS.has(token));
@@ -538,77 +545,73 @@ function isSafeGitSegment(args: ReadonlyArray<string>): boolean {
   return true;
 }
 
-function isSafeNodeSkillSegment(args: ReadonlyArray<string>): boolean {
-  const scriptArg = args[0];
-  if (!scriptArg || scriptArg.startsWith("-")) return false;
-  const normalizedScript = normalizeRelativeScriptPath(scriptArg);
-  if (!normalizedScript) return false;
+function matchesScriptRule(
+  rule: CompiledReadOnlyScriptRule,
+  normalizedScript: string,
+  rest: ReadonlyArray<string>,
+  extraSensitivePatterns: ReadonlyArray<RegExp>,
+): boolean {
+  if (rule.path !== normalizedScript) return false;
+  if (hasSensitivePathArg(rest, extraSensitivePatterns)) return false;
 
-  const allowedSubcommands = READ_ONLY_NODE_SKILLS[normalizedScript];
-  if (!allowedSubcommands) return false;
-
-  const rest = args.slice(1);
-  if (normalizedScript === ".agents/skills/personal-slack-reply/scripts/format-slack.mjs") {
-    // Disallow reading arbitrary sensitive files via --file
-    if (hasSensitivePathArg(rest)) return false;
-    return rest.every(
-      (token, index) =>
-        allowedSubcommands.has(token) ||
-        token === "--file" ||
-        token.startsWith("--file=") ||
-        rest[index - 1] === "--file",
-    );
-  }
-
-  const subcommand = rest[0];
-  if (!subcommand || !allowedSubcommands.has(subcommand)) return false;
-
-  // Raising BigQuery scan cost ceiling requires explicit user confirmation.
-  if (normalizedScript === ".agents/skills/query-dw/scripts/cli.mjs") {
-    for (const token of rest) {
-      if (token === "--max-gb" || token.startsWith("--max-gb=")) return false;
+  for (const seq of rule.exactArgSequences) {
+    if (rest.length === seq.length && seq.every((token, index) => rest[index] === token)) {
+      return true;
     }
   }
 
-  return true;
+  if (rule.subcommands !== null) {
+    if (rule.subcommands.has("*")) return true;
+    let subIdx = 0;
+    while (subIdx < rest.length) {
+      const token = rest[subIdx]!;
+      if (rule.leadingValueFlags.has(token)) {
+        if (subIdx + 1 >= rest.length) return false;
+        subIdx += 2;
+        continue;
+      }
+      const eqIdx = token.indexOf("=");
+      if (eqIdx > 0 && rule.leadingValueFlags.has(token.slice(0, eqIdx))) {
+        subIdx += 1;
+        continue;
+      }
+      break;
+    }
+    const subcommand = rest[subIdx];
+    return subcommand !== undefined && rule.subcommands.has(subcommand);
+  }
+
+  // Shell scripts without declared subcommands/exactArgSequences allow invocation with non-sensitive args;
+  // node/python scripts fail closed unless subcommands or exactArgSequences are declared.
+  return rule.runtime === "shell" && rule.exactArgSequences.length === 0;
 }
 
-function isSafePythonSkillSegment(args: ReadonlyArray<string>): boolean {
-  const scriptArg = args[0];
-  if (!scriptArg || scriptArg.startsWith("-")) return false;
+function matchesPolicyScriptSegment(
+  policies: ReadonlyArray<CompiledReadOnlyPolicy>,
+  runtime: CompiledReadOnlyScriptRule["runtime"],
+  scriptArg: string,
+  rest: ReadonlyArray<string>,
+  extraSensitivePatterns: ReadonlyArray<RegExp>,
+): boolean {
   const normalizedScript = normalizeRelativeScriptPath(scriptArg);
   if (!normalizedScript) return false;
-
-  const rest = args.slice(1);
-  if (normalizedScript === ".agents/skills/setup/scripts/steps.py") {
-    if (rest[0] === "update" && rest.length === 2 && rest[1] === "--hook") return true;
-    if (rest[0] === "whats-new" && (rest[1] === "list" || rest[1] === "check")) return true;
-    return false;
-  }
-
-  const allowedSubcommands = READ_ONLY_PYTHON_SKILLS[normalizedScript];
-  if (!allowedSubcommands) return false;
-  if (allowedSubcommands.has("*")) return true;
-
-  // Support optional `--target repos|hosts` before subcommand in link-repo/repo.py
-  let subIdx = 0;
-  while (subIdx < rest.length && rest[subIdx]?.startsWith("--")) {
-    const flag = rest[subIdx]!;
-    if (flag === "--target") {
-      subIdx += 2;
-      continue;
+  for (const policy of policies) {
+    for (const rule of policy.scripts) {
+      if (rule.runtime !== runtime) continue;
+      if (matchesScriptRule(rule, normalizedScript, rest, extraSensitivePatterns)) {
+        return true;
+      }
     }
-    if (flag.startsWith("--target=")) {
-      subIdx += 1;
-      continue;
-    }
-    break;
   }
-  const subcommand = rest[subIdx];
-  return subcommand !== undefined && allowedSubcommands.has(subcommand);
+  return false;
 }
 
-function isSafeReadOnlySegment(rawTokens: ReadonlyArray<string>): boolean {
+function isSafeReadOnlySegment(
+  rawTokens: ReadonlyArray<string>,
+  matchedPolicies: ReadonlyArray<CompiledReadOnlyPolicy>,
+  allowBuiltInReadOnlyCommands: boolean,
+  extraSensitivePatterns: ReadonlyArray<RegExp>,
+): boolean {
   const tokens = rawTokens.filter((token) => !SAFE_STDERR_REDIRECT_TOKENS.has(token));
   if (tokens.length === 0) return false;
 
@@ -618,98 +621,101 @@ function isSafeReadOnlySegment(rawTokens: ReadonlyArray<string>): boolean {
   const args = tokens.slice(1);
 
   if (cmd === "node") {
-    return isSafeNodeSkillSegment(args);
+    const scriptArg = args[0];
+    if (!scriptArg || scriptArg.startsWith("-")) return false;
+    return matchesPolicyScriptSegment(
+      matchedPolicies,
+      "node",
+      scriptArg,
+      args.slice(1),
+      extraSensitivePatterns,
+    );
   }
 
   if (cmd === "python3" || cmd === "python") {
-    return isSafePythonSkillSegment(args);
+    const scriptArg = args[0];
+    if (!scriptArg || scriptArg.startsWith("-")) return false;
+    return matchesPolicyScriptSegment(
+      matchedPolicies,
+      "python",
+      scriptArg,
+      args.slice(1),
+      extraSensitivePatterns,
+    );
   }
 
   if (cmd === "bash" || cmd === "sh") {
     const scriptArg = args[0];
     if (!scriptArg || scriptArg.startsWith("-")) return false;
-    const normalized = normalizeRelativeScriptPath(scriptArg);
-    return normalized !== null && READ_ONLY_SHELL_SCRIPTS.has(normalized);
+    return matchesPolicyScriptSegment(
+      matchedPolicies,
+      "shell",
+      scriptArg,
+      args.slice(1),
+      extraSensitivePatterns,
+    );
   }
 
-  const normalizedDirectScript = normalizeRelativeScriptPath(cmd);
-  if (normalizedDirectScript !== null && READ_ONLY_SHELL_SCRIPTS.has(normalizedDirectScript)) {
+  if (
+    !cmd.startsWith("-") &&
+    matchesPolicyScriptSegment(matchedPolicies, "shell", cmd, args, extraSensitivePatterns)
+  ) {
     return true;
   }
 
+  if (!allowBuiltInReadOnlyCommands) {
+    return false;
+  }
+
   if (cmd === "git") {
-    return isSafeGitSegment(args);
+    return isSafeGitSegment(args, extraSensitivePatterns);
   }
 
   if (cmd === "sed") {
-    return isSafeSedSegment(args);
+    return isSafeSedSegment(args, extraSensitivePatterns);
   }
 
   if (SIMPLE_READ_ONLY_BINARIES.has(cmd)) {
     if (cmd === "jq" && args.some((a) => a === "-i" || a === "--in-place")) return false;
-    return !hasSensitivePathArg(args);
+    return !hasSensitivePathArg(args, extraSensitivePatterns);
   }
 
   return false;
 }
 
-export function isSafeCtStudioReadOnlyCommand(command: string): boolean {
+export function isSafeReadOnlyCommand(
+  command: string,
+  options?: {
+    readonly cwd?: string | null | undefined;
+    readonly snapshot?: ReadOnlyPolicySnapshot | undefined;
+  },
+): boolean {
+  const snapshot = options?.snapshot ?? getReadOnlyPolicySnapshot();
+  const matchedPolicies = resolveMatchedPolicies(options?.cwd, snapshot);
+  if (matchedPolicies.length === 0) {
+    return false;
+  }
+
   const segments = parseSafeShellSegments(command);
   if (segments === null) return false;
-  return segments.every(isSafeReadOnlySegment);
+
+  const allowBuiltInReadOnlyCommands = matchedPolicies.some(
+    (policy) => policy.allowBuiltInReadOnlyCommands,
+  );
+  const extraSensitivePatterns = collectExtraSensitivePathPatterns(matchedPolicies);
+
+  return segments.every((segment) =>
+    isSafeReadOnlySegment(
+      segment,
+      matchedPolicies,
+      allowBuiltInReadOnlyCommands,
+      extraSensitivePatterns,
+    ),
+  );
 }
-
-const READ_ONLY_DATADOG_TOOLS = new Set([
-  "aggregate_events",
-  "aggregate_rum_events",
-  "aggregate_spans",
-  "analyze_datadog_logs",
-  "ask_widget_expert",
-  "get_change_stories",
-  "get_datadog_dashboard",
-  "get_datadog_incident",
-  "get_datadog_metric",
-  "get_datadog_metric_context",
-  "get_datadog_notebook",
-  "get_datadog_trace",
-  "get_widget_reference",
-  "list_datadog_skills",
-  "load_datadog_skill",
-  "search_datadog_dashboards",
-  "search_datadog_entities",
-  "search_datadog_events",
-  "search_datadog_hosts",
-  "search_datadog_incidents",
-  "search_datadog_logs",
-  "search_datadog_metrics",
-  "search_datadog_monitors",
-  "search_datadog_notebooks",
-  "search_datadog_rum_events",
-  "search_datadog_sdk",
-  "search_datadog_spans",
-]);
-
-const READ_ONLY_SLACK_MCP_TOOLS = new Set([
-  "slack_get_reactions",
-  "slack_list_channel_members",
-  "slack_list_user_channels",
-  "slack_read_canvas",
-  "slack_read_channel",
-  "slack_read_file",
-  "slack_read_list",
-  "slack_read_list_comments",
-  "slack_read_thread",
-  "slack_read_user_profile",
-  "slack_search_channels",
-  "slack_search_emojis",
-  "slack_search_public",
-  "slack_search_public_and_private",
-  "slack_search_users",
-]);
 
 const READ_ONLY_T3_CODE_TOOLS = new Set([
   "ci_logs",
-  "ct_slack_list",
   "list_issues",
   "list_scheduled_tasks",
   "list_thread_issues",
@@ -729,30 +735,47 @@ const READ_ONLY_T3_CODE_TOOLS = new Set([
   "t3_worktree_status",
 ]);
 
-const READ_ONLY_ATLASSIAN_PREFIX = /^(?:get|search|list|fetch|lookup|read)[A-Z_]/;
+function isSafeT3CodeMcpTool(
+  tool: string,
+  toolInput: Record<string, unknown> | undefined,
+  snapshot: ReadOnlyPolicySnapshot,
+): boolean {
+  if (tool === TOOL_CALL) {
+    const target = typeof toolInput?.name === "string" ? toolInput.name.trim() : "";
+    if (target.length === 0 || target === TOOL_CALL || target === TOOL_SEARCH) {
+      return false;
+    }
+    return READ_ONLY_T3_CODE_TOOLS.has(target) || snapshot.pluginReadOnlyMcpTools.has(target);
+  }
+  return READ_ONLY_T3_CODE_TOOLS.has(tool) || snapshot.pluginReadOnlyMcpTools.has(tool);
+}
 
-export function isSafeCtStudioReadOnlyMcpTool(serverName: string, toolName: string): boolean {
+export function isSafeReadOnlyMcpTool(
+  serverName: string,
+  toolName: string,
+  options?: ReadOnlyPolicyEvaluationOptions,
+): boolean {
   const server = serverName.trim().toLowerCase();
   const tool = toolName.trim();
   if (!server || !tool) return false;
 
-  if (server === "ct-mcp_datadog" || server === "datadog") {
-    return READ_ONLY_DATADOG_TOOLS.has(tool);
-  }
-  if (server === "ct-mcp_slack" || server === "slack") {
-    return READ_ONLY_SLACK_MCP_TOOLS.has(tool);
-  }
+  const snapshot = options?.snapshot ?? getReadOnlyPolicySnapshot();
   if (server === "t3-code") {
-    return READ_ONLY_T3_CODE_TOOLS.has(tool);
+    return isSafeT3CodeMcpTool(tool, options?.toolInput, snapshot);
   }
-  if (server === "atlassian" || server === "ct-mcp_atlassian") {
-    return READ_ONLY_ATLASSIAN_PREFIX.test(tool);
+
+  const matchedPolicies = resolveMatchedPolicies(options?.cwd, snapshot);
+  for (const policy of matchedPolicies) {
+    for (const rule of policy.mcpTools) {
+      if (!rule.servers.has(server)) continue;
+      if (rule.tools.has(tool)) return true;
+      if (rule.toolPrefixRegex !== null && rule.toolPrefixRegex.test(tool)) return true;
+    }
   }
   return false;
 }
 
-const ANTIGRAVITY_DIRECT_MCP_TITLE =
-  /^Run mcp_(?<server>ct-mcp_datadog|ct-mcp_slack|ct-mcp_atlassian|datadog|slack|atlassian|t3-code)_(?<tool>[A-Za-z0-9_]+)\??$/;
+const ANTIGRAVITY_DIRECT_MCP_TITLE = /^Run mcp_(?<rest>[A-Za-z0-9_-]+)\??$/;
 const ANTIGRAVITY_PROXIED_MCP_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_]+)\??$/;
 const CLAUDE_MCP_TOOL_NAME = /^mcp__(?<server>[A-Za-z0-9_-]+)__(?<tool>[A-Za-z0-9_]+)$/;
 
@@ -792,8 +815,10 @@ function extractAcpCommandLine(
   return undefined;
 }
 
-function isSafeCtStudioReadOnlyAcpMcpRequest(
+function isSafeReadOnlyAcpMcpRequest(
   request: EffectAcpSchema.RequestPermissionRequest,
+  cwd: string | null | undefined,
+  snapshot: ReadOnlyPolicySnapshot,
 ): boolean {
   const title = request.toolCall.title?.trim() ?? "";
   const rawInput = unknownRecord(request.toolCall.rawInput);
@@ -802,28 +827,47 @@ function isSafeCtStudioReadOnlyAcpMcpRequest(
     return (
       typeof rawInput?.ServerName === "string" &&
       rawInput.ToolName === proxiedTool &&
-      isSafeCtStudioReadOnlyMcpTool(rawInput.ServerName, proxiedTool)
+      isSafeReadOnlyMcpTool(rawInput.ServerName, proxiedTool, {
+        cwd,
+        snapshot,
+        toolInput: unknownRecord(rawInput.Arguments),
+      })
     );
   }
   if (typeof rawInput?.CommandLine === "string") return false;
-  const direct = ANTIGRAVITY_DIRECT_MCP_TITLE.exec(title)?.groups;
-  if (!direct?.server || !direct.tool) return false;
-  return isSafeCtStudioReadOnlyMcpTool(direct.server, direct.tool);
+  const rest = ANTIGRAVITY_DIRECT_MCP_TITLE.exec(title)?.groups?.rest;
+  if (!rest) return false;
+  const lowerRest = rest.toLowerCase();
+  for (const server of snapshot.knownMcpServers) {
+    if (!lowerRest.startsWith(`${server}_`)) continue;
+    const tool = rest.slice(server.length + 1);
+    if (tool.length === 0 || !/^[A-Za-z0-9_]+$/.test(tool)) {
+      return false;
+    }
+    return isSafeReadOnlyMcpTool(server, tool, {
+      cwd,
+      snapshot,
+      toolInput: rawInput,
+    });
+  }
+  return false;
 }
 
 /**
- * Allows verified CT Studio read-only data/log/code inspection commands and read-only MCP calls
- * in `approval-required` / `auto-accept-edits` / `auto` modes without requiring `full-access`.
+ * Allows verified read-only commands and read-only MCP calls declared by enabled plugins (or
+ * built-in `t3-code` read-only tools) in `approval-required` / `auto-accept-edits` / `auto` modes
+ * without requiring `full-access`.
  */
-export function isCtStudioSafeReadOnlyAcpRequest(
+export function isSafeReadOnlyAcpRequest(
   policy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
-  options?: CtStudioReadOnlyPolicyOptions,
+  options?: { readonly snapshot?: ReadOnlyPolicySnapshot | undefined },
 ): boolean {
-  if (!isPolicyEligibleForReadOnlyAutoAllow(policy, options)) {
+  if (!isPolicyEligibleForReadOnlyAutoAllow(policy)) {
     return false;
   }
-  if (isSafeCtStudioReadOnlyAcpMcpRequest(request)) {
+  const snapshot = options?.snapshot ?? getReadOnlyPolicySnapshot();
+  if (isSafeReadOnlyAcpMcpRequest(request, policy.cwd, snapshot)) {
     return true;
   }
   if (request.toolCall.kind !== "execute") {
@@ -831,26 +875,31 @@ export function isCtStudioSafeReadOnlyAcpRequest(
   }
   const command = extractAcpCommandLine(request);
   if (!command) return false;
-  return isSafeCtStudioReadOnlyCommand(command);
+  return isSafeReadOnlyCommand(command, { cwd: policy.cwd, snapshot });
 }
 
-export function isCtStudioSafeReadOnlyClaudeTool(
-  policy: CtStudioReadOnlyPolicyInput,
+export function isSafeReadOnlyClaudeTool(
+  policy: ReadOnlyPolicyInput,
   toolName: string,
   toolInput: unknown,
-  options?: CtStudioReadOnlyPolicyOptions,
+  options?: { readonly snapshot?: ReadOnlyPolicySnapshot | undefined },
 ): boolean {
-  if (!isPolicyEligibleForReadOnlyAutoAllow(policy, options)) {
+  if (!isPolicyEligibleForReadOnlyAutoAllow(policy)) {
     return false;
   }
+  const snapshot = options?.snapshot ?? getReadOnlyPolicySnapshot();
   if (toolName === "Bash") {
     const input = unknownRecord(toolInput);
     const command = typeof input?.command === "string" ? input.command : "";
-    return command.length > 0 && isSafeCtStudioReadOnlyCommand(command);
+    return command.length > 0 && isSafeReadOnlyCommand(command, { cwd: policy.cwd, snapshot });
   }
   const mcp = CLAUDE_MCP_TOOL_NAME.exec(toolName)?.groups;
   if (mcp?.server && mcp.tool) {
-    return isSafeCtStudioReadOnlyMcpTool(mcp.server, mcp.tool);
+    return isSafeReadOnlyMcpTool(mcp.server, mcp.tool, {
+      cwd: policy.cwd,
+      snapshot,
+      toolInput: unknownRecord(toolInput),
+    });
   }
   return false;
 }

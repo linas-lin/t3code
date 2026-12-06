@@ -922,4 +922,53 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
     expect(layoutText).not.toContain("Choose the default container when opening this plugin.");
     expect(layoutText).not.toContain("Bind a key in Keybindings settings");
   });
+
+  it("renders pure declarative plugins cleanly with capability badges and without UI-not-built or backend badges", () => {
+    const declarative = makePlugin(
+      "policy-only",
+      {
+        name: "Workspace Policy",
+        ui: undefined,
+        backend: undefined,
+        permissions: ["read-only-policy"],
+        contributes: {
+          readOnlyPolicy: {
+            workspace: { matchBoundWorkspace: true },
+          },
+          codeExplorer: {
+            repoCollections: [{ matchBoundWorkspace: true, subdir: "repos" }],
+          },
+        },
+      },
+      {
+        uiReady: false,
+        backend: {
+          configured: false,
+          activation: null,
+          status: "none",
+          error: null,
+          startedAt: null,
+        },
+      },
+    );
+
+    usePluginStore.setState({
+      initialized: true,
+      plugins: [declarative],
+      runtimeById: {
+        "policy-only": makeRuntime({}),
+      },
+    });
+
+    const tree = renderPage();
+    const card = findFirstElement(tree, (el) => el.props["data-plugin-card"] === "policy-only");
+    expect(card).toBeDefined();
+    const text = extractText(card);
+    expect(text).toContain("Workspace Policy");
+    expect(text).toContain("read-only-policy");
+    expect(text).toContain("Read-only policy");
+    expect(text).toContain("Code Explorer");
+    expect(text).not.toContain("UI not built");
+    expect(text).not.toContain("Backend:");
+  });
 });

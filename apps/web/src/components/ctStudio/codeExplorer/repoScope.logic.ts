@@ -2,14 +2,6 @@ import type { EnvironmentId, ProjectEntry } from "@t3tools/contracts";
 
 import type { ExplorerRepoScope } from "./types";
 
-export function isCtStudioWorkspace(project: {
-  readonly title: string;
-  readonly workspaceRoot: string;
-}): boolean {
-  const normalized = project.workspaceRoot.replaceAll("\\", "/").replace(/\/+$/, "");
-  return normalized.endsWith("/ct-studio") || project.title.toLowerCase() === "ct-studio";
-}
-
 export function normalizeRepoCwd(rawPath: string): string {
   const trimmed = rawPath.trim();
   if (!trimmed) return "";
@@ -48,19 +40,28 @@ export interface CustomRepoRecord {
   readonly environmentId: EnvironmentId;
 }
 
+export interface PluginDiscoveredRepo {
+  readonly environmentId: EnvironmentId;
+  readonly name: string;
+  readonly cwd: string;
+  readonly originLabel?: string | undefined;
+}
+
+export interface RepoRootAnnotation {
+  readonly warning?: string | undefined;
+  readonly deprioritized?: boolean | undefined;
+}
+
 /**
- * Merges registered projects, auto-discovered `ct-studio/repos/*` entries, and user custom paths.
+ * Merges registered projects, plugin-discovered repo collections, and user custom paths.
  * Deduplicates by normalized cwd (and prefers registered project entries when both share the same name
- * under `ct-studio/repos/<name>` and a direct checkout path).
+ * under a plugin repo collection and a direct checkout path).
  */
 export function buildAvailableRepoScopes(input: {
   readonly projects: ReadonlyArray<ProjectSummaryForScope>;
-  readonly ctStudioRepos: ReadonlyArray<{
-    readonly environmentId: EnvironmentId;
-    readonly name: string;
-    readonly cwd: string;
-  }>;
+  readonly pluginRepos: ReadonlyArray<PluginDiscoveredRepo>;
   readonly customRepos: ReadonlyArray<CustomRepoRecord>;
+  readonly rootAnnotations?: ReadonlyMap<string, RepoRootAnnotation> | undefined;
 }): ReadonlyArray<ExplorerRepoScope> {
   const byCwd = new Map<string, ExplorerRepoScope>();
   const registeredNamesByEnv = new Set<string>();
@@ -68,8 +69,8 @@ export function buildAvailableRepoScopes(input: {
   for (const project of input.projects) {
     const cwd = normalizeRepoCwd(project.workspaceRoot);
     if (!cwd) continue;
-    const isCtRoot = isCtStudioWorkspace(project);
     const id = buildRepoScopeId(project.environmentId, cwd);
+    const annotation = input.rootAnnotations?.get(id);
     const name = project.title.trim() || basenameOfPath(cwd);
     registeredNamesByEnv.add(`${project.environmentId}::${name.toLowerCase()}`);
     byCwd.set(id, {
@@ -78,16 +79,17 @@ export function buildAvailableRepoScopes(input: {
       cwd,
       environmentId: project.environmentId,
       origin: "project",
-      isCtStudioRoot: isCtRoot,
+      ...(annotation?.warning ? { warning: annotation.warning } : {}),
+      ...(annotation?.deprioritized ? { deprioritized: true } : {}),
     });
   }
 
-  for (const repo of input.ctStudioRepos) {
+  for (const repo of input.pluginRepos) {
     const cwd = normalizeRepoCwd(repo.cwd);
     if (!cwd) continue;
     const id = buildRepoScopeId(repo.environmentId, cwd);
     if (byCwd.has(id)) continue;
-    // Skip duplicate symlinked ct-studio/repos/<name> if the same repo is already a registered project.
+    // Skip duplicate symlinked plugin collection entries if the same repo is already a registered project.
     if (registeredNamesByEnv.has(`${repo.environmentId}::${repo.name.toLowerCase()}`)) {
       continue;
     }
@@ -96,7 +98,8 @@ export function buildAvailableRepoScopes(input: {
       name: repo.name,
       cwd,
       environmentId: repo.environmentId,
-      origin: "ct-repos",
+      origin: "plugin",
+      ...(repo.originLabel ? { originLabel: repo.originLabel } : {}),
     });
   }
 
@@ -114,10 +117,10 @@ export function buildAvailableRepoScopes(input: {
     });
   }
 
-  // Sort: business repos first (alphabetical), ct-studio root last to discourage accidental worktree scans.
+  // Sort: primary repos first (alphabetical), deprioritized workspace roots last.
   return Array.from(byCwd.values()).toSorted((left, right) => {
-    if (Boolean(left.isCtStudioRoot) !== Boolean(right.isCtStudioRoot)) {
-      return left.isCtStudioRoot ? 1 : -1;
+    if (Boolean(left.deprioritized) !== Boolean(right.deprioritized)) {
+      return left.deprioritized ? 1 : -1;
     }
     return left.name.localeCompare(right.name, undefined, { sensitivity: "base" });
   });
@@ -125,7 +128,7 @@ export function buildAvailableRepoScopes(input: {
 
 /**
  * Filters repo scopes by name or path query and orders selected repos first
- * (keeping ct-studio root last within unselected repos).
+ * (keeping deprioritized workspace roots last within unselected repos).
  */
 export function filterAndSortRepoScopes(
   scopes: ReadonlyArray<ExplorerRepoScope>,
@@ -148,8 +151,8 @@ export function filterAndSortRepoScopes(
     if (leftSelected !== rightSelected) {
       return leftSelected ? -1 : 1;
     }
-    if (Boolean(left.isCtStudioRoot) !== Boolean(right.isCtStudioRoot)) {
-      return left.isCtStudioRoot ? 1 : -1;
+    if (Boolean(left.deprioritized) !== Boolean(right.deprioritized)) {
+      return left.deprioritized ? 1 : -1;
     }
     return left.name.localeCompare(right.name, undefined, { sensitivity: "base" });
   });
@@ -236,16 +239,13 @@ export function pickInitialSelectedScopeIds(input: {
       (scope) =>
         scope.environmentId === input.activeEnvironmentId &&
         scope.cwd === normalizedActive &&
-        !scope.isCtStudioRoot,
+        !scope.deprioritized,
     );
     if (activeMatch) return [activeMatch.id];
   }
-  // When in ct-studio root, prefer selecting nothing by default if many repos exist? No:
-  // if there is a non-ct-studio repo (e.g. first business repo), leave empty so user consciously picks,
-  // unless there is only 1 business repo total.
-  const businessRepos = input.available.filter((scope) => !scope.isCtStudioRoot);
-  if (businessRepos.length === 1) {
-    return [businessRepos[0]!.id];
+  const primaryRepos = input.available.filter((scope) => !scope.deprioritized);
+  if (primaryRepos.length === 1) {
+    return [primaryRepos[0]!.id];
   }
   return [];
 }

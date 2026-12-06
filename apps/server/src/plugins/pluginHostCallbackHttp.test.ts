@@ -230,6 +230,7 @@ function createHarness(options?: {
     uninstall: () => Effect.die("unused"),
     readAsset: () => Effect.die("unused"),
     ensureBackendReady: () => Effect.die("unused"),
+    resolveCapabilityBackend: () => Effect.succeed(null),
     detectWorkspace: () => Effect.die("unused"),
     bindWorkspace: () => Effect.die("unused"),
     unbindWorkspace: () => Effect.die("unused"),
@@ -1487,6 +1488,93 @@ describe("pluginHostCallbackHttp", () => {
             return Layer.mergeAll(base, config, pluginLayer);
           })(),
         ),
+      ),
+  );
+
+  it.live(
+    "generates plugin-proxy messageId and implies skipPersonalContext when externalProxy is true",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const harness = createHarness();
+          const { handler } = yield* harness.acquire();
+          harness.state.tokens.set("bridge-plugin", {
+            token: "bridge-token",
+            enabled: true,
+            permissions: ["backend", "host-callback", "threads"],
+          });
+
+          yield* Effect.promise(async () => {
+            const response = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  "x-ct-plugin-id": "bridge-plugin",
+                  "x-ct-plugin-token": "bridge-token",
+                },
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Proxied message",
+                  skipPersonalContext: false,
+                  externalProxy: true,
+                }),
+              }),
+            );
+            expect(response.status).toBe(200);
+            const createPayload = (await response.json()) as {
+              threadId: string;
+              messageId: string;
+            };
+            expect(createPayload.messageId).toMatch(/^plugin-proxy:bridge-plugin:msg:/);
+            expect(harness.state.launchedInputs[0]?.initialMessage?.messageId).toBe(
+              createPayload.messageId,
+            );
+
+            const sendRes = await handler(
+              new Request(
+                `http://127.0.0.1:3773/api/plugins/_host/threads/${createPayload.threadId}/messages`,
+                {
+                  method: "POST",
+                  headers: {
+                    "content-type": "application/json",
+                    "x-ct-plugin-id": "bridge-plugin",
+                    "x-ct-plugin-token": "bridge-token",
+                  },
+                  body: JSON.stringify({
+                    prompt: "Follow-up proxied message",
+                    skipPersonalContext: false,
+                    externalProxy: true,
+                  }),
+                },
+              ),
+            );
+            expect(sendRes.status).toBe(200);
+            const sendPayload = (await sendRes.json()) as {
+              messageId: string;
+            };
+            expect(sendPayload.messageId).toMatch(/^plugin-proxy:bridge-plugin:msg:/);
+            expect(harness.state.sentInputs[0]?.messageId).toBe(sendPayload.messageId);
+
+            // Invalid non-boolean externalProxy is rejected
+            const badRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  "x-ct-plugin-id": "bridge-plugin",
+                  "x-ct-plugin-token": "bridge-token",
+                },
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Bad proxy flag",
+                  externalProxy: "yes",
+                }),
+              }),
+            );
+            expect(badRes.status).toBe(400);
+          });
+        }),
       ),
   );
 });

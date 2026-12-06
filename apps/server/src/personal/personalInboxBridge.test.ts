@@ -47,13 +47,25 @@ function makeInboxItem(overrides?: Partial<InboxItemView>): InboxItemView {
 }
 
 function makeMockPluginService(
-  endpoint: { readonly host: string; readonly port: number; readonly token: string } | "fail",
+  target:
+    | {
+        readonly pluginId?: string;
+        readonly host: string;
+        readonly port: number;
+        readonly token: string;
+        readonly basePath?: string;
+      }
+    | "unavailable",
 ) {
   return Option.some({
-    ensureBackendReady: () =>
-      endpoint === "fail"
-        ? Effect.fail({ message: "ct-inbox plugin not installed" })
-        : Effect.succeed(endpoint),
+    resolveCapabilityBackend: () =>
+      target === "unavailable"
+        ? Effect.succeed(null)
+        : Effect.succeed({
+            pluginId: target.pluginId ?? "custom-inbox",
+            endpoint: { host: target.host, port: target.port, token: target.token },
+            basePath: target.basePath ?? "/api/items",
+          }),
   } as unknown as PluginService.PluginService["Service"]);
 }
 
@@ -131,29 +143,86 @@ describe("personalInboxBridge", () => {
     });
   });
 
-  it.effect("degrades gracefully when PluginService is absent or ct-inbox backend fails", () =>
-    Effect.gen(function* () {
-      const bridgeNone = createPersonalInboxBridge({ pluginService: Option.none() });
-      expect(yield* bridgeNone.fetchExternalOpenDelta(null)).toEqual({
-        available: false,
-        items: [],
-      });
-      expect(yield* bridgeNone.fetchAgentItems()).toEqual({ available: false, items: [] });
-      expect(yield* bridgeNone.fetchRecentlyReopenedFeedback(null)).toEqual({
-        available: false,
-        feedback: [],
-      });
-      expect(
-        yield* bridgeNone.ingestItems([{ externalId: "x", kind: "reminder", title: "Reminder" }]),
-      ).toMatchObject({ available: false, ok: false });
+  it.effect(
+    "degrades gracefully when PluginService is absent or inbox capability is unavailable",
+    () =>
+      Effect.gen(function* () {
+        const bridgeNone = createPersonalInboxBridge({ pluginService: Option.none() });
+        expect(yield* bridgeNone.fetchExternalOpenDelta(null)).toEqual({
+          available: false,
+          items: [],
+        });
+        expect(yield* bridgeNone.fetchAgentItems()).toEqual({ available: false, items: [] });
+        expect(yield* bridgeNone.fetchRecentlyReopenedFeedback(null)).toEqual({
+          available: false,
+          feedback: [],
+        });
+        expect(
+          yield* bridgeNone.ingestItems([{ externalId: "x", kind: "reminder", title: "Reminder" }]),
+        ).toMatchObject({ available: false, ok: false });
 
-      const bridgeFailed = createPersonalInboxBridge({
-        pluginService: makeMockPluginService("fail"),
+        const bridgeFailed = createPersonalInboxBridge({
+          pluginService: makeMockPluginService("unavailable"),
+        });
+        expect(yield* bridgeFailed.fetchExternalOpenDelta("2026-04-20T00:00:00.000Z")).toEqual({
+          available: false,
+          items: [],
+        });
+      }),
+  );
+
+  it.effect("discovers arbitrary inbox plugin ID and routes requests via custom basePath", () =>
+    Effect.gen(function* () {
+      const requestedUrls: Array<string> = [];
+      const mockFetch: typeof globalThis.fetch = async (input) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.includes("/v2/inbox/ingest")) {
+          return new Response(
+            JSON.stringify({ created: 1, updated: 0, ignored: 0, rejected: [] }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/v2/inbox/101/action")) {
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      };
+
+      const bridge = createPersonalInboxBridge({
+        pluginService: makeMockPluginService({
+          pluginId: "acme-team-inbox",
+          host: "127.0.0.1",
+          port: 5111,
+          token: "tok-custom",
+          basePath: "/v2/inbox/",
+        }),
+        fetch: mockFetch,
       });
-      expect(yield* bridgeFailed.fetchExternalOpenDelta("2026-04-20T00:00:00.000Z")).toEqual({
-        available: false,
-        items: [],
+
+      const listRes = yield* bridge.fetchExternalOpenDelta(null);
+      expect(listRes).toEqual({ available: true, items: [] });
+      expect(requestedUrls[0]).toMatch(/^http:\/\/127\.0\.0\.1:5111\/v2\/inbox\?/);
+
+      const ingestRes = yield* bridge.ingestItems([
+        { externalId: "ext-9", kind: "reminder", title: "Custom basePath" },
+      ]);
+      expect(ingestRes).toEqual({
+        available: true,
+        ok: true,
+        inserted: 1,
+        updated: 0,
+        unchanged: 0,
       });
+      expect(requestedUrls[1]).toBe("http://127.0.0.1:5111/v2/inbox/ingest");
+
+      const closeRes = yield* bridge.closeItemAsAgent(
+        makeInboxItem({ id: 101, lane: "fyi", audience: "me" }),
+        "done",
+        "Auto-closed",
+      );
+      expect(closeRes).toEqual({ available: true, closed: true, blocked: false });
+      expect(requestedUrls[2]).toBe("http://127.0.0.1:5111/v2/inbox/101/action");
     }),
   );
 

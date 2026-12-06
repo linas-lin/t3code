@@ -11,7 +11,6 @@ const UnknownJsonSchema = Schema.fromJsonString(Schema.Unknown);
 const encodeUnknownJson = Schema.encodeSync(UnknownJsonSchema);
 const decodeUnknownJsonOption = Schema.decodeUnknownOption(UnknownJsonSchema);
 
-const CT_INBOX_PLUGIN_ID = "ct-inbox";
 export const PERSONAL_AGENT_INBOX_SOURCE = "personal-agent";
 const MAX_REOPEN_CHECK_ITEMS = 15;
 export const MAX_CLOSE_REASON_CHARS = 300;
@@ -288,7 +287,7 @@ export interface PersonalInboxBridge {
 
 export interface CreatePersonalInboxBridgeDeps {
   readonly pluginService: Option.Option<
-    Pick<PluginService.PluginServiceShape, "ensureBackendReady">
+    Pick<PluginService.PluginServiceShape, "resolveCapabilityBackend">
   >;
   readonly fetch?: typeof globalThis.fetch | undefined;
   readonly timeoutMs?: number | undefined;
@@ -494,6 +493,15 @@ function formatCloseReason(reason: string): string {
     : trimmed;
 }
 
+function normalizeInboxBasePath(rawBasePath: string): string {
+  const trimmed = rawBasePath.trim();
+  if (trimmed.length === 0 || trimmed === "/") {
+    return "";
+  }
+  const withLeadingSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  return withLeadingSlash.replace(/\/+$/, "");
+}
+
 export function createPersonalInboxBridge(
   deps: CreatePersonalInboxBridgeDeps,
 ): PersonalInboxBridge {
@@ -504,13 +512,23 @@ export function createPersonalInboxBridge(
     if (Option.isNone(deps.pluginService)) {
       return null;
     }
-    return yield* deps.pluginService.value.ensureBackendReady(CT_INBOX_PLUGIN_ID).pipe(
-      Effect.catch((error) =>
-        Effect.logDebug("ct-inbox backend unavailable for personal agent; degrading gracefully.", {
-          error: error.message,
-        }).pipe(Effect.as(null)),
-      ),
-    );
+    const resolved = yield* deps.pluginService.value
+      .resolveCapabilityBackend("inbox")
+      .pipe(
+        Effect.catchCause(() =>
+          Effect.logDebug(
+            "inbox plugin backend unavailable for personal agent; degrading gracefully.",
+          ).pipe(Effect.as(null)),
+        ),
+      );
+    if (resolved === null) {
+      return null;
+    }
+    return {
+      pluginId: resolved.pluginId,
+      endpoint: resolved.endpoint,
+      basePath: normalizeInboxBasePath(resolved.basePath),
+    };
   });
 
   const requestJson = (
@@ -551,12 +569,12 @@ export function createPersonalInboxBridge(
         };
       },
       catch: (cause) =>
-        cause instanceof Error ? cause.message : `ct-inbox request failed: ${String(cause)}`,
+        cause instanceof Error ? cause.message : `inbox plugin request failed: ${String(cause)}`,
     }).pipe(
       Effect.timeoutOption(Duration.millis(timeoutMs)),
       Effect.flatMap(
         Option.match({
-          onNone: () => Effect.fail(`ct-inbox request timed out after ${timeoutMs}ms`),
+          onNone: () => Effect.fail(`inbox plugin request timed out after ${timeoutMs}ms`),
           onSome: Effect.succeed,
         }),
       ),
@@ -565,11 +583,12 @@ export function createPersonalInboxBridge(
   const fetchItemsQuery = Effect.fn("PersonalInboxBridge.fetchItemsQuery")(function* (
     queryString: string,
   ): Effect.fn.Return<InboxItemsFetchResult> {
-    const endpoint = yield* resolveEndpoint();
-    if (endpoint === null) {
+    const target = yield* resolveEndpoint();
+    if (target === null) {
       return { available: false, items: [] };
     }
-    const res = yield* requestJson(endpoint, "GET", `/api/items?${queryString}`).pipe(
+    const itemsPath = target.basePath || "/";
+    const res = yield* requestJson(target.endpoint, "GET", `${itemsPath}?${queryString}`).pipe(
       Effect.result,
     );
     if (res._tag === "Failure") {
@@ -579,7 +598,7 @@ export function createPersonalInboxBridge(
       return {
         available: true,
         items: [],
-        error: `ct-inbox GET /api/items returned HTTP ${res.success.status}`,
+        error: `inbox plugin GET ${itemsPath} returned HTTP ${res.success.status}`,
       };
     }
     const rawItems =
@@ -629,8 +648,8 @@ export function createPersonalInboxBridge(
     updatedAfter?: string | null,
     preloadedOpenItems?: ReadonlyArray<InboxItemView>,
   ): Effect.fn.Return<InboxReopenFeedbackResult> {
-    const endpoint = yield* resolveEndpoint();
-    if (endpoint === null) {
+    const target = yield* resolveEndpoint();
+    if (target === null) {
       return { available: false, feedback: [] };
     }
 
@@ -657,9 +676,11 @@ export function createPersonalInboxBridge(
 
     const feedback: Array<ReopenedAgentFeedback> = [];
     for (const item of bounded) {
-      const res = yield* requestJson(endpoint, "GET", `/api/items/${item.id}/events`).pipe(
-        Effect.result,
-      );
+      const res = yield* requestJson(
+        target.endpoint,
+        "GET",
+        `${target.basePath}/${item.id}/events`,
+      ).pipe(Effect.result);
       if (res._tag === "Failure" || !res.success.ok) {
         continue;
       }
@@ -690,8 +711,8 @@ export function createPersonalInboxBridge(
     if (items.length === 0) {
       return { available: true, ok: true, inserted: 0, updated: 0, unchanged: 0 };
     }
-    const endpoint = yield* resolveEndpoint();
-    if (endpoint === null) {
+    const target = yield* resolveEndpoint();
+    if (target === null) {
       return { available: false, ok: false, inserted: 0, updated: 0, unchanged: 0 };
     }
 
@@ -726,7 +747,8 @@ export function createPersonalInboxBridge(
       };
     });
 
-    const res = yield* requestJson(endpoint, "POST", "/api/items/ingest", {
+    const ingestPath = `${target.basePath}/ingest`;
+    const res = yield* requestJson(target.endpoint, "POST", ingestPath, {
       source: PERSONAL_AGENT_INBOX_SOURCE,
       items: normalized,
     }).pipe(Effect.result);
@@ -748,7 +770,7 @@ export function createPersonalInboxBridge(
         inserted: 0,
         updated: 0,
         unchanged: 0,
-        error: `ct-inbox POST /api/items/ingest returned HTTP ${res.success.status}`,
+        error: `inbox plugin POST ${ingestPath} returned HTTP ${res.success.status}`,
       };
     }
     const body = isRecord(res.success.body) ? res.success.body : {};
@@ -781,7 +803,7 @@ export function createPersonalInboxBridge(
       unchanged,
       ...(rejected.length > 0 ? { rejectedCount: rejected.length } : {}),
       ...(allRejected
-        ? { error: firstRejectError ?? "ct-inbox rejected all ingested items." }
+        ? { error: firstRejectError ?? "inbox plugin rejected all ingested items." }
         : {}),
     };
   });
@@ -801,17 +823,18 @@ export function createPersonalInboxBridge(
       };
     }
 
-    const endpoint = yield* resolveEndpoint();
-    if (endpoint === null) {
+    const target = yield* resolveEndpoint();
+    if (target === null) {
       return {
         available: false,
         closed: false,
         blocked: false,
-        error: "ct-inbox backend is unavailable.",
+        error: "inbox plugin backend is unavailable.",
       };
     }
 
-    const res = yield* requestJson(endpoint, "POST", `/api/items/${item.id}/action`, {
+    const actionPath = `${target.basePath}/${item.id}/action`;
+    const res = yield* requestJson(target.endpoint, "POST", actionPath, {
       action,
       actor: PERSONAL_AGENT_INBOX_SOURCE,
       reason: formatCloseReason(reason),
@@ -830,7 +853,7 @@ export function createPersonalInboxBridge(
         available: true,
         closed: false,
         blocked: false,
-        error: `ct-inbox POST /api/items/${item.id}/action returned HTTP ${res.success.status}`,
+        error: `inbox plugin POST ${actionPath} returned HTTP ${res.success.status}`,
       };
     }
     return {

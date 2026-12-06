@@ -19,18 +19,27 @@ import type { PersonalMemoryServiceShape } from "./PersonalMemoryService.ts";
 import { toProjectSlug } from "./personalPaths.ts";
 
 const AUTOMATED_EXTERNAL_MESSAGE_ID_PREFIXES = [
-  "slack-relay:",
+  "plugin-proxy:",
   "plugin:",
   "personal-heartbeat:",
+  "slack-relay:",
 ] as const;
-const EXTERNAL_PROXY_MESSAGE_ID_PREFIXES = ["slack-relay:", "plugin:ct-slack-relay:"] as const;
+const EXTERNAL_PROXY_MESSAGE_ID_PREFIXES = ["plugin-proxy:"] as const;
+/** @deprecated Legacy external-proxy prefixes kept so old persisted threads remain excluded. */
+const LEGACY_EXTERNAL_PROXY_MESSAGE_ID_PREFIXES = [
+  "slack-relay:",
+  "plugin:ct-slack-relay:",
+] as const;
 
 export function isAutomatedExternalMessageId(messageId: string): boolean {
   return AUTOMATED_EXTERNAL_MESSAGE_ID_PREFIXES.some((prefix) => messageId.startsWith(prefix));
 }
 
 export function isExternalProxyMessageId(messageId: string): boolean {
-  return EXTERNAL_PROXY_MESSAGE_ID_PREFIXES.some((prefix) => messageId.startsWith(prefix));
+  return (
+    EXTERNAL_PROXY_MESSAGE_ID_PREFIXES.some((prefix) => messageId.startsWith(prefix)) ||
+    LEGACY_EXTERNAL_PROXY_MESSAGE_ID_PREFIXES.some((prefix) => messageId.startsWith(prefix))
+  );
 }
 
 export type PersonalContextEligibleMessageFields = Pick<

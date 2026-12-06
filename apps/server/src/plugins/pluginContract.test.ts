@@ -876,3 +876,293 @@ describe("git repo identifiers", () => {
     expect(matchGitRepoIdentity([parseGitRepoIdentifier("ct-studio")!], upstream)).toBe("name");
   });
 });
+
+describe("readOnlyPolicy, codeExplorer, capabilities.inbox, and declarative plugins", () => {
+  it("parses pure declarative plugins with no ui and no backend", () => {
+    const result = parsePluginManifest({
+      id: "workspace-policy",
+      name: "Workspace Policy",
+      version: "1.0.0",
+      apiVersion: 1,
+      permissions: ["read-only-policy"],
+      contributes: {
+        readOnlyPolicy: {
+          workspace: {
+            matchBoundWorkspace: true,
+            markers: ["./.agents/skills/query-data/scripts/cli.mjs"],
+          },
+          allowBuiltInReadOnlyCommands: true,
+          scripts: [
+            {
+              runtime: "node",
+              path: ".agents/skills/query-data/scripts/cli.mjs",
+              subcommands: ["profiles", "check", "profiles"],
+            },
+            {
+              runtime: "python",
+              path: ".agents/skills/link-repo/scripts/repo.py",
+              subcommands: ["status"],
+              leadingValueFlags: ["--target"],
+            },
+            {
+              runtime: "python",
+              path: ".agents/skills/setup/scripts/steps.py",
+              exactArgSequences: [["update", "--hook"]],
+            },
+            {
+              runtime: "shell",
+              path: ".agents/skills/ct-vpn/scripts/check-vpn-status.sh",
+            },
+          ],
+          mcpTools: [
+            {
+              servers: ["ct-mcp_datadog", "datadog"],
+              tools: ["search_datadog_logs"],
+            },
+            {
+              servers: ["atlassian"],
+              toolPrefixes: ["get", "read"],
+            },
+          ],
+          sensitivePathNames: ["slack-relay.json"],
+        },
+        codeExplorer: {
+          repoCollections: [
+            {
+              matchBoundWorkspace: true,
+              markers: ["repos"],
+              subdir: "./repos/",
+              originLabel: "repos/",
+              rootWarning: "Contains worktrees/ which may return duplicate search matches.",
+              deprioritizeRoot: true,
+            },
+          ],
+        },
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.ui).toBeUndefined();
+    expect(result.manifest.backend).toBeUndefined();
+    expect(result.manifest.permissions).toEqual(["read-only-policy"]);
+    expect(result.manifest.contributes?.readOnlyPolicy).toEqual({
+      workspace: {
+        matchBoundWorkspace: true,
+        markers: [".agents/skills/query-data/scripts/cli.mjs"],
+      },
+      allowBuiltInReadOnlyCommands: true,
+      scripts: [
+        {
+          runtime: "node",
+          path: ".agents/skills/query-data/scripts/cli.mjs",
+          subcommands: ["profiles", "check"],
+        },
+        {
+          runtime: "python",
+          path: ".agents/skills/link-repo/scripts/repo.py",
+          subcommands: ["status"],
+          leadingValueFlags: ["--target"],
+        },
+        {
+          runtime: "python",
+          path: ".agents/skills/setup/scripts/steps.py",
+          exactArgSequences: [["update", "--hook"]],
+        },
+        {
+          runtime: "shell",
+          path: ".agents/skills/ct-vpn/scripts/check-vpn-status.sh",
+        },
+      ],
+      mcpTools: [
+        {
+          servers: ["ct-mcp_datadog", "datadog"],
+          tools: ["search_datadog_logs"],
+        },
+        {
+          servers: ["atlassian"],
+          toolPrefixes: ["get", "read"],
+        },
+      ],
+      sensitivePathNames: ["slack-relay.json"],
+    });
+    expect(result.manifest.contributes?.codeExplorer?.repoCollections).toEqual([
+      {
+        matchBoundWorkspace: true,
+        markers: ["repos"],
+        subdir: "repos",
+        originLabel: "repos/",
+        rootWarning: "Contains worktrees/ which may return duplicate search matches.",
+        deprioritizeRoot: true,
+      },
+    ]);
+  });
+
+  it("rejects invalid readOnlyPolicy declarations (missing permission, traversal, regex prefixes)", () => {
+    const missingPerm = parsePluginManifest({
+      id: "policy-no-perm",
+      name: "Policy",
+      version: "1.0.0",
+      apiVersion: 1,
+      contributes: {
+        readOnlyPolicy: {
+          workspace: { matchBoundWorkspace: true },
+        },
+      },
+    });
+    expect(missingPerm.ok).toBe(false);
+    if (!missingPerm.ok) expect(missingPerm.error).toContain("read-only-policy");
+
+    const invalidCases: Array<[Record<string, unknown>, string]> = [
+      [
+        {
+          workspace: { markers: ["../secret"] },
+        },
+        "traverse outside",
+      ],
+      [
+        {
+          workspace: { markers: ["/etc/passwd"] },
+        },
+        "relative path",
+      ],
+      [
+        {
+          workspace: { matchBoundWorkspace: true },
+          scripts: [{ runtime: "node", path: "../evil.js", subcommands: ["check"] }],
+        },
+        "traverse outside",
+      ],
+      [
+        {
+          workspace: { matchBoundWorkspace: true },
+          mcpTools: [{ servers: ["atlassian"], toolPrefixes: ["^(get|set).*"] }],
+        },
+        "literal prefix",
+      ],
+      [
+        {
+          workspace: { matchBoundWorkspace: true },
+          mcpTools: [{ servers: ["atlassian"] }],
+        },
+        "tools",
+      ],
+      [
+        {
+          workspace: { matchBoundWorkspace: true },
+          sensitivePathNames: ["../.env"],
+        },
+        "safe filename",
+      ],
+    ];
+
+    for (const [readOnlyPolicy, expectedError] of invalidCases) {
+      const res = parsePluginManifest({
+        id: "policy-bad",
+        name: "Policy",
+        version: "1.0.0",
+        apiVersion: 1,
+        permissions: ["read-only-policy"],
+        contributes: { readOnlyPolicy },
+      });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error).toContain(expectedError);
+    }
+  });
+
+  it("rejects invalid codeExplorer.repoCollections declarations", () => {
+    for (const badCollection of [
+      { subdir: "../repos" },
+      { subdir: "repos", markers: ["nested/marker"] },
+      { subdir: "repos", originLabel: "x".repeat(41) },
+      { subdir: "repos", rootWarning: "w".repeat(201) },
+    ]) {
+      const res = parsePluginManifest({
+        id: "explorer-bad",
+        name: "Explorer",
+        version: "1.0.0",
+        apiVersion: 1,
+        contributes: {
+          codeExplorer: {
+            repoCollections: [badCollection],
+          },
+        },
+      });
+      expect(res.ok).toBe(false);
+    }
+  });
+
+  it("parses capabilities.inbox with default and custom basePath and requires backend", () => {
+    const withDefault = parsePluginManifest({
+      id: "team-inbox",
+      name: "Team Inbox",
+      version: "1.0.0",
+      apiVersion: 1,
+      backend: { command: ["node", "server.mjs"] },
+      capabilities: {
+        inbox: { apiVersion: 1 },
+      },
+    });
+    expect(withDefault.ok).toBe(true);
+    if (withDefault.ok) {
+      expect(withDefault.manifest.capabilities?.inbox).toEqual({
+        apiVersion: 1,
+        basePath: "/api/items",
+      });
+    }
+
+    const withCustom = parsePluginManifest({
+      id: "team-inbox",
+      name: "Team Inbox",
+      version: "1.0.0",
+      apiVersion: 1,
+      backend: { command: ["node", "server.mjs"] },
+      capabilities: {
+        inbox: { apiVersion: 1, basePath: "/v2/inbox/" },
+      },
+    });
+    expect(withCustom.ok).toBe(true);
+    if (withCustom.ok) {
+      expect(withCustom.manifest.capabilities?.inbox).toEqual({
+        apiVersion: 1,
+        basePath: "/v2/inbox",
+      });
+    }
+
+    const noBackend = parsePluginManifest({
+      id: "team-inbox",
+      name: "Team Inbox",
+      version: "1.0.0",
+      apiVersion: 1,
+      capabilities: {
+        inbox: { apiVersion: 1 },
+      },
+    });
+    expect(noBackend.ok).toBe(false);
+    if (!noBackend.ok) expect(noBackend.error).toContain("backend");
+
+    const badVersion = parsePluginManifest({
+      id: "team-inbox",
+      name: "Team Inbox",
+      version: "1.0.0",
+      apiVersion: 1,
+      backend: { command: ["node", "server.mjs"] },
+      capabilities: {
+        inbox: { apiVersion: 2 },
+      },
+    });
+    expect(badVersion.ok).toBe(false);
+
+    const badBasePath = parsePluginManifest({
+      id: "team-inbox",
+      name: "Team Inbox",
+      version: "1.0.0",
+      apiVersion: 1,
+      backend: { command: ["node", "server.mjs"] },
+      capabilities: {
+        inbox: { apiVersion: 1, basePath: "/api/../secret" },
+      },
+    });
+    expect(badBasePath.ok).toBe(false);
+  });
+});

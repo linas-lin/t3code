@@ -419,7 +419,14 @@ function buildIds(
   commandUuid: string,
   messageUuid: string,
   skipPersonalContext: boolean,
+  externalProxy: boolean,
 ): { readonly commandId: CommandId; readonly messageId: MessageId } {
+  if (externalProxy) {
+    return {
+      commandId: CommandId.make(`plugin:${pluginId}:${action}:${commandUuid}`),
+      messageId: MessageId.make(`plugin-proxy:${pluginId}:msg:${messageUuid}`),
+    };
+  }
   if (skipPersonalContext) {
     return {
       commandId: CommandId.make(`plugin:${pluginId}:${action}:${commandUuid}`),
@@ -578,6 +585,12 @@ export const layer = Layer.unwrap(
             400,
           );
         }
+        if (body.externalProxy !== undefined && typeof body.externalProxy !== "boolean") {
+          return jsonNoStore(
+            { error: "Field 'externalProxy' must be a boolean.", code: "invalid_request" },
+            400,
+          );
+        }
 
         let runtimeMode = DEFAULT_RUNTIME_MODE;
         if (body.runtimeMode !== undefined) {
@@ -683,13 +696,15 @@ export const layer = Layer.unwrap(
         const threadId = ThreadId.make(yield* randomUuidV4);
         const launchUuid = yield* randomUuidV4;
         const msgUuid = yield* randomUuidV4;
-        const skipPersonalContext = body.skipPersonalContext !== false;
+        const externalProxy = body.externalProxy === true;
+        const skipPersonalContext = externalProxy || body.skipPersonalContext !== false;
         const { commandId, messageId } = buildIds(
           pluginId,
           "launch",
           launchUuid,
           msgUuid,
           skipPersonalContext,
+          externalProxy,
         );
 
         const persistedResult = yield* persistImageAttachments(
@@ -826,6 +841,12 @@ export const layer = Layer.unwrap(
             400,
           );
         }
+        if (body.externalProxy !== undefined && typeof body.externalProxy !== "boolean") {
+          return jsonNoStore(
+            { error: "Field 'externalProxy' must be a boolean.", code: "invalid_request" },
+            400,
+          );
+        }
 
         let modelSelection: ModelSelection | undefined;
         if (body.modelSelection !== undefined) {
@@ -867,13 +888,15 @@ export const layer = Layer.unwrap(
 
         const sendUuid = yield* randomUuidV4;
         const msgUuid = yield* randomUuidV4;
-        const skipPersonalContext = body.skipPersonalContext !== false;
+        const externalProxy = body.externalProxy === true;
+        const skipPersonalContext = externalProxy || body.skipPersonalContext !== false;
         const { commandId, messageId } = buildIds(
           pluginId,
           "send",
           sendUuid,
           msgUuid,
           skipPersonalContext,
+          externalProxy,
         );
 
         const persistedResult = yield* persistImageAttachments(

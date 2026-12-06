@@ -70,6 +70,12 @@ import {
   type PluginProcessManagerOptions,
 } from "./pluginProcessManager.ts";
 import {
+  compileReadOnlyPolicySnapshot,
+  EMPTY_READ_ONLY_POLICY_SNAPSHOT,
+  type ReadOnlyPolicySourceRecord,
+  setReadOnlyPolicySnapshot,
+} from "../policy/readOnlyPolicyRegistry.ts";
+import {
   buildWorkspaceCloneArgs,
   cloneWorkspaceRepository,
   DEFAULT_WORKSPACE_SEARCH_DIRS,
@@ -129,6 +135,11 @@ export interface PluginServiceShape {
   readonly ensureBackendReady: (
     pluginId: string,
   ) => Effect.Effect<PluginBackendEndpoint, PluginError>;
+  readonly resolveCapabilityBackend: (capability: "inbox") => Effect.Effect<{
+    readonly pluginId: string;
+    readonly endpoint: PluginBackendEndpoint;
+    readonly basePath: string;
+  } | null>;
   readonly verifyHostCallback: (
     pluginId: string,
     token: string,
@@ -796,7 +807,38 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
         "after workspace binding change",
       );
     }
+    yield* syncReadOnlyPolicySnapshot();
   });
+
+  const syncReadOnlyPolicySnapshot = Effect.fn("PluginService.syncReadOnlyPolicySnapshot")(
+    function* () {
+      const sources: ReadOnlyPolicySourceRecord[] = [];
+      for (const record of records.values()) {
+        const manifest = yield* manifestFor(record);
+        let boundWorkspaceRoot: string | null = null;
+        if (
+          record.enabled &&
+          manifest?.permissions?.includes("read-only-policy") &&
+          manifest.contributes?.readOnlyPolicy?.workspace.matchBoundWorkspace === true
+        ) {
+          const context = yield* resolveWorkspaceContext(record, manifest);
+          if (context !== null) {
+            const evaluation = yield* evaluateWorkspaceBinding(context);
+            if (evaluation.status === "bound") {
+              boundWorkspaceRoot = evaluation.stored.root;
+            }
+          }
+        }
+        sources.push({
+          id: record.id,
+          enabled: record.enabled,
+          manifest,
+          boundWorkspaceRoot,
+        });
+      }
+      setReadOnlyPolicySnapshot(compileReadOnlyPolicySnapshot(sources));
+    },
+  );
 
   const runWorkspaceDetection = Effect.fn("PluginService.runWorkspaceDetection")(function* (
     record: PluginRegistryRecord,
@@ -894,7 +936,15 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
   }
 
   // Ensure every plugin backend child process stops gracefully when CT Code server shuts down.
-  yield* Effect.addFinalizer(() => processManager.stopAll());
+  yield* Effect.addFinalizer(() =>
+    processManager
+      .stopAll()
+      .pipe(
+        Effect.andThen(
+          Effect.sync(() => setReadOnlyPolicySnapshot(EMPTY_READ_ONLY_POLICY_SNAPSHOT)),
+        ),
+      ),
+  );
 
   const list: PluginServiceShape["list"] = Effect.fn("PluginService.list")(function* () {
     const current = [...records.values()];
@@ -1435,6 +1485,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
         yield* activatePluginRecord(entry.record, entry.manifest);
       }
 
+      yield* syncReadOnlyPolicySnapshot();
       notifyChanged();
       return yield* Effect.forEach(created, (entry) => toRecordView(entry.record), {
         concurrency: 4,
@@ -1592,6 +1643,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
               ),
             );
             yield* activatePluginRecord(record, refreshed.manifest);
+            yield* syncReadOnlyPolicySnapshot();
             notifyChanged();
             return [yield* toRecordView(record)];
           }
@@ -1803,6 +1855,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
               ),
             );
             yield* activatePluginRecord(record, refreshed.manifest);
+            yield* syncReadOnlyPolicySnapshot();
             notifyChanged();
             return [yield* toRecordView(record)];
           }
@@ -1862,6 +1915,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
             yield* activatePluginRecord(updatedRecord, cached.manifest);
           }
 
+          yield* syncReadOnlyPolicySnapshot();
           notifyChanged();
           return yield* toRecordView(updatedRecord);
         }),
@@ -1992,6 +2046,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
 
         yield* refreshBackend(updatedRecord, refreshed.manifest, wasActive, "after update");
 
+        yield* syncReadOnlyPolicySnapshot();
         notifyChanged();
         const view = yield* toRecordView(updatedRecord);
         return {
@@ -2048,6 +2103,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
 
         yield* refreshBackend(updatedRecord, refreshed.manifest, wasActive, "on reload");
 
+        yield* syncReadOnlyPolicySnapshot();
         notifyChanged();
         return yield* toRecordView(updatedRecord);
       }),
@@ -2120,6 +2176,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
             }
           }
 
+          yield* syncReadOnlyPolicySnapshot();
           notifyChanged();
           return { uninstalled: pluginId };
         }),
@@ -2220,6 +2277,50 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
     }
 
     return yield* processManager.ensureRunning(yield* resolveLaunchSpec(record, cached.manifest));
+  });
+
+  const resolveCapabilityBackend: PluginServiceShape["resolveCapabilityBackend"] = Effect.fn(
+    "PluginService.resolveCapabilityBackend",
+  )(function* (capability) {
+    const candidates: Array<{
+      readonly record: PluginRegistryRecord;
+      readonly basePath: string;
+    }> = [];
+    for (const record of records.values()) {
+      if (!record.enabled) continue;
+      const manifest = yield* manifestFor(record);
+      const cap = manifest?.capabilities?.[capability];
+      if (!cap || !manifest?.backend) continue;
+      candidates.push({
+        record,
+        basePath: cap.basePath ?? "/api/items",
+      });
+    }
+    if (candidates.length === 0) {
+      return null;
+    }
+    candidates.sort(
+      (left, right) =>
+        left.record.installedAt.localeCompare(right.record.installedAt) ||
+        left.record.id.localeCompare(right.record.id),
+    );
+    const chosen = candidates[0]!;
+    const endpoint = yield* ensureBackendReady(chosen.record.id).pipe(
+      Effect.catch((error) =>
+        Effect.logDebug(
+          `Capability "${capability}" backend unavailable on plugin "${chosen.record.id}".`,
+          { pluginId: chosen.record.id, error: error.message },
+        ).pipe(Effect.as(null)),
+      ),
+    );
+    if (endpoint === null) {
+      return null;
+    }
+    return {
+      pluginId: chosen.record.id,
+      endpoint,
+      basePath: chosen.basePath,
+    };
   });
 
   const verifyHostCallback: PluginServiceShape["verifyHostCallback"] = Effect.fn(
@@ -2655,6 +2756,8 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
     );
   }
 
+  yield* syncReadOnlyPolicySnapshot();
+
   // Launch enabled `startup` plugin backends in the background so server boot is never blocked.
   // Unambiguous workspace bindings are detected first so required bindings can start too.
   yield* Effect.gen(function* () {
@@ -2697,6 +2800,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
     uninstall,
     readAsset,
     ensureBackendReady,
+    resolveCapabilityBackend,
     verifyHostCallback,
     listEnabledMcpPlugins,
     callPluginMcpTool,

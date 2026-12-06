@@ -19,6 +19,8 @@ import * as ServerConfig from "../config.ts";
 import * as ServerHttp from "../http.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import type { PluginInspectResult, PluginRecordView } from "./pluginContract.ts";
+import { getReadOnlyPolicySnapshot } from "../policy/readOnlyPolicyRegistry.ts";
+import { isSafeReadOnlyCommand } from "../policy/readOnlyPermissionPolicy.ts";
 import * as PluginHttp from "./pluginHttp.ts";
 import * as PluginService from "./PluginService.ts";
 
@@ -1625,6 +1627,139 @@ describe("pluginHttp", () => {
               });
             }),
           );
+        }),
+      ).pipe(Effect.provide(testUtilLayer)),
+  );
+
+  it.live(
+    "syncs readOnlyPolicyRegistry across plugin lifecycle and resolves capability backends",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const pathApi = yield* Path.Path;
+          const temp = yield* fs.makeTempDirectoryScoped({ prefix: "plugin-cap-policy-" });
+          const serverBaseDir = pathApi.join(temp, "server");
+          const workspaceDir = pathApi.join(temp, "bound-ws");
+          const policyPluginDir = pathApi.join(temp, "policy-plugin");
+          const inboxPluginDir = pathApi.join(temp, "inbox-plugin");
+
+          yield* fs.makeDirectory(workspaceDir, { recursive: true });
+          yield* fs.makeDirectory(policyPluginDir, { recursive: true });
+          yield* fs.makeDirectory(inboxPluginDir, { recursive: true });
+
+          yield* fs.writeFileString(
+            pathApi.join(policyPluginDir, "ct-plugin.json"),
+            JSON.stringify({
+              id: "policy-plugin",
+              name: "Policy Plugin",
+              version: "1.0.0",
+              apiVersion: 1,
+              permissions: ["read-only-policy"],
+              workspaceBinding: { required: false, label: "Bound WS" },
+              contributes: {
+                readOnlyPolicy: {
+                  workspace: { matchBoundWorkspace: true },
+                  scripts: [
+                    {
+                      runtime: "node",
+                      path: "scripts/check.mjs",
+                      subcommands: ["status"],
+                    },
+                  ],
+                },
+              },
+            }),
+          );
+
+          yield* fs.writeFileString(
+            pathApi.join(inboxPluginDir, "server.mjs"),
+            [
+              'import http from "node:http";',
+              "const server = http.createServer((req, res) => {",
+              '  if (req.url === "/api/health") { res.writeHead(200); res.end("ok"); return; }',
+              "  res.writeHead(404); res.end();",
+              "});",
+              'server.listen(Number(process.env.CT_PLUGIN_PORT), process.env.CT_PLUGIN_HOST || "127.0.0.1");',
+            ].join("\n"),
+          );
+          yield* fs.writeFileString(
+            pathApi.join(inboxPluginDir, "ct-plugin.json"),
+            JSON.stringify({
+              id: "custom-inbox",
+              name: "Custom Inbox",
+              version: "1.0.0",
+              apiVersion: 1,
+              permissions: ["backend"],
+              backend: {
+                activation: "lazy",
+                command: [process.execPath, "server.mjs"],
+                healthcheck: "/api/health",
+              },
+              capabilities: {
+                inbox: { apiVersion: 1, basePath: "/v2/items" },
+              },
+            }),
+          );
+
+          const baseLayer = Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            NetService.layer,
+            FetchHttpClient.layer,
+            ProcessRunner.layer.pipe(Layer.provide(NodeServices.layer)),
+          );
+          const serverConfigLayer = ServerConfig.layerTest(process.cwd(), serverBaseDir).pipe(
+            Layer.provide(NodeServices.layer),
+          );
+          const pluginServiceLayer = PluginService.PluginService.layerWithOptions({
+            startupTimeoutMs: 10_000,
+            pollIntervalMs: 30,
+            workspaceSearchRoots: [pathApi.join(temp, "no-auto-scan")],
+          }).pipe(Layer.provide(serverConfigLayer), Layer.provide(baseLayer));
+
+          yield* Effect.gen(function* () {
+            const pluginService = yield* PluginService.PluginService;
+
+            // Initially empty snapshot & no inbox capability backend
+            expect(getReadOnlyPolicySnapshot().policies).toHaveLength(0);
+            expect(yield* pluginService.resolveCapabilityBackend("inbox")).toBeNull();
+
+            // Install pure declarative policy plugin + bind workspace
+            yield* pluginService.install({ source: "local", path: policyPluginDir });
+            expect(
+              isSafeReadOnlyCommand("node scripts/check.mjs status", { cwd: workspaceDir }),
+            ).toBe(false);
+
+            yield* pluginService.bindWorkspace("policy-plugin", workspaceDir);
+            expect(
+              isSafeReadOnlyCommand("node scripts/check.mjs status", { cwd: workspaceDir }),
+            ).toBe(true);
+
+            // Disabling removes policy from snapshot; re-enabling restores it
+            yield* pluginService.setEnabled("policy-plugin", false);
+            expect(
+              isSafeReadOnlyCommand("node scripts/check.mjs status", { cwd: workspaceDir }),
+            ).toBe(false);
+            yield* pluginService.setEnabled("policy-plugin", true);
+            expect(
+              isSafeReadOnlyCommand("node scripts/check.mjs status", { cwd: workspaceDir }),
+            ).toBe(true);
+
+            // Install inbox capability plugin -> resolves arbitrary plugin ID & custom basePath
+            yield* pluginService.install({ source: "local", path: inboxPluginDir });
+            const resolvedInbox = yield* pluginService.resolveCapabilityBackend("inbox");
+            expect(resolvedInbox).not.toBeNull();
+            expect(resolvedInbox?.pluginId).toBe("custom-inbox");
+            expect(resolvedInbox?.basePath).toBe("/v2/items");
+            expect(resolvedInbox?.endpoint.port).toBeGreaterThan(0);
+
+            // Uninstall policy plugin -> removes policy
+            yield* pluginService.uninstall("policy-plugin");
+            expect(
+              isSafeReadOnlyCommand("node scripts/check.mjs status", { cwd: workspaceDir }),
+            ).toBe(false);
+          }).pipe(Effect.provide(Layer.mergeAll(baseLayer, serverConfigLayer, pluginServiceLayer)));
         }),
       ).pipe(Effect.provide(testUtilLayer)),
   );

@@ -195,12 +195,12 @@ export function CodeExplorerScopeBar({
     }
   };
 
-  const originLabel = (origin: ExplorerRepoScope["origin"]) => {
-    switch (origin) {
+  const formatOriginLabel = (scope: ExplorerRepoScope) => {
+    switch (scope.origin) {
       case "custom":
         return gt`Custom`;
-      case "ct-repos":
-        return "repos/";
+      case "plugin":
+        return scope.originLabel ?? gt`Plugin`;
       case "project":
         return gt`Project`;
     }
@@ -508,7 +508,7 @@ export function CodeExplorerScopeBar({
 
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
-                              {scope.isCtStudioRoot ? (
+                              {scope.warning || scope.deprioritized ? (
                                 <AlertTriangleIcon className="size-3 shrink-0 text-warning" />
                               ) : null}
                               <span
@@ -520,7 +520,7 @@ export function CodeExplorerScopeBar({
                                 {scope.name}
                               </span>
                               <span className="shrink-0 rounded bg-muted px-1 py-px text-3xs text-muted-foreground">
-                                {originLabel(scope.origin)}
+                                {formatOriginLabel(scope)}
                               </span>
                             </div>
                             <Tooltip>
@@ -535,12 +535,8 @@ export function CodeExplorerScopeBar({
                                 <span className="font-mono text-2xs">{scope.cwd}</span>
                               </TooltipPopup>
                             </Tooltip>
-                            {scope.isCtStudioRoot ? (
-                              <div className="mt-0.5 text-3xs text-warning">
-                                <T>
-                                  Contains worktrees/ which may return duplicate search matches.
-                                </T>
-                              </div>
+                            {scope.warning ? (
+                              <div className="mt-0.5 text-3xs text-warning">{scope.warning}</div>
                             ) : null}
                           </div>
                         </button>
@@ -611,7 +607,7 @@ export function CodeExplorerScopeBar({
                     }}
                     className="flex min-w-0 items-center gap-1 py-0.5 pr-1 pl-2 text-left"
                   >
-                    {scope.isCtStudioRoot ? (
+                    {scope.warning || scope.deprioritized ? (
                       <AlertTriangleIcon className="size-3 shrink-0 text-warning" />
                     ) : (
                       <CheckIcon className="size-3 shrink-0 text-primary" />

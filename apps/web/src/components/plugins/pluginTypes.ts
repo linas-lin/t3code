@@ -17,7 +17,8 @@ export type CtPluginPermission =
   | "backend"
   | "network"
   | "mcp"
-  | "host-callback";
+  | "host-callback"
+  | "read-only-policy";
 
 export type CtPluginSlotName =
   | "tab"
@@ -85,6 +86,55 @@ export interface CtPluginMcpConfig {
   readonly tools: ReadonlyArray<CtPluginMcpToolDeclaration>;
 }
 
+export type CtPluginReadOnlyScriptRuntime = "node" | "python" | "shell";
+
+export interface CtPluginReadOnlyScriptRule {
+  readonly runtime: CtPluginReadOnlyScriptRuntime;
+  readonly path: string;
+  readonly subcommands?: ReadonlyArray<string> | undefined;
+  readonly leadingValueFlags?: ReadonlyArray<string> | undefined;
+  readonly exactArgSequences?: ReadonlyArray<ReadonlyArray<string>> | undefined;
+}
+
+export interface CtPluginReadOnlyMcpRule {
+  readonly servers: ReadonlyArray<string>;
+  readonly tools?: ReadonlyArray<string> | undefined;
+  readonly toolPrefixes?: ReadonlyArray<string> | undefined;
+}
+
+export interface CtPluginReadOnlyPolicyConfig {
+  readonly workspace: {
+    readonly matchBoundWorkspace?: boolean | undefined;
+    readonly markers?: ReadonlyArray<string> | undefined;
+  };
+  readonly allowBuiltInReadOnlyCommands?: boolean | undefined;
+  readonly scripts?: ReadonlyArray<CtPluginReadOnlyScriptRule> | undefined;
+  readonly mcpTools?: ReadonlyArray<CtPluginReadOnlyMcpRule> | undefined;
+  readonly sensitivePathNames?: ReadonlyArray<string> | undefined;
+}
+
+export interface CtPluginCodeExplorerRepoCollection {
+  readonly matchBoundWorkspace?: boolean | undefined;
+  readonly markers?: ReadonlyArray<string> | undefined;
+  readonly subdir: string;
+  readonly originLabel?: string | undefined;
+  readonly rootWarning?: string | undefined;
+  readonly deprioritizeRoot?: boolean | undefined;
+}
+
+export interface CtPluginCodeExplorerConfig {
+  readonly repoCollections?: ReadonlyArray<CtPluginCodeExplorerRepoCollection> | undefined;
+}
+
+export interface CtPluginInboxCapability {
+  readonly apiVersion: 1;
+  readonly basePath?: string | undefined;
+}
+
+export interface CtPluginCapabilities {
+  readonly inbox?: CtPluginInboxCapability | undefined;
+}
+
 export interface CtPluginManifest {
   readonly id: string;
   readonly name: string;
@@ -124,8 +174,11 @@ export interface CtPluginManifest {
           | undefined;
         readonly slots?: ReadonlyArray<CtPluginSlotName> | undefined;
         readonly supportedContainers?: ReadonlyArray<PluginViewContainer> | undefined;
+        readonly readOnlyPolicy?: CtPluginReadOnlyPolicyConfig | undefined;
+        readonly codeExplorer?: CtPluginCodeExplorerConfig | undefined;
       }
     | undefined;
+  readonly capabilities?: CtPluginCapabilities | undefined;
   readonly mcp?: CtPluginMcpConfig | undefined;
   readonly workspaceBinding?: CtPluginWorkspaceBindingDeclaration | false | undefined;
 }

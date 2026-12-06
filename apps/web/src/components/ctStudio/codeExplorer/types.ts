@@ -2,7 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 
 export type ExplorerSearchMode = "code" | "files" | "tree";
 
-export type ExplorerRepoOrigin = "project" | "ct-repos" | "custom";
+export type ExplorerRepoOrigin = "project" | "plugin" | "custom";
 
 export interface ExplorerRepoScope {
   readonly id: string;
@@ -10,8 +10,9 @@ export interface ExplorerRepoScope {
   readonly cwd: string;
   readonly environmentId: EnvironmentId;
   readonly origin: ExplorerRepoOrigin;
-  /** True for the ct-studio root folder so users are warned before searching across its worktrees. */
-  readonly isCtStudioRoot?: boolean | undefined;
+  readonly originLabel?: string | undefined;
+  readonly warning?: string | undefined;
+  readonly deprioritized?: boolean | undefined;
 }
 
 export interface ExplorerFileTarget {

@@ -116,7 +116,44 @@ function permissionLabel(permission: CtPluginPermission): string {
       return "mcp";
     case "host-callback":
       return "host-callback";
+    case "read-only-policy":
+      return "read-only-policy";
   }
+}
+
+function permissionHint(
+  permission: CtPluginPermission,
+  gt: ReturnType<typeof useGT>,
+): string | null {
+  switch (permission) {
+    case "read-only-policy":
+      return gt`Declares workspace-scoped read-only command and MCP tool allowlist rules.`;
+    default:
+      return null;
+  }
+}
+
+interface PluginCapabilityBadge {
+  readonly id: string;
+  readonly label: string;
+}
+
+function resolvePluginCapabilityBadges(
+  manifest: CtPluginManifest | null | undefined,
+  gt: ReturnType<typeof useGT>,
+): ReadonlyArray<PluginCapabilityBadge> {
+  if (!manifest) return [];
+  const badges: PluginCapabilityBadge[] = [];
+  if (manifest.contributes?.readOnlyPolicy) {
+    badges.push({ id: "readOnlyPolicy", label: gt`Read-only policy` });
+  }
+  if (manifest.contributes?.codeExplorer?.repoCollections?.length) {
+    badges.push({ id: "codeExplorer", label: gt`Code Explorer` });
+  }
+  if (manifest.capabilities?.inbox) {
+    badges.push({ id: "inbox", label: gt`Inbox provider` });
+  }
+  return badges;
 }
 
 function slotLabel(slot: CtPluginSlotName, gt: ReturnType<typeof useGT>): string {
@@ -445,6 +482,7 @@ function PluginCollectionPicker({
           const displayName = item.manifest?.name ?? item.id;
           const permissions = item.manifest?.permissions ?? [];
           const manifestSlots = resolveManifestSlots(item.manifest);
+          const capabilityBadges = resolvePluginCapabilityBadges(item.manifest, gt);
           return (
             <label
               key={`${item.id}:${item.path}`}
@@ -509,6 +547,20 @@ function PluginCollectionPicker({
                     {manifestSlots.map((slot) => (
                       <Badge key={slot} variant="secondary" size="sm">
                         <span>{slotLabel(slot, gt)}</span>
+                      </Badge>
+                    ))}
+                  </div>
+                ) : null}
+                {capabilityBadges.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                    {capabilityBadges.map((cap) => (
+                      <Badge
+                        key={cap.id}
+                        variant="secondary"
+                        size="sm"
+                        data-plugin-capability-badge={cap.id}
+                      >
+                        <span>{cap.label}</span>
                       </Badge>
                     ))}
                   </div>
@@ -741,6 +793,7 @@ function PluginRowCard({
   const displayName = manifest?.name ?? plugin.id;
   const permissions = manifest?.permissions ?? [];
   const slots = resolvePluginSlots(plugin, runtime);
+  const capabilityBadges = resolvePluginCapabilityBadges(manifest, gt);
   const hasOpenableView = Boolean(
     runtime?.registration?.mainView || runtime?.registration?.rightDrawer,
   );
@@ -842,6 +895,16 @@ function PluginRowCard({
                   {gt`UI not built`}
                 </Badge>
               ) : null}
+              {capabilityBadges.map((cap) => (
+                <Badge
+                  key={cap.id}
+                  variant="outline"
+                  size="sm"
+                  data-plugin-capability-badge={cap.id}
+                >
+                  <span>{cap.label}</span>
+                </Badge>
+              ))}
             </div>
             {manifest?.description ? (
               <p className="text-xs leading-normal text-muted-foreground">{manifest.description}</p>
@@ -901,11 +964,21 @@ function PluginRowCard({
             <ShieldAlertIcon className="size-3" aria-hidden />
             <T>Permissions:</T>
           </span>
-          {permissions.map((permission) => (
-            <Badge key={permission} variant="outline" size="sm">
-              <span className="font-mono">{permissionLabel(permission)}</span>
-            </Badge>
-          ))}
+          {permissions.map((permission) => {
+            const hint = permissionHint(permission, gt);
+            const badge = (
+              <Badge key={permission} variant="outline" size="sm">
+                <span className="font-mono">{permissionLabel(permission)}</span>
+              </Badge>
+            );
+            if (!hint) return badge;
+            return (
+              <Tooltip key={permission}>
+                <TooltipTrigger render={badge} />
+                <TooltipPopup side="top">{hint}</TooltipPopup>
+              </Tooltip>
+            );
+          })}
         </div>
       ) : null}
 

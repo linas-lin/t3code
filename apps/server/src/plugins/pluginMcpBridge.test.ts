@@ -56,6 +56,7 @@ function makeFakePluginService(initial: PluginService.EnabledMcpPlugin[] = []) {
     uninstall: () => Effect.die("unused"),
     readAsset: () => Effect.die("unused"),
     ensureBackendReady: () => Effect.die("unused"),
+    resolveCapabilityBackend: () => Effect.succeed(null),
     detectWorkspace: () => Effect.die("unused"),
     bindWorkspace: () => Effect.die("unused"),
     unbindWorkspace: () => Effect.die("unused"),

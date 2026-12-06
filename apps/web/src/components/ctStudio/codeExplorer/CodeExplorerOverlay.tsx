@@ -306,7 +306,7 @@ export default function CodeExplorerOverlay() {
         onSelectOnlyScope={(scopeId) => setSelectedScopeIds([scopeId])}
         onSelectAllBusinessScopes={() =>
           setSelectedScopeIds(
-            scopes.filter((scope) => !scope.isCtStudioRoot).map((scope) => scope.id),
+            scopes.filter((scope) => !scope.deprioritized).map((scope) => scope.id),
           )
         }
         onClearScopes={() => setSelectedScopeIds([])}

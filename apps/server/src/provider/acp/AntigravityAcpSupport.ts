@@ -34,7 +34,7 @@ import {
 import type { AcpSessionModeState } from "@t3tools/provider-acp/server/runtimeModel";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
-import { isCtStudioSafeReadOnlyAcpRequest } from "../../policy/readOnlyPermissionPolicy.ts";
+import { isSafeReadOnlyAcpRequest } from "../../policy/readOnlyPermissionPolicy.ts";
 import packageJson from "../../../package.json" with { type: "json" };
 import { TOOL_CALL, TOOL_SEARCH } from "../../mcp/McpToolExposure.ts";
 import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
@@ -242,7 +242,7 @@ export function antigravityPermissionDisposition(
   }
   // agy's Auto has already reviewed what it sends; the user decides unless the sandbox forbids it.
   const effectiveDisposition = policy.runtimeMode === "auto" ? "ask" : disposition;
-  if (effectiveDisposition === "ask" && isCtStudioSafeReadOnlyAcpRequest(policy, request)) {
+  if (effectiveDisposition === "ask" && isSafeReadOnlyAcpRequest(policy, request)) {
     return "allow";
   }
   return effectiveDisposition;

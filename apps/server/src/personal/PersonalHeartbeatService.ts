@@ -1850,7 +1850,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
       },
     ]);
     if (ingestRes.available && !ingestRes.ok) {
-      // Fallback without local file attachment if ct-inbox rejects the path policy (full markdown is already in payload).
+      // Fallback without local file attachment if the inbox plugin rejects the path policy (full markdown is already in payload).
       ingestRes = yield* inboxBridge.ingestItems([baseBriefItem]);
     }
     const pushedInbox = ingestRes.available && ingestRes.ok;
@@ -2868,7 +2868,7 @@ const make = Effect.fn("PersonalHeartbeatService.make")(function* (
           ...(push.reason ? { reason: trimCap(push.reason, 120) } : {}),
         });
       }
-      // If ct-inbox is unavailable, deliberately leave deliveredInboxExternalId unset so
+      // If the inbox plugin is unavailable, deliberately leave deliveredInboxExternalId unset so
       // PersonalReminderBanner serves as a fallback for due reminders.
     }
 
