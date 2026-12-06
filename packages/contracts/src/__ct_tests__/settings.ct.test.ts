@@ -40,4 +40,11 @@ describe("ServerSettings worktree defaults (CT)", () => {
       }),
     ).toThrow();
   });
+
+  it("ignores legacy enablePersonalAgent keys when decoding persisted server settings", () => {
+    const decoded = decodeServerSettings({ enablePersonalAgent: true });
+    expect("enablePersonalAgent" in decoded).toBe(false);
+    const decodedPatch = decodeServerSettingsPatch({ enablePersonalAgent: true });
+    expect("enablePersonalAgent" in decodedPatch).toBe(false);
+  });
 });

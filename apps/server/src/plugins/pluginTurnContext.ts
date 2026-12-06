@@ -15,8 +15,9 @@ import type * as Path from "effect/Path";
 
 import { isSlashCommandMessage as defaultIsSlashCommandMessage } from "../orchestration-v2/ContextHandoffDelivery.ts";
 import type { ProjectOperationError } from "../project/ProjectService.ts";
-import type { PersonalMemoryServiceShape } from "./PersonalMemoryService.ts";
-import { toProjectSlug } from "./personalPaths.ts";
+import type { PluginServiceShape } from "./PluginService.ts";
+
+const DEFAULT_PROJECT_SLUG = "general";
 
 const AUTOMATED_EXTERNAL_MESSAGE_ID_PREFIXES = [
   "plugin-proxy:",
@@ -24,25 +25,29 @@ const AUTOMATED_EXTERNAL_MESSAGE_ID_PREFIXES = [
   "personal-heartbeat:",
   "slack-relay:",
 ] as const;
-const EXTERNAL_PROXY_MESSAGE_ID_PREFIXES = ["plugin-proxy:"] as const;
-/** @deprecated Legacy external-proxy prefixes kept so old persisted threads remain excluded. */
-const LEGACY_EXTERNAL_PROXY_MESSAGE_ID_PREFIXES = [
-  "slack-relay:",
-  "plugin:ct-slack-relay:",
-] as const;
 
-export function isAutomatedExternalMessageId(messageId: string): boolean {
+function isAutomatedTurnContextMessageId(messageId: string): boolean {
   return AUTOMATED_EXTERNAL_MESSAGE_ID_PREFIXES.some((prefix) => messageId.startsWith(prefix));
 }
 
-export function isExternalProxyMessageId(messageId: string): boolean {
-  return (
-    EXTERNAL_PROXY_MESSAGE_ID_PREFIXES.some((prefix) => messageId.startsWith(prefix)) ||
-    LEGACY_EXTERNAL_PROXY_MESSAGE_ID_PREFIXES.some((prefix) => messageId.startsWith(prefix))
-  );
+export function toTurnContextProjectSlug(input: string): string {
+  const normalized = input
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^[-_]+|[-_]+$/g, "")
+    .slice(0, 64)
+    .replace(/^[-_]+|[-_]+$/g, "");
+
+  if (normalized.length === 0 || !/[a-z0-9]/.test(normalized)) {
+    return DEFAULT_PROJECT_SLUG;
+  }
+
+  return normalized;
 }
 
-export type PersonalContextEligibleMessageFields = Pick<
+export type TurnContextEligibleMessageFields = Pick<
   OrchestrationV2ConversationMessage,
   | "id"
   | "createdBy"
@@ -55,12 +60,12 @@ export type PersonalContextEligibleMessageFields = Pick<
   | "workflowScript"
 >;
 
-export type PersonalContextHistoryMessage = PersonalContextEligibleMessageFields &
+export type TurnContextHistoryMessage = TurnContextEligibleMessageFields &
   Pick<OrchestrationV2ConversationMessage, "role" | "text"> & {
     readonly attachments?: OrchestrationV2ConversationMessage["attachments"] | undefined;
   };
 
-function isEligiblePersonalContextMessage(message: PersonalContextEligibleMessageFields): boolean {
+function isEligibleTurnContextMessage(message: TurnContextEligibleMessageFields): boolean {
   if (message.createdBy !== "user") return false;
   if (message.scheduledTaskId !== undefined) return false;
   if (message.senderThreadId !== undefined) return false;
@@ -69,14 +74,14 @@ function isEligiblePersonalContextMessage(message: PersonalContextEligibleMessag
   if (message.delegatedCompletion !== undefined) return false;
   if (message.idleCompaction !== undefined) return false;
   if (message.workflowScript === true) return false;
-  if (isAutomatedExternalMessageId(message.id)) return false;
+  if (isAutomatedTurnContextMessageId(message.id)) return false;
   return true;
 }
 
-export interface PersonalContextTurnEligibilityInput {
+export interface TurnContextEligibilityInput {
   readonly thread: Pick<OrchestrationV2AppThread, "lineage" | "delegatedFrom" | "workflowRun">;
-  readonly providerMessage: PersonalContextEligibleMessageFields;
-  readonly messages?: ReadonlyArray<PersonalContextHistoryMessage> | undefined;
+  readonly providerMessage: TurnContextEligibleMessageFields;
+  readonly messages?: ReadonlyArray<TurnContextHistoryMessage> | undefined;
   readonly slashCommand: boolean;
   readonly compact?: boolean | undefined;
   readonly manualResume: boolean;
@@ -85,9 +90,9 @@ export interface PersonalContextTurnEligibilityInput {
 
 /**
  * Pure eligibility predicate deciding whether a turn is a direct top-level user prompt
- * eligible to receive the `<personal_context>` block.
+ * eligible to receive plugin-contributed turn context blocks.
  */
-export function isEligiblePersonalContextTurn(input: PersonalContextTurnEligibilityInput): boolean {
+export function isEligibleTurnContextTurn(input: TurnContextEligibilityInput): boolean {
   const { thread, providerMessage, messages, slashCommand, manualResume, unsentResumeMessage } =
     input;
   if (!isListedThreadLineage(thread.lineage)) return false;
@@ -95,25 +100,25 @@ export function isEligiblePersonalContextTurn(input: PersonalContextTurnEligibil
   if (thread.workflowRun != null) return false;
   if (messages !== undefined) {
     const firstUserMessage = messages.find((message) => message.role === "user");
-    if (firstUserMessage !== undefined && !isEligiblePersonalContextMessage(firstUserMessage)) {
+    if (firstUserMessage !== undefined && !isEligibleTurnContextMessage(firstUserMessage)) {
       return false;
     }
   }
-  if (!isEligiblePersonalContextMessage(providerMessage)) return false;
+  if (!isEligibleTurnContextMessage(providerMessage)) return false;
   if (slashCommand) return false;
   if (input.compact === true) return false;
   if (manualResume && unsentResumeMessage === undefined) return false;
   return true;
 }
 
-export interface HasDeliveredPromptOnNativeThreadInput {
+export interface HasDeliveredTurnContextPromptInput {
   readonly acceptedAttempts: ReadonlyArray<
     Pick<OrchestrationV2RunAttempt, "runId" | "nativeThreadId">
   >;
   readonly loadedNativeThreadId: string | null | undefined;
   readonly sameNativeThread: boolean;
   readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "ordinal" | "userMessageId">>;
-  readonly messages: ReadonlyArray<PersonalContextHistoryMessage>;
+  readonly messages: ReadonlyArray<TurnContextHistoryMessage>;
   readonly currentRunOrdinal: number;
   readonly isSlashCommandMessage?: (
     message: Pick<OrchestrationV2ConversationMessage, "role" | "text">,
@@ -129,7 +134,7 @@ export interface HasDeliveredPromptOnNativeThreadInput {
  * an imported v1 native session, or a native fork that did not fall back to portable handoff).
  */
 export function hasDeliveredPromptOnNativeThread(
-  input: HasDeliveredPromptOnNativeThreadInput,
+  input: HasDeliveredTurnContextPromptInput,
 ): boolean {
   if (input.importedNativeSession === true) {
     return true;
@@ -166,7 +171,7 @@ export function hasDeliveredPromptOnNativeThread(
     const sourceMessage = messagesById.get(sourceRun.userMessageId);
     if (
       sourceMessage !== undefined &&
-      (!isEligiblePersonalContextMessage(sourceMessage) ||
+      (!isEligibleTurnContextMessage(sourceMessage) ||
         isSlashCommand(sourceMessage) ||
         isCompactionCommandMessage(sourceMessage))
     ) {
@@ -179,8 +184,10 @@ export function hasDeliveredPromptOnNativeThread(
   return false;
 }
 
-export interface ResolveTurnPersonalContextInput {
-  readonly personalMemory: Option.Option<PersonalMemoryServiceShape>;
+export interface ResolveTurnPluginContextInput {
+  readonly pluginService: Option.Option<
+    Pick<PluginServiceShape, "hasEnabledTurnContextPlugins" | "collectTurnContexts">
+  >;
   readonly projects: {
     readonly getById: (
       projectId: ProjectId,
@@ -198,7 +205,7 @@ export interface ResolveTurnPersonalContextInput {
       "id" | "projectId" | "lineage" | "delegatedFrom" | "workflowRun"
     >;
     readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "ordinal" | "userMessageId">>;
-    readonly messages: ReadonlyArray<PersonalContextHistoryMessage>;
+    readonly messages: ReadonlyArray<TurnContextHistoryMessage>;
   };
   readonly acceptedAttempts: ReadonlyArray<
     Pick<OrchestrationV2RunAttempt, "runId" | "nativeThreadId">
@@ -233,22 +240,40 @@ export interface ResolveTurnPersonalContextInput {
   ) => boolean;
 }
 
+export interface ResolveTurnPluginContextResult {
+  /**
+   * True when at least one enabled plugin provides `contributes.turnContext`.
+   * Callers must not fall back to legacy built-in context injection when `handled` is true.
+   */
+  readonly handled: boolean;
+  readonly context: string;
+}
+
 /**
- * Resolves the `<personal_context>` prompt prefix for a provider turn start.
- * Performs zero I/O when `PersonalMemoryService` is absent, the turn is ineligible,
- * or the native session already has delivered eligible user history; degrades to `""` on any failure.
+ * Resolves plugin-contributed turn context blocks for a provider turn start.
+ * Performs zero I/O when `PluginService` is absent, no `turnContext` plugins are enabled,
+ * the turn is ineligible, or the native session already has delivered eligible user history.
+ * Degrades to `{ handled, context: "" }` on any failure.
  */
-export const resolveTurnPersonalContext = (
-  input: ResolveTurnPersonalContextInput,
-): Effect.Effect<string> => {
-  if (Option.isNone(input.personalMemory)) {
-    return Effect.succeed("");
+export const resolveTurnPluginContext = (
+  input: ResolveTurnPluginContextInput,
+): Effect.Effect<ResolveTurnPluginContextResult> => {
+  if (Option.isNone(input.pluginService)) {
+    return Effect.succeed({ handled: false, context: "" });
   }
 
+  const service = input.pluginService.value;
   return Effect.gen(function* () {
+    const hasProviders = yield* service
+      .hasEnabledTurnContextPlugins()
+      .pipe(Effect.catchCause(() => Effect.succeed(false)));
+    if (!hasProviders) {
+      return { handled: false, context: "" };
+    }
+
     const compact = input.compact ?? isCompactionCommandMessage(input.providerMessage);
     if (
-      !isEligiblePersonalContextTurn({
+      !isEligibleTurnContextTurn({
         thread: input.projection.thread,
         providerMessage: input.providerMessage,
         messages: input.projection.messages,
@@ -258,7 +283,7 @@ export const resolveTurnPersonalContext = (
         unsentResumeMessage: input.unsentResumeMessage,
       })
     ) {
-      return "";
+      return { handled: true, context: "" };
     }
 
     if (
@@ -277,28 +302,36 @@ export const resolveTurnPersonalContext = (
         portableForkFallback: input.portableForkFallback,
       })
     ) {
-      return "";
+      return { handled: true, context: "" };
     }
 
-    const projectOption = yield* input.projects.getById(input.projection.thread.projectId, {
-      includeDeleted: true,
-    });
+    const projectOption = yield* input.projects
+      .getById(input.projection.thread.projectId, { includeDeleted: true })
+      .pipe(Effect.catchCause(() => Effect.succeedNone));
     const project = Option.getOrUndefined(projectOption);
     const trimmedTitle = project?.title?.trim() ?? "";
-    const workspaceName = project?.workspaceRoot
-      ? input.pathService.basename(project.workspaceRoot)
-      : "";
-    const projectSlug = toProjectSlug(
+    const workspaceRoot = project?.workspaceRoot ?? "";
+    const workspaceName = workspaceRoot ? input.pathService.basename(workspaceRoot) : "";
+    const projectSlug = toTurnContextProjectSlug(
       trimmedTitle || workspaceName || input.projection.thread.projectId,
     );
 
-    const memory = Option.getOrThrow(input.personalMemory);
-    return yield* memory.buildTurnContext({
-      threadId: input.projection.thread.id,
-      projectSlug,
-      projectTitle: project?.title ?? null,
-      nowIso: input.nowIso,
-      userPrompt: input.providerMessage.text,
-    });
-  }).pipe(Effect.catchCause(() => Effect.succeed("")));
+    const contexts = yield* service
+      .collectTurnContexts({
+        threadId: input.projection.thread.id,
+        projectId: input.projection.thread.projectId,
+        projectTitle: project?.title ?? "",
+        projectSlug,
+        workspaceRoot,
+        userMessage: input.providerMessage.text,
+        nowIso: input.nowIso,
+      })
+      .pipe(Effect.catchCause(() => Effect.succeed<ReadonlyArray<string>>([])));
+
+    const joined = contexts
+      .map((segment) => segment.trim())
+      .filter((segment) => segment.length > 0)
+      .join("\n\n");
+    return { handled: true, context: joined };
+  }).pipe(Effect.catchCause(() => Effect.succeed({ handled: false, context: "" })));
 };

@@ -1,4 +1,11 @@
 import { it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -6,7 +13,9 @@ import { HttpRouter } from "effect/http";
 import { McpProtocol, McpSchema, McpServer } from "effect/ai";
 import { describe, expect } from "vite-plus/test";
 
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolExposure from "../mcp/McpToolExposure.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { PluginError, type CtPluginManifest } from "./pluginContract.ts";
 import * as PluginMcpBridge from "./pluginMcpBridge.ts";
 import * as PluginService from "./PluginService.ts";
@@ -42,6 +51,7 @@ function makeFakePluginService(initial: PluginService.EnabledMcpPlugin[] = []) {
     readonly pluginId: string;
     readonly toolName: string;
     readonly args: Record<string, unknown>;
+    readonly context?: PluginService.PluginMcpInvocationContext | undefined;
   }> = [];
   let nextResult:
     | { readonly ok: true; readonly value: unknown }
@@ -66,8 +76,13 @@ function makeFakePluginService(initial: PluginService.EnabledMcpPlugin[] = []) {
     cloneWorkspace: () => Effect.die("unused"),
     verifyHostCallback: () => Effect.void,
     listEnabledMcpPlugins: () => Effect.sync(() => [...enabledPlugins]),
-    callPluginMcpTool: (pluginId, toolName, args) => {
-      callLog.push({ pluginId, toolName, args });
+    callPluginMcpTool: (pluginId, toolName, args, context) => {
+      callLog.push({
+        pluginId,
+        toolName,
+        args,
+        ...(context !== undefined ? { context } : {}),
+      });
       if (!nextResult.ok) {
         return Effect.fail(
           new PluginError({
@@ -79,6 +94,8 @@ function makeFakePluginService(initial: PluginService.EnabledMcpPlugin[] = []) {
       }
       return Effect.succeed(nextResult.value);
     },
+    hasEnabledTurnContextPlugins: () => Effect.succeed(false),
+    collectTurnContexts: () => Effect.succeed([]),
     subscribe: (listener) => {
       listeners.add(listener);
       return () => {
@@ -753,6 +770,113 @@ describe("pluginMcpBridge", () => {
               .toBeGreaterThan(listCallsBefore),
           );
           expect(addToolCalls).toBe(afterEnableCalls);
+        }),
+      ).pipe(Effect.provide(McpServer.McpServer.layer)),
+  );
+
+  it.effect(
+    "forwards McpInvocationContext (threadId, projectId, environmentId) to PluginService.callPluginMcpTool and omits context when absent",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const manifest = makeManifest({
+            id: "ctx-mcp-plugin",
+            mcp: {
+              callPath: "/api/mcp/call",
+              tools: [
+                {
+                  name: "ctx_echo",
+                  description: "Echo invocation context",
+                  inputSchema: { type: "object" },
+                },
+              ],
+            },
+          });
+          const fake = makeFakePluginService([
+            { pluginId: "ctx-mcp-plugin", manifest, mcp: manifest.mcp! },
+          ]);
+          const server = yield* McpServer.McpServer;
+
+          const mockThreadManagement = Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: (threadId) =>
+              Effect.succeed(
+                threadId === ThreadId.make("thread-ctx-1")
+                  ? ({
+                      id: threadId,
+                      projectId: ProjectId.make("proj-ctx-9"),
+                    } as OrchestrationV2ThreadShell)
+                  : null,
+              ),
+          });
+
+          yield* PluginMcpBridge.attach.pipe(
+            Effect.provideService(PluginService.PluginService, fake.service),
+            Effect.provide(mockThreadManagement),
+          );
+
+          // 1. Without McpInvocationContext -> context is omitted
+          yield* server
+            .callTool({ name: "ctx_echo", arguments: { ping: 1 } })
+            .pipe(Effect.provideService(McpSchema.McpServerClient, testClient));
+          expect(fake.callLog[0]).toEqual({
+            pluginId: "ctx-mcp-plugin",
+            toolName: "ctx_echo",
+            args: { ping: 1 },
+          });
+
+          // 2. With thread McpInvocationContext -> forwards threadId, projectId, environmentId
+          const scope: McpInvocationContext.McpInvocationScope = {
+            environmentId: EnvironmentId.make("env-local"),
+            capabilities: new Set(),
+            issuedAt: 1_700_000_000_000,
+            requestNamespace: "req-1",
+            thread: {
+              threadId: ThreadId.make("thread-ctx-1"),
+              providerSessionId: "sess-1",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+            },
+            client: undefined,
+          };
+          yield* server
+            .callTool({ name: "ctx_echo", arguments: { ping: 2 } })
+            .pipe(
+              Effect.provideService(McpSchema.McpServerClient, testClient),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            );
+          expect(fake.callLog[1]).toEqual({
+            pluginId: "ctx-mcp-plugin",
+            toolName: "ctx_echo",
+            args: { ping: 2 },
+            context: {
+              threadId: "thread-ctx-1",
+              projectId: "proj-ctx-9",
+              environmentId: "env-local",
+            },
+          });
+
+          // 3. With external client McpInvocationContext (no thread) -> forwards environmentId only
+          const clientScope: McpInvocationContext.McpInvocationScope = {
+            environmentId: EnvironmentId.make("env-local"),
+            capabilities: new Set(),
+            issuedAt: 1_700_000_000_000,
+            requestNamespace: "req-2",
+            thread: undefined,
+            client: undefined,
+          };
+          yield* server
+            .callTool({ name: "ctx_echo", arguments: { ping: 3 } })
+            .pipe(
+              Effect.provideService(McpSchema.McpServerClient, testClient),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope),
+            );
+          expect(fake.callLog[2]).toEqual({
+            pluginId: "ctx-mcp-plugin",
+            toolName: "ctx_echo",
+            args: { ping: 3 },
+            context: {
+              environmentId: "env-local",
+            },
+          });
         }),
       ).pipe(Effect.provide(McpServer.McpServer.layer)),
   );

@@ -394,4 +394,44 @@ describe("PluginThreadSlots visibility preferences", () => {
     expect(receivedCardIsDraft.at(-1)).toBe(true);
     expect(receivedPopoverIsDraft.at(-1)).toBe(true);
   });
+
+  it("forwards insertComposerText callback to threadBanner plugins", async () => {
+    const insertMock = vi.fn();
+    let capturedInsert:
+      | ((
+          text: string,
+          options?: {
+            readonly onlyIfEmpty?: boolean | undefined;
+            readonly focus?: boolean | undefined;
+          },
+        ) => void)
+      | undefined;
+
+    await seedPlugins([
+      {
+        record: makePlugin("banner-composer"),
+        registration: {
+          threadBanner: (props) => {
+            capturedInsert = props.insertComposerText;
+            return createElement("div", null, "Composer Banner");
+          },
+        },
+      },
+    ]);
+
+    const html = renderToStaticMarkup(
+      createElement(PluginThreadBannerSlots, {
+        threadRef: THREAD_REF,
+        insertComposerText: insertMock,
+      }),
+    );
+    expect(html).toContain("Composer Banner");
+    expect(capturedInsert).toBe(insertMock);
+
+    capturedInsert?.("Follow up on deployment", { onlyIfEmpty: true, focus: true });
+    expect(insertMock).toHaveBeenCalledWith("Follow up on deployment", {
+      onlyIfEmpty: true,
+      focus: true,
+    });
+  });
 });

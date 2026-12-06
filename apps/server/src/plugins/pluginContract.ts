@@ -118,11 +118,12 @@ export interface CtPluginCodeExplorerConfig {
   readonly repoCollections?: ReadonlyArray<CtPluginCodeExplorerRepoCollection> | undefined;
 }
 
-export const PLUGIN_CAPABILITY_NAMES = ["inbox", "ops"] as const;
+export const PLUGIN_CAPABILITY_NAMES = ["inbox", "ops", "personal"] as const;
 export type PluginCapabilityName = (typeof PLUGIN_CAPABILITY_NAMES)[number];
 
 export const DEFAULT_INBOX_CAPABILITY_BASE_PATH = "/api/items";
 export const DEFAULT_OPS_CAPABILITY_BASE_PATH = "/api/capabilities/ops";
+export const DEFAULT_PERSONAL_CAPABILITY_BASE_PATH = "/api/capabilities/personal";
 
 export function defaultCapabilityBasePath(capability: PluginCapabilityName): string {
   switch (capability) {
@@ -130,6 +131,8 @@ export function defaultCapabilityBasePath(capability: PluginCapabilityName): str
       return DEFAULT_INBOX_CAPABILITY_BASE_PATH;
     case "ops":
       return DEFAULT_OPS_CAPABILITY_BASE_PATH;
+    case "personal":
+      return DEFAULT_PERSONAL_CAPABILITY_BASE_PATH;
   }
 }
 
@@ -140,10 +143,21 @@ export interface CtPluginCapabilityDeclaration {
 
 export type CtPluginInboxCapability = CtPluginCapabilityDeclaration;
 export type CtPluginOpsCapability = CtPluginCapabilityDeclaration;
+export type CtPluginPersonalCapability = CtPluginCapabilityDeclaration;
 
 export interface CtPluginCapabilities {
   readonly inbox?: CtPluginInboxCapability | undefined;
   readonly ops?: CtPluginOpsCapability | undefined;
+  readonly personal?: CtPluginPersonalCapability | undefined;
+}
+
+export const DEFAULT_TURN_CONTEXT_TIMEOUT_MS = 1_500;
+export const MIN_TURN_CONTEXT_TIMEOUT_MS = 100;
+export const MAX_TURN_CONTEXT_TIMEOUT_MS = 3_000;
+
+export interface CtPluginTurnContextConfig {
+  readonly path: string;
+  readonly timeoutMs?: number | undefined;
 }
 
 export interface CtPluginContributes {
@@ -153,6 +167,7 @@ export interface CtPluginContributes {
   readonly supportedContainers?: ReadonlyArray<PluginViewContainer> | undefined;
   readonly readOnlyPolicy?: CtPluginReadOnlyPolicyConfig | undefined;
   readonly codeExplorer?: CtPluginCodeExplorerConfig | undefined;
+  readonly turnContext?: CtPluginTurnContextConfig | undefined;
 }
 
 export interface CtPluginMcpToolDeclaration {
@@ -1171,6 +1186,19 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
       codeExplorer = explorerResult.codeExplorer;
     }
 
+    let turnContext: CtPluginTurnContextConfig | undefined;
+    if (raw.contributes.turnContext !== undefined) {
+      const turnContextResult = parseTurnContextConfig(
+        raw.contributes.turnContext,
+        backend !== undefined,
+        permissions,
+      );
+      if (!turnContextResult.ok) {
+        return { ok: false, error: turnContextResult.error };
+      }
+      turnContext = turnContextResult.turnContext;
+    }
+
     contributes = {
       ...(tab !== undefined ? { tab } : {}),
       ...(rightDrawer !== undefined ? { rightDrawer } : {}),
@@ -1178,6 +1206,7 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
       ...(supportedContainers !== undefined ? { supportedContainers } : {}),
       ...(readOnlyPolicy !== undefined ? { readOnlyPolicy } : {}),
       ...(codeExplorer !== undefined ? { codeExplorer } : {}),
+      ...(turnContext !== undefined ? { turnContext } : {}),
     };
   }
 
@@ -1893,11 +1922,75 @@ function parsePluginCapabilities(
     ops = parsed.declaration;
   }
 
+  let personal: CtPluginPersonalCapability | undefined;
+  if (raw.personal !== undefined) {
+    const parsed = parseCapabilityDeclaration(raw.personal, "personal", hasBackend);
+    if (!parsed.ok) return parsed;
+    personal = parsed.declaration;
+  }
+
   return {
     ok: true,
     capabilities: {
       ...(inbox !== undefined ? { inbox } : {}),
       ...(ops !== undefined ? { ops } : {}),
+      ...(personal !== undefined ? { personal } : {}),
+    },
+  };
+}
+
+function parseTurnContextConfig(
+  raw: unknown,
+  hasBackend: boolean,
+  permissions: ReadonlyArray<PluginPermission> | undefined,
+):
+  | { readonly ok: true; readonly turnContext: CtPluginTurnContextConfig }
+  | { readonly ok: false; readonly error: string } {
+  if (!hasBackend) {
+    return {
+      ok: false,
+      error: "Manifest field 'contributes.turnContext' requires 'backend' to be declared.",
+    };
+  }
+  if (!permissions?.includes("backend")) {
+    return {
+      ok: false,
+      error: "Manifest field 'contributes.turnContext' requires the \"backend\" permission.",
+    };
+  }
+  if (!permissions.includes("threads")) {
+    return {
+      ok: false,
+      error: "Manifest field 'contributes.turnContext' requires the \"threads\" permission.",
+    };
+  }
+  if (!isRecord(raw)) {
+    return { ok: false, error: "Manifest field 'contributes.turnContext' must be an object." };
+  }
+  const pathCheck = validateHttpRelativePath(raw.path, "contributes.turnContext.path");
+  if (!pathCheck.ok) {
+    return { ok: false, error: pathCheck.error };
+  }
+  let timeoutMs: number | undefined;
+  if (raw.timeoutMs !== undefined) {
+    if (
+      typeof raw.timeoutMs !== "number" ||
+      !Number.isFinite(raw.timeoutMs) ||
+      raw.timeoutMs < MIN_TURN_CONTEXT_TIMEOUT_MS ||
+      raw.timeoutMs > MAX_TURN_CONTEXT_TIMEOUT_MS
+    ) {
+      return {
+        ok: false,
+        error: `Manifest field 'contributes.turnContext.timeoutMs' must be a finite number between ${MIN_TURN_CONTEXT_TIMEOUT_MS} and ${MAX_TURN_CONTEXT_TIMEOUT_MS}.`,
+      };
+    }
+    timeoutMs = raw.timeoutMs;
+  }
+  return {
+    ok: true,
+    turnContext: {
+      path: pathCheck.path,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     },
   };
 }

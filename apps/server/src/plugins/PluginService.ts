@@ -22,9 +22,13 @@ import {
   type CtPluginManifest,
   type CtPluginMcpConfig,
   type CtPluginRepoManifest,
+  type CtPluginTurnContextConfig,
+  DEFAULT_TURN_CONTEXT_TIMEOUT_MS,
   defaultCapabilityBasePath,
   isPathWithinRoot,
   isValidPluginId,
+  MAX_TURN_CONTEXT_TIMEOUT_MS,
+  MIN_TURN_CONTEXT_TIMEOUT_MS,
   parsePluginManifestJson,
   parsePluginRepoManifestJson,
   PLUGIN_MANIFEST_FILENAME,
@@ -97,6 +101,22 @@ export interface EnabledMcpPlugin {
   readonly mcp: CtPluginMcpConfig;
 }
 
+export interface PluginMcpInvocationContext {
+  readonly threadId?: string | undefined;
+  readonly projectId?: string | undefined;
+  readonly environmentId?: string | undefined;
+}
+
+export interface PluginTurnContextRequest {
+  readonly threadId: string;
+  readonly projectId: string;
+  readonly projectTitle: string;
+  readonly projectSlug: string;
+  readonly workspaceRoot: string;
+  readonly userMessage: string;
+  readonly nowIso: string;
+}
+
 export interface PluginServiceOptions extends PluginProcessManagerOptions {
   readonly resolveHostCallbackUrl?: (() => string) | undefined;
   /** Overrides the common code roots scanned for workspace bindings (defaults under $HOME). */
@@ -152,7 +172,12 @@ export interface PluginServiceShape {
     pluginId: string,
     toolName: string,
     args: Record<string, unknown>,
+    context?: PluginMcpInvocationContext,
   ) => Effect.Effect<unknown, PluginError>;
+  readonly hasEnabledTurnContextPlugins: () => Effect.Effect<boolean>;
+  readonly collectTurnContexts: (
+    input: PluginTurnContextRequest,
+  ) => Effect.Effect<ReadonlyArray<string>>;
   readonly detectWorkspace: (
     pluginId: string,
     options?: { readonly projectDirs?: ReadonlyArray<string> | undefined },
@@ -2413,7 +2438,12 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
 
   const callPluginMcpTool: PluginServiceShape["callPluginMcpTool"] = Effect.fn(
     "PluginService.callPluginMcpTool",
-  )(function* (pluginId: string, toolName: string, args: Record<string, unknown>) {
+  )(function* (
+    pluginId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    invocationContext?: PluginMcpInvocationContext,
+  ) {
     const record = yield* requireRecord(pluginId);
     if (!record.enabled) {
       return yield* new PluginError({
@@ -2457,6 +2487,21 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
 
     const endpoint = yield* ensureBackendReady(pluginId);
     const url = `http://${endpoint.host}:${endpoint.port}${manifest.mcp.callPath}`;
+    const normalizedContext =
+      invocationContext === undefined
+        ? undefined
+        : {
+            ...(invocationContext.threadId !== undefined
+              ? { threadId: invocationContext.threadId }
+              : {}),
+            ...(invocationContext.projectId !== undefined
+              ? { projectId: invocationContext.projectId }
+              : {}),
+            ...(invocationContext.environmentId !== undefined
+              ? { environmentId: invocationContext.environmentId }
+              : {}),
+          };
+    const hasContext = normalizedContext !== undefined && Object.keys(normalizedContext).length > 0;
     const request = HttpClientRequest.post(url).pipe(
       HttpClientRequest.setHeaders({
         "x-ct-plugin-token": endpoint.token,
@@ -2465,6 +2510,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
       HttpClientRequest.bodyJsonUnsafe({
         name: toolName,
         arguments: args,
+        ...(hasContext ? { context: normalizedContext } : {}),
       }),
     );
 
@@ -2525,6 +2571,115 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
       });
     }
     return (body as Record<string, unknown>).result;
+  });
+
+  const listEnabledTurnContextPlugins = Effect.fn("PluginService.listEnabledTurnContextPlugins")(
+    function* () {
+      const providers: Array<{
+        readonly pluginId: string;
+        readonly turnContext: CtPluginTurnContextConfig;
+      }> = [];
+      for (const record of records.values()) {
+        if (!record.enabled) continue;
+        const manifest = yield* manifestFor(record);
+        if (
+          manifest?.backend &&
+          manifest.contributes?.turnContext &&
+          manifest.permissions?.includes("backend") &&
+          manifest.permissions?.includes("threads")
+        ) {
+          providers.push({
+            pluginId: record.id,
+            turnContext: manifest.contributes.turnContext,
+          });
+        }
+      }
+      return providers;
+    },
+  );
+
+  const hasEnabledTurnContextPlugins: PluginServiceShape["hasEnabledTurnContextPlugins"] =
+    Effect.fn("PluginService.hasEnabledTurnContextPlugins")(function* () {
+      const providers = yield* listEnabledTurnContextPlugins();
+      return providers.length > 0;
+    });
+
+  const collectTurnContexts: PluginServiceShape["collectTurnContexts"] = Effect.fn(
+    "PluginService.collectTurnContexts",
+  )(function* (input: PluginTurnContextRequest) {
+    const providers = yield* listEnabledTurnContextPlugins();
+    if (providers.length === 0) {
+      return [];
+    }
+
+    const results = yield* Effect.forEach(
+      providers,
+      (provider) => {
+        const timeoutMs = Math.min(
+          Math.max(
+            Math.trunc(provider.turnContext.timeoutMs ?? DEFAULT_TURN_CONTEXT_TIMEOUT_MS),
+            MIN_TURN_CONTEXT_TIMEOUT_MS,
+          ),
+          MAX_TURN_CONTEXT_TIMEOUT_MS,
+        );
+        return Effect.gen(function* () {
+          const endpoint = yield* ensureBackendReady(provider.pluginId);
+          const url = `http://${endpoint.host}:${endpoint.port}${provider.turnContext.path}`;
+          const request = HttpClientRequest.post(url).pipe(
+            HttpClientRequest.setHeaders({
+              "x-ct-plugin-token": endpoint.token,
+              "x-ct-plugin-id": provider.pluginId,
+              authorization: `Bearer ${endpoint.token}`,
+            }),
+            HttpClientRequest.bodyJsonUnsafe(input),
+          );
+          const response = yield* httpClient.execute(request);
+          if (response.status < 200 || response.status >= 300) {
+            yield* response.arrayBuffer.pipe(Effect.ignore);
+            yield* Effect.logDebug(
+              `Turn context plugin "${provider.pluginId}" returned HTTP ${response.status}; skipping.`,
+              { pluginId: provider.pluginId, status: response.status },
+            );
+            return null;
+          }
+          const body = yield* response.json;
+          if (
+            typeof body !== "object" ||
+            body === null ||
+            Array.isArray(body) ||
+            typeof (body as Record<string, unknown>).context !== "string"
+          ) {
+            yield* Effect.logDebug(
+              `Turn context plugin "${provider.pluginId}" returned invalid response payload; skipping.`,
+              { pluginId: provider.pluginId },
+            );
+            return null;
+          }
+          const trimmed = ((body as Record<string, unknown>).context as string).trim();
+          return trimmed.length > 0 ? trimmed : null;
+        }).pipe(
+          Effect.timeoutOption(Duration.millis(timeoutMs)),
+          Effect.flatMap((timed) => {
+            if (Option.isNone(timed)) {
+              return Effect.logWarning(
+                `Turn context plugin "${provider.pluginId}" timed out after ${timeoutMs}ms; skipping.`,
+                { pluginId: provider.pluginId, timeoutMs },
+              ).pipe(Effect.as(null));
+            }
+            return Effect.succeed(timed.value);
+          }),
+          Effect.catchCause((cause) =>
+            Effect.logDebug(`Turn context plugin "${provider.pluginId}" failed; skipping.`, {
+              pluginId: provider.pluginId,
+              cause: String(cause),
+            }).pipe(Effect.as(null)),
+          ),
+        );
+      },
+      { concurrency: "unbounded" },
+    );
+
+    return results.filter((entry): entry is string => entry !== null);
   });
 
   const requireWorkspaceContext = Effect.fn("PluginService.requireWorkspaceContext")(function* (
@@ -2810,6 +2965,8 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
     verifyHostCallback,
     listEnabledMcpPlugins,
     callPluginMcpTool,
+    hasEnabledTurnContextPlugins,
+    collectTurnContexts,
     detectWorkspace,
     bindWorkspace,
     unbindWorkspace,

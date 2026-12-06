@@ -84,6 +84,8 @@ function makeFakePluginService(initial: PluginService.EnabledMcpPlugin[] = []) {
           status: 404,
         }),
       ),
+    hasEnabledTurnContextPlugins: () => Effect.succeed(false),
+    collectTurnContexts: () => Effect.succeed([]),
     subscribe: (listener) => {
       listeners.add(listener);
       return () => {

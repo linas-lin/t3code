@@ -8,6 +8,8 @@ import { describe, expect } from "vite-plus/test";
 import {
   DEFAULT_INBOX_CAPABILITY_BASE_PATH,
   DEFAULT_OPS_CAPABILITY_BASE_PATH,
+  DEFAULT_PERSONAL_CAPABILITY_BASE_PATH,
+  defaultCapabilityBasePath,
   isPathWithinRoot,
   isValidPluginId,
   matchGitRepoIdentity,
@@ -1226,9 +1228,11 @@ describe("readOnlyPolicy, codeExplorer, capabilities.inbox, and declarative plug
   });
 
   it("parses capabilities.ops alongside inbox with default and custom basePath and requires backend", () => {
-    expect(PLUGIN_CAPABILITY_NAMES).toEqual(["inbox", "ops"]);
+    expect(PLUGIN_CAPABILITY_NAMES).toEqual(["inbox", "ops", "personal"]);
     expect(DEFAULT_INBOX_CAPABILITY_BASE_PATH).toBe("/api/items");
     expect(DEFAULT_OPS_CAPABILITY_BASE_PATH).toBe("/api/capabilities/ops");
+    expect(DEFAULT_PERSONAL_CAPABILITY_BASE_PATH).toBe("/api/capabilities/personal");
+    expect(defaultCapabilityBasePath("personal")).toBe("/api/capabilities/personal");
 
     const withDefault = parsePluginManifest({
       id: "ct-ops",
@@ -1341,6 +1345,184 @@ describe("readOnlyPolicy, codeExplorer, capabilities.inbox, and declarative plug
         mcp: { ...baseMcpManifest.mcp, hint: badHint },
       });
       expect(invalid.ok).toBe(false);
+    }
+  });
+
+  it("parses capabilities.personal with default and custom basePath and validates constraints", () => {
+    const withDefault = parsePluginManifest({
+      id: "personal-plugin",
+      name: "Personal Plugin",
+      version: "1.0.0",
+      apiVersion: 1,
+      backend: { command: ["node", "server.mjs"] },
+      capabilities: {
+        personal: { apiVersion: 1 },
+      },
+    });
+    expect(withDefault.ok).toBe(true);
+    if (withDefault.ok) {
+      expect(withDefault.manifest.capabilities).toEqual({
+        personal: {
+          apiVersion: 1,
+          basePath: "/api/capabilities/personal",
+        },
+      });
+    }
+
+    const withCustom = parsePluginManifest({
+      id: "personal-plugin",
+      name: "Personal Plugin",
+      version: "1.0.0",
+      apiVersion: 1,
+      backend: { command: ["node", "server.mjs"] },
+      capabilities: {
+        personal: { apiVersion: 1, basePath: "/v2/personal/" },
+      },
+    });
+    expect(withCustom.ok).toBe(true);
+    if (withCustom.ok) {
+      expect(withCustom.manifest.capabilities).toEqual({
+        personal: {
+          apiVersion: 1,
+          basePath: "/v2/personal",
+        },
+      });
+    }
+
+    const noBackend = parsePluginManifest({
+      id: "personal-plugin",
+      name: "Personal Plugin",
+      version: "1.0.0",
+      apiVersion: 1,
+      capabilities: {
+        personal: { apiVersion: 1 },
+      },
+    });
+    expect(noBackend.ok).toBe(false);
+    if (!noBackend.ok) expect(noBackend.error).toContain("capabilities.personal");
+
+    const badVersion = parsePluginManifest({
+      id: "personal-plugin",
+      name: "Personal Plugin",
+      version: "1.0.0",
+      apiVersion: 1,
+      backend: { command: ["node", "server.mjs"] },
+      capabilities: {
+        personal: { apiVersion: 2 },
+      },
+    });
+    expect(badVersion.ok).toBe(false);
+
+    const badBasePath = parsePluginManifest({
+      id: "personal-plugin",
+      name: "Personal Plugin",
+      version: "1.0.0",
+      apiVersion: 1,
+      backend: { command: ["node", "server.mjs"] },
+      capabilities: {
+        personal: { apiVersion: 1, basePath: "/personal/../secret" },
+      },
+    });
+    expect(badBasePath.ok).toBe(false);
+  });
+
+  it("parses and validates contributes.turnContext permissions, backend, path, and timeoutMs", () => {
+    const baseManifest = {
+      id: "ctx-plugin",
+      name: "Context Plugin",
+      version: "1.0.0",
+      apiVersion: 1,
+      backend: { command: ["node", "server.mjs"] },
+      permissions: ["backend", "threads"],
+    };
+
+    const validDefault = parsePluginManifest({
+      ...baseManifest,
+      contributes: {
+        turnContext: {
+          path: "/api/capabilities/personal/turn-context",
+        },
+      },
+    });
+    expect(validDefault.ok).toBe(true);
+    if (validDefault.ok) {
+      expect(validDefault.manifest.contributes?.turnContext).toEqual({
+        path: "/api/capabilities/personal/turn-context",
+      });
+    }
+
+    const validWithTimeout = parsePluginManifest({
+      ...baseManifest,
+      contributes: {
+        turnContext: {
+          path: "/api/turn-context",
+          timeoutMs: 1200,
+        },
+      },
+    });
+    expect(validWithTimeout.ok).toBe(true);
+    if (validWithTimeout.ok) {
+      expect(validWithTimeout.manifest.contributes?.turnContext).toEqual({
+        path: "/api/turn-context",
+        timeoutMs: 1200,
+      });
+    }
+
+    const missingBackend = parsePluginManifest({
+      id: "ctx-plugin",
+      name: "Context Plugin",
+      version: "1.0.0",
+      apiVersion: 1,
+      permissions: ["backend", "threads"],
+      contributes: {
+        turnContext: { path: "/api/turn-context" },
+      },
+    });
+    expect(missingBackend.ok).toBe(false);
+
+    const missingBackendPerm = parsePluginManifest({
+      ...baseManifest,
+      permissions: ["threads"],
+      contributes: {
+        turnContext: { path: "/api/turn-context" },
+      },
+    });
+    expect(missingBackendPerm.ok).toBe(false);
+
+    const missingThreadsPerm = parsePluginManifest({
+      ...baseManifest,
+      permissions: ["backend"],
+      contributes: {
+        turnContext: { path: "/api/turn-context" },
+      },
+    });
+    expect(missingThreadsPerm.ok).toBe(false);
+
+    for (const badPath of [
+      "api/turn-context",
+      "//evil.example/ctx",
+      "/api/../turn-context",
+      "/api/turn-context?x=1",
+      "/api/turn-context#frag",
+      "",
+    ]) {
+      const bad = parsePluginManifest({
+        ...baseManifest,
+        contributes: {
+          turnContext: { path: badPath },
+        },
+      });
+      expect(bad.ok, `expected path ${badPath} to fail`).toBe(false);
+    }
+
+    for (const badTimeout of [99, 3001, 0, -10, Number.NaN, Number.POSITIVE_INFINITY, "500"]) {
+      const bad = parsePluginManifest({
+        ...baseManifest,
+        contributes: {
+          turnContext: { path: "/api/turn-context", timeoutMs: badTimeout },
+        },
+      });
+      expect(bad.ok, `expected timeoutMs ${String(badTimeout)} to fail`).toBe(false);
     }
   });
 });

@@ -45,8 +45,8 @@ import {
 } from "./Adapters/ClaudeAdapterV2.ts";
 import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
-import * as PersonalMemoryService from "../personal/PersonalMemoryService.ts";
-import { resolveTurnPersonalContext } from "../personal/personalTurnContext.ts";
+import * as PluginService from "../plugins/PluginService.ts";
+import { resolveTurnPluginContext } from "../plugins/pluginTurnContext.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
@@ -438,7 +438,7 @@ export const layer: Layer.Layer<
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
-    const personalMemory = yield* Effect.serviceOption(PersonalMemoryService.PersonalMemoryService);
+    const pluginService = yield* Effect.serviceOption(PluginService.PluginService);
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -2325,8 +2325,8 @@ export const layer: Layer.Layer<
         budget,
       } = handoffContext;
       const retryHandoff = resumedRetryHandoff ?? (yield* prepareRetryHandoff(handoffContext));
-      const personalContext = yield* resolveTurnPersonalContext({
-        personalMemory,
+      const pluginTurnContext = yield* resolveTurnPluginContext({
+        pluginService,
         projects,
         pathService: path,
         nowIso: DateTime.formatIso(now),
@@ -2343,6 +2343,7 @@ export const layer: Layer.Layer<
         nativeForkTransfer,
         portableForkFallback,
       });
+      const personalContext = pluginTurnContext.context;
       const carriesPendingContext =
         effectiveHandoffs.length > 0 ||
         retryHandoff.handoffs.length > 0 ||

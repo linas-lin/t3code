@@ -2,7 +2,6 @@ import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
-import { PersonalReminderBanner } from "./personal/PersonalReminderBanner";
 import { PluginThreadBannerSlots } from "./plugins/PluginThreadSlots";
 import {
   draftRuntimeModeLimitsInstance,
@@ -808,6 +807,33 @@ export default function ChatView(props: ChatViewProps) {
     }
     return accepted;
   });
+  const insertPluginBannerComposerTextStable = useStableCallback(
+    (
+      text: string,
+      options?: {
+        readonly onlyIfEmpty?: boolean | undefined;
+        readonly focus?: boolean | undefined;
+      },
+    ) => {
+      if (text.length > 0) {
+        if (options?.onlyIfEmpty === true) {
+          const storeDraftPrompt =
+            useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt ?? "";
+          const liveComposerValue = composerRef.current?.readSnapshot().value ?? "";
+          const hasExistingDraft =
+            storeDraftPrompt.trim().length > 0 || liveComposerValue.trim().length > 0;
+          if (!hasExistingDraft) {
+            composerRef.current?.insertTextAtEnd(text);
+          }
+        } else {
+          composerRef.current?.insertTextAtEnd(text);
+        }
+      }
+      if (options?.focus !== false) {
+        composerRef.current?.focusAtEnd();
+      }
+    },
+  );
   const [isWorkspaceFileDragActive, setIsWorkspaceFileDragActive] = useState(false);
   const [optimisticBlobPreviews] = useState(createOptimisticBlobPreviews);
   const [heldOptimisticUserMessages, setHeldOptimisticUserMessages] = useState(() =>
@@ -4072,18 +4098,12 @@ export default function ChatView(props: ChatViewProps) {
                         : undefined
                     }
                   >
-                    {!embedded && !backgroundThread ? (
-                      <PersonalReminderBanner
-                        activeThreadRef={activeThreadRef}
-                        composerRef={composerRef}
-                        composerDraftTarget={composerDraftTarget}
-                      />
-                    ) : null}
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <PluginThreadBannerSlots
                       threadRef={activeThreadRef}
                       projectId={activeProjectRef?.projectId ?? null}
                       isDraft={isDraftHeroState}
+                      insertComposerText={insertPluginBannerComposerTextStable}
                     />
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>

@@ -103,10 +103,6 @@ import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
 import * as PluginHostCallbackHttp from "./plugins/pluginHostCallbackHttp.ts";
 import * as PluginHttp from "./plugins/pluginHttp.ts";
 import * as PluginService from "./plugins/PluginService.ts";
-import * as PersonalHeartbeatService from "./personal/PersonalHeartbeatService.ts";
-import * as PersonalHttp from "./personal/personalHttp.ts";
-import * as PersonalMemoryService from "./personal/PersonalMemoryService.ts";
-import * as PersonalReflectionService from "./personal/PersonalReflectionService.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerClientPairingHttp from "./peer/http.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
@@ -807,10 +803,11 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ProviderInstallation.layer,
   ReplayMarkers.layer,
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
-  PersonalReflectionService.layer,
 ).pipe(
   Layer.provideMerge(
-    layerOrchestrationApplication.pipe(Layer.provideMerge(PersonalMemoryService.layer)),
+    layerOrchestrationApplication.pipe(
+      Layer.provideMerge(PluginService.PluginService.layer.pipe(Layer.provide(NetService.layer))),
+    ),
   ),
   // One hub, which the feeders above and the workflow store inside the runtime publish to.
   Layer.provideMerge(MilestoneHub.layer),
@@ -952,7 +949,6 @@ const layerMakeRoutes = Layer.mergeAll(
     LinkThreadHttp.layer,
     PluginHttp.layer,
     PluginHostCallbackHttp.layer,
-    PersonalHttp.layer,
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
@@ -1026,12 +1022,6 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
-  Layer.provide(
-    PersonalHeartbeatService.layerTaskTriggerHook.pipe(
-      Layer.provideMerge(PersonalHeartbeatService.layer),
-      Layer.provideMerge(PluginService.PluginService.layer.pipe(Layer.provide(NetService.layer))),
-    ),
-  ),
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),

@@ -34,7 +34,6 @@ export type SettingsPath =
   | "/settings/browser"
   | "/settings/devices"
   | "/settings/scheduled-tasks"
-  | "/settings/personal"
   | "/settings/source-control"
   | "/settings/worktrees"
   | "/settings/connections"
@@ -118,7 +117,6 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/devices": msg("Devices"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/tools": msg("Tools"),
-  "/settings/personal": msg("Personal Agent"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
   "/settings/connections": msg("Environments"),
@@ -169,7 +167,6 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/browser",
       "/settings/devices",
       "/settings/scheduled-tasks",
-      "/settings/personal",
     ],
   },
   {
@@ -655,56 +652,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [
       msg("beta alpha simlock callstack simulator emulator ios android pool lease gateway"),
     ],
-  },
-  {
-    id: "personal-agent",
-    title: msg("Personal Agent"),
-    to: "/settings/personal",
-    searchTerms: [msg("beta personal agent memory context injection reflection guardrails mcp")],
-  },
-  {
-    id: "personal-feedback",
-    title: msg("Inbox feedback collection"),
-    to: "/settings/personal",
-    searchTerms: [
-      msg("personal agent inbox feedback rating helpful sampling recall reflection quality"),
-    ],
-  },
-  {
-    id: "personal-heartbeat-triage",
-    title: msg("Auto-triage mode"),
-    to: "/settings/personal",
-    searchTerms: [msg("personal agent heartbeat auto triage suggest off inbox")],
-  },
-  {
-    id: "personal-heartbeat-interval",
-    title: msg("Heartbeat interval"),
-    to: "/settings/personal",
-    searchTerms: [msg("personal agent heartbeat frequency schedule minutes")],
-  },
-  {
-    id: "personal-heartbeat-daily-limit",
-    title: msg("Daily analyze limit"),
-    to: "/settings/personal",
-    searchTerms: [msg("personal agent background analysis budget quota limit")],
-  },
-  {
-    id: "personal-heartbeat-timeout",
-    title: msg("Analysis timeout"),
-    to: "/settings/personal",
-    searchTerms: [msg("personal agent background analysis duration timeout")],
-  },
-  {
-    id: "personal-model",
-    title: msg("Reflection & triage model"),
-    to: "/settings/personal",
-    searchTerms: [msg("personal agent reflection triage model selection inherit default")],
-  },
-  {
-    id: "personal-triggers",
-    title: msg("Manual heartbeat & reflection"),
-    to: "/settings/personal",
-    searchTerms: [msg("personal agent run heartbeat reflection now manual trigger")],
   },
   {
     id: "worktree-fast-checkout",
@@ -1722,7 +1669,6 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/secrets": null,
   "/settings/scheduled-tasks": null,
   "/settings/tools": null,
-  "/settings/personal": null,
   "/settings/maintenance": null,
   "/settings/labs": null,
   "/settings/about": null,

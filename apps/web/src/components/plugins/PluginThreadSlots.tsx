@@ -4,6 +4,7 @@ import { memo, type ReactNode } from "react";
 import { useThreadShell } from "~/state/entities";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
 import { resolvePluginSlotVisibility, usePluginStore } from "./pluginStore";
+import type { PluginThreadBannerProps } from "./pluginTypes";
 import { PLUGIN_UI_KIT } from "./pluginUiKit";
 
 function useHasPluginThreadPanelCards(): boolean {
@@ -220,10 +221,12 @@ export const PluginThreadBannerSlots = memo(function PluginThreadBannerSlots({
   threadRef,
   projectId,
   isDraft,
+  insertComposerText,
 }: {
   readonly threadRef: ScopedThreadRef | null;
   readonly projectId?: string | null | undefined;
   readonly isDraft?: boolean | undefined;
+  readonly insertComposerText?: PluginThreadBannerProps["insertComposerText"];
 }) {
   const plugins = usePluginStore((state) => state.plugins);
   const runtimeById = usePluginStore((state) => state.runtimeById);
@@ -266,6 +269,7 @@ export const PluginThreadBannerSlots = memo(function PluginThreadBannerSlots({
             projectId={resolvedProjectId}
             isDraft={resolvedIsDraft}
             branch={thread?.branch ?? null}
+            insertComposerText={insertComposerText}
             host={host}
             uiKit={PLUGIN_UI_KIT}
           />

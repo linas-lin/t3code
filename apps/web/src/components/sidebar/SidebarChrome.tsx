@@ -1,17 +1,11 @@
-import {
-  ArrowLeftIcon,
-  ArrowRightIcon,
-  BrainIcon,
-  ChartNoAxesColumnIcon,
-  SettingsIcon,
-} from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
-import { useEnvironmentIdentificationMode, usePrimarySettings } from "../../hooks/useSettings";
+import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { shortcutLabelForCommand } from "../../keybindings";
 import {
@@ -243,7 +237,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   });
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
-  const personalAgentEnabled = usePrimarySettings((settings) => settings.enablePersonalAgent);
   const [hiddenEntries] = useHiddenNavigationEntries();
   const closeMobileSidebar = () => {
     if (isMobile) {
@@ -271,11 +264,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       setOpenMobile(false);
     }
     void navigate({ to: "/usage" });
-  };
-
-  const handlePersonalClick = () => {
-    closeMobileSidebar();
-    void navigate({ to: "/personal" });
   };
 
   const handleBackClick = () => {
@@ -320,13 +308,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               icon={<ChartNoAxesColumnIcon />}
               label={gt`Usage`}
               onClick={handleUsageClick}
-            />
-          ) : null}
-          {personalAgentEnabled ? (
-            <SidebarUtilityItem
-              icon={<BrainIcon />}
-              label={gt`Personal Agent`}
-              onClick={handlePersonalClick}
             />
           ) : null}
         </>

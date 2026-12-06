@@ -6,23 +6,8 @@ import * as NodePath from "node:path";
 import { TOOL_CALL, TOOL_SEARCH } from "../mcp/McpToolExposure.ts";
 import type { CtPluginManifest, CtPluginReadOnlyScriptRuntime } from "../plugins/pluginContract.ts";
 
-const PERSONAL_BUILTIN_T3_TOOL_NAMES = [
-  "personal_memory_search",
-  "personal_memory_note",
-  "personal_lesson_update",
-  "personal_working_update",
-  "personal_thread_privacy",
-  "personal_reflect_now",
-  "personal_tasks_list",
-  "personal_task_upsert",
-  "personal_heartbeat_stats",
-  "personal_task_trigger",
-  "personal_feedback_summary",
-] as const;
-
 export const RESERVED_BUILTIN_T3_TOOL_NAMES: ReadonlySet<string> = new Set([
   ...T3_MCP_TOOL_NAMES,
-  ...PERSONAL_BUILTIN_T3_TOOL_NAMES,
   TOOL_CALL,
   TOOL_SEARCH,
   "t3_feedback",

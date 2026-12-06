@@ -135,10 +135,17 @@ export interface CtPluginCapabilityDeclaration {
 
 export type CtPluginInboxCapability = CtPluginCapabilityDeclaration;
 export type CtPluginOpsCapability = CtPluginCapabilityDeclaration;
+export type CtPluginPersonalCapability = CtPluginCapabilityDeclaration;
 
 export interface CtPluginCapabilities {
   readonly inbox?: CtPluginInboxCapability | undefined;
   readonly ops?: CtPluginOpsCapability | undefined;
+  readonly personal?: CtPluginPersonalCapability | undefined;
+}
+
+export interface CtPluginTurnContextConfig {
+  readonly path: string;
+  readonly timeoutMs?: number | undefined;
 }
 
 export interface CtPluginManifest {
@@ -182,6 +189,7 @@ export interface CtPluginManifest {
         readonly supportedContainers?: ReadonlyArray<PluginViewContainer> | undefined;
         readonly readOnlyPolicy?: CtPluginReadOnlyPolicyConfig | undefined;
         readonly codeExplorer?: CtPluginCodeExplorerConfig | undefined;
+        readonly turnContext?: CtPluginTurnContextConfig | undefined;
       }
     | undefined;
   readonly capabilities?: CtPluginCapabilities | undefined;
@@ -731,6 +739,15 @@ export interface PluginThreadBannerProps {
   readonly projectId?: string | undefined;
   readonly isDraft?: boolean | undefined;
   readonly branch?: string | null | undefined;
+  readonly insertComposerText?:
+    | ((
+        text: string,
+        options?: {
+          readonly onlyIfEmpty?: boolean | undefined;
+          readonly focus?: boolean | undefined;
+        },
+      ) => void)
+    | undefined;
   readonly host: CtPluginHostSdk;
   readonly uiKit: CtPluginUiKit;
 }

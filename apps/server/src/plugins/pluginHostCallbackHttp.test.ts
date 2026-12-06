@@ -8,7 +8,9 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
+  TextGenerationError,
   ThreadId,
+  type ModelSelection,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
@@ -30,14 +32,12 @@ import { describe, expect } from "vite-plus/test";
 import * as ServerConfig from "../config.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import * as PersonalMemoryService from "../personal/PersonalMemoryService.ts";
-import { derivePersonalPaths } from "../personal/personalPaths.ts";
-import { REDACTED_VALUE } from "../personal/personalSanitizer.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import { PluginError, type PluginPermission } from "./pluginContract.ts";
 import * as PluginHostCallbackHttp from "./pluginHostCallbackHttp.ts";
@@ -180,18 +180,24 @@ interface MockState {
   readonly dispatchedCommands: unknown[];
   failLaunch: boolean;
   readonly threadShells: Map<string, OrchestrationV2ThreadShell>;
+  readonly archivedThreadShells: Map<string, OrchestrationV2ThreadShell>;
   readonly threadRuns: Map<string, OrchestrationV2Run[]>;
   readonly threadMessages: Map<string, OrchestrationV2ConversationMessage[]>;
+  readonly interruptCalls: ThreadManagementService.ThreadManagementInterruptInput[];
+  readonly forceStopCalls: Array<{ readonly threadId: ThreadId }>;
   pollHook?: ((pollCount: number) => void) | undefined;
 }
 
 function createHarness(options?: {
-  readonly enablePersonalAgent?: boolean;
-  readonly providePersonalMemory?: boolean;
   readonly baseDir?: string;
-  readonly personalMemory?: PersonalMemoryService.PersonalMemoryServiceShape;
   readonly resolveCapabilityBackend?: PluginService.PluginServiceShape["resolveCapabilityBackend"];
   readonly managedFoldersLayer?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
+  readonly textGenerationLayer?: Layer.Layer<TextGeneration.TextGeneration>;
+  readonly defaultModelSelection?: ModelSelection | null;
+  readonly textGenerationModelSelection?: ModelSelection | null;
+  readonly providers?: ReadonlyArray<ServerProvider>;
+  readonly interruptThread?: ThreadManagementService.ThreadManagementServiceShape["interruptThread"];
+  readonly forceStopThread?: ThreadManagementService.ThreadManagementServiceShape["forceStopThread"];
 }) {
   const state: MockState = {
     tokens: new Map([
@@ -225,8 +231,11 @@ function createHarness(options?: {
     dispatchedCommands: [],
     failLaunch: false,
     threadShells: new Map(),
+    archivedThreadShells: new Map(),
     threadRuns: new Map(),
     threadMessages: new Map(),
+    interruptCalls: [],
+    forceStopCalls: [],
   };
 
   let pollCount = 0;
@@ -250,6 +259,8 @@ function createHarness(options?: {
     cloneWorkspace: () => Effect.die("unused"),
     listEnabledMcpPlugins: () => Effect.succeed([]),
     callPluginMcpTool: () => Effect.die("unused"),
+    hasEnabledTurnContextPlugins: () => Effect.succeed(false),
+    collectTurnContexts: () => Effect.succeed([]),
     subscribe: () => () => {},
     verifyHostCallback: (pluginId, token, requiredPermission) =>
       Effect.gen(function* () {
@@ -309,7 +320,7 @@ function createHarness(options?: {
   });
 
   const mockProviderRegistry = Layer.mock(ProviderRegistry.ProviderRegistry)({
-    getProviders: Effect.succeed([PROVIDER_1, PROVIDER_DISABLED]),
+    getProviders: Effect.succeed(options?.providers ?? [PROVIDER_1, PROVIDER_DISABLED]),
   });
 
   const mockThreadLaunch = Layer.mock(ThreadLaunchService.ThreadLaunchService)({
@@ -358,7 +369,53 @@ function createHarness(options?: {
   });
 
   const mockThreadManagement = Layer.mock(ThreadManagementService.ThreadManagementService)({
-    getThreadShell: (threadId) => Effect.succeed(state.threadShells.get(threadId) ?? null),
+    getThreadShell: (threadId) =>
+      Effect.succeed(
+        state.threadShells.get(threadId) ?? state.archivedThreadShells.get(threadId) ?? null,
+      ),
+    getShellSnapshot: (snapshotOptions) =>
+      Effect.sync(() => {
+        const active = [...state.threadShells.values()].filter(
+          (shell) =>
+            snapshotOptions?.projectId === undefined ||
+            shell.projectId === snapshotOptions.projectId,
+        );
+        const archived =
+          snapshotOptions?.location === "active"
+            ? []
+            : [...state.archivedThreadShells.values()].filter(
+                (shell) =>
+                  snapshotOptions?.projectId === undefined ||
+                  shell.projectId === snapshotOptions.projectId,
+              );
+        return {
+          schemaVersion: 1,
+          snapshotSequence: 1,
+          threads: snapshotOptions?.location === "archive" ? [] : active,
+          archivedThreads: archived,
+        };
+      }),
+    interruptThread: (input) => {
+      state.interruptCalls.push(input);
+      if (options?.interruptThread) {
+        return options.interruptThread(input);
+      }
+      return Effect.succeed({
+        type: "interrupt_requested" as const,
+        run: makeRun({ id: input.runId ?? RunId.make("run-int-1"), threadId: input.threadId }),
+        dispatch: { sequence: 3, storedEvents: [] },
+      });
+    },
+    forceStopThread: (input) => {
+      state.forceStopCalls.push({ threadId: input.threadId });
+      if (options?.forceStopThread) {
+        return options.forceStopThread(input);
+      }
+      return Effect.succeed({
+        outcome: "killed" as const,
+        sharedWithThreadIds: [],
+      });
+    },
     dispatch: (command) => {
       state.dispatchedCommands.push(command);
       return Effect.succeed({ sequence: 1, storedEvents: [] });
@@ -392,8 +449,10 @@ function createHarness(options?: {
 
   const mockServerSettings = Layer.mock(ServerSettings.ServerSettingsService)({
     getSettings: Effect.succeed({
-      enablePersonalAgent: options?.enablePersonalAgent ?? false,
-      defaultModelSelection: null,
+      defaultModelSelection: options?.defaultModelSelection ?? null,
+      ...(options?.textGenerationModelSelection !== undefined
+        ? { textGenerationModelSelection: options.textGenerationModelSelection }
+        : {}),
       projectSettingsOverrides: {},
       projectSettingsFolded: true,
     } as never),
@@ -405,18 +464,8 @@ function createHarness(options?: {
     options?.baseDir ?? { prefix: "plugin-host-cb-http-" },
   ).pipe(Layer.provide(NodeServices.layer));
 
-  const optionalPersonalMemoryLayer =
-    options?.personalMemory !== undefined
-      ? Layer.succeed(PersonalMemoryService.PersonalMemoryService, options.personalMemory)
-      : options?.providePersonalMemory === true
-        ? PersonalMemoryService.layer.pipe(
-            Layer.provide(mockServerSettings),
-            Layer.provide(configLayer),
-            Layer.provide(baseLayer),
-          )
-        : Layer.empty;
-
   const optionalManagedFoldersLayer = options?.managedFoldersLayer ?? Layer.empty;
+  const optionalTextGenerationLayer = options?.textGenerationLayer ?? Layer.empty;
 
   const appLayer = PluginHostCallbackHttp.layer.pipe(
     Layer.provide(Layer.succeed(PluginService.PluginService, mockPluginService)),
@@ -425,8 +474,8 @@ function createHarness(options?: {
     Layer.provide(mockThreadLaunch),
     Layer.provide(mockThreadManagement),
     Layer.provide(mockServerSettings),
-    Layer.provide(optionalPersonalMemoryLayer),
     Layer.provide(optionalManagedFoldersLayer),
+    Layer.provide(optionalTextGenerationLayer),
     Layer.provide(configLayer),
     Layer.provide(baseLayer),
   );
@@ -542,301 +591,6 @@ describe("pluginHostCallbackHttp", () => {
         });
       }),
     ),
-  );
-
-  it.live(
-    "serves GET /api/plugins/_host/personal/preferences with host-callback auth, safe degradation, and secret redaction",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const pathApi = yield* Path.Path;
-          const roHeaders = {
-            "x-ct-plugin-id": "readonly-plugin",
-            "x-ct-plugin-token": "readonly-token",
-          };
-
-          // 1. Without PersonalMemoryService: unauthenticated -> 401; authenticated -> { enabled: false, preferences: "" }
-          const absentHarness = createHarness();
-          const { handler: absentHandler } = yield* absentHarness.acquire();
-
-          const unauthRes = yield* Effect.promise(() =>
-            absentHandler(
-              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/preferences"),
-            ),
-          );
-          expect(unauthRes.status).toBe(401);
-
-          const absentRes = yield* Effect.promise(() =>
-            absentHandler(
-              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/preferences", {
-                headers: roHeaders,
-              }),
-            ),
-          );
-          expect(absentRes.status).toBe(200);
-          expect(yield* Effect.promise(() => absentRes.json())).toEqual({
-            enabled: false,
-            preferences: "",
-          });
-
-          // 2. PersonalMemoryService present but enablePersonalAgent=false -> { enabled: false, preferences: "" }
-          const disabledHarness = createHarness({
-            providePersonalMemory: true,
-            enablePersonalAgent: false,
-          });
-          const { handler: disabledHandler } = yield* disabledHarness.acquire();
-
-          const disabledRes = yield* Effect.promise(() =>
-            disabledHandler(
-              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/preferences", {
-                headers: roHeaders,
-              }),
-            ),
-          );
-          expect(disabledRes.status).toBe(200);
-          expect(yield* Effect.promise(() => disabledRes.json())).toEqual({
-            enabled: false,
-            preferences: "",
-          });
-
-          // 3. PersonalMemoryService enabled: returns sanitized Guardrails + Profile only
-          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "plugin-host-personal-" });
-          const paths = derivePersonalPaths(baseDir, pathApi);
-          const customConfig = ServerConfig.layerTest(process.cwd(), baseDir);
-          const enabledSettings = Layer.mock(ServerSettings.ServerSettingsService)({
-            getSettings: Effect.succeed({
-              enablePersonalAgent: true,
-              defaultModelSelection: null,
-              projectSettingsOverrides: {},
-              projectSettingsFolded: true,
-            } as never),
-          });
-          const memoryLayer = PersonalMemoryService.layer.pipe(
-            Layer.provide(enabledSettings),
-            Layer.provide(customConfig),
-            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-          );
-
-          // Seed guardrails.md (with a raw secret) and profile.md + working item to confirm isolation
-          const memoryService = yield* PersonalMemoryService.PersonalMemoryService.pipe(
-            Effect.provide(memoryLayer),
-          );
-          yield* memoryService.addNote({
-            target: "working",
-            scope: "global",
-            priority: "high",
-            content: "仅主会话可见的待办事项不应暴露给插件",
-          });
-          const rawSecret = "ghp_1234567890abcdefABCDEF1234567890abcd";
-          yield* fs.writeFileString(
-            paths.guardrailsPath,
-            `# Guardrails\n- 严禁未经确认执行 git push\n- 误粘贴凭据：${rawSecret}\n`,
-          );
-          yield* fs.writeFileString(
-            paths.profilePath,
-            "# Profile\n## 当前重心\n- 聚焦稳定交付\n## 取舍原则\n- 最小入侵优先\n",
-          );
-
-          const enabledHarness = createHarness({
-            baseDir,
-            enablePersonalAgent: true,
-            personalMemory: memoryService,
-          });
-          const { handler: enabledHandler } = yield* enabledHarness.acquire();
-
-          const enabledRes = yield* Effect.promise(() =>
-            enabledHandler(
-              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/preferences", {
-                headers: roHeaders,
-              }),
-            ),
-          );
-          expect(enabledRes.status).toBe(200);
-          const enabledBody = (yield* Effect.promise(() => enabledRes.json())) as {
-            enabled: boolean;
-            preferences: string;
-          };
-          expect(enabledBody.enabled).toBe(true);
-          expect(enabledBody.preferences).toContain("[红线 Guardrails]");
-          expect(enabledBody.preferences).toContain("严禁未经确认执行 git push");
-          expect(enabledBody.preferences).toContain(REDACTED_VALUE);
-          expect(enabledBody.preferences).not.toContain(rawSecret);
-          expect(enabledBody.preferences).toContain("[偏好 Profile]");
-          expect(enabledBody.preferences).toContain("【当前重心】");
-          expect(enabledBody.preferences).toContain("【取舍原则】");
-          expect(enabledBody.preferences).not.toContain("<personal_context>");
-          expect(enabledBody.preferences).not.toContain("[发言协议]");
-          expect(enabledBody.preferences).not.toContain("[待跟进 Working]");
-          expect(enabledBody.preferences).not.toContain("仅主会话可见的待办事项");
-        }),
-      ).pipe(Effect.provide(NodeServices.layer)),
-  );
-
-  it.live(
-    "serves POST /api/plugins/_host/personal/feedback with host-callback auth, validation, switch gating, dedup upsert, and secret redaction",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const roHeaders = {
-            "x-ct-plugin-id": "readonly-plugin",
-            "x-ct-plugin-token": "readonly-token",
-            "content-type": "application/json",
-          };
-
-          // 1. Unauthenticated -> 401; absent PersonalMemoryService -> 200 recorded:false personal_agent_unavailable
-          const absentHarness = createHarness();
-          const { handler: absentHandler } = yield* absentHarness.acquire();
-
-          const unauthRes = yield* Effect.promise(() =>
-            absentHandler(
-              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/feedback", {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({ dimension: "recall", rating: "helpful" }),
-              }),
-            ),
-          );
-          expect(unauthRes.status).toBe(401);
-
-          const badRes = yield* Effect.promise(() =>
-            absentHandler(
-              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/feedback", {
-                method: "POST",
-                headers: roHeaders,
-                body: JSON.stringify({ dimension: "recall", rating: "amazing" }),
-              }),
-            ),
-          );
-          expect(badRes.status).toBe(400);
-
-          const absentRes = yield* Effect.promise(() =>
-            absentHandler(
-              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/feedback", {
-                method: "POST",
-                headers: roHeaders,
-                body: JSON.stringify({ dimension: "recall", rating: "helpful" }),
-              }),
-            ),
-          );
-          expect(absentRes.status).toBe(200);
-          expect(yield* Effect.promise(() => absentRes.json())).toEqual({
-            ok: true,
-            recorded: false,
-            reason: "personal_agent_unavailable",
-          });
-
-          // 2. PersonalMemoryService enabled, feedbackEnabled defaults to false -> recorded:false feedback_disabled
-          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "plugin-host-feedback-" });
-          const customConfig = ServerConfig.layerTest(process.cwd(), baseDir);
-          const enabledSettings = Layer.mock(ServerSettings.ServerSettingsService)({
-            getSettings: Effect.succeed({
-              enablePersonalAgent: true,
-              defaultModelSelection: null,
-              projectSettingsOverrides: {},
-              projectSettingsFolded: true,
-            } as never),
-          });
-          const memoryLayer = PersonalMemoryService.layer.pipe(
-            Layer.provide(enabledSettings),
-            Layer.provide(customConfig),
-            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-          );
-          const memoryService = yield* PersonalMemoryService.PersonalMemoryService.pipe(
-            Effect.provide(memoryLayer),
-          );
-
-          const harness = createHarness({
-            baseDir,
-            enablePersonalAgent: true,
-            personalMemory: memoryService,
-          });
-          const { handler } = yield* harness.acquire();
-
-          const offRes = yield* Effect.promise(() =>
-            handler(
-              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/feedback", {
-                method: "POST",
-                headers: roHeaders,
-                body: JSON.stringify({
-                  dimension: "analyze",
-                  rating: "helpful",
-                  inboxItemId: 501,
-                }),
-              }),
-            ),
-          );
-          expect(offRes.status).toBe(200);
-          expect(yield* Effect.promise(() => offRes.json())).toEqual({
-            ok: true,
-            recorded: false,
-            reason: "feedback_disabled",
-          });
-          expect(yield* memoryService.listFeedback()).toHaveLength(0);
-
-          // 3. Opt in feedbackEnabled=true -> records, redacts secrets, and upserts on same inboxItemId
-          yield* memoryService.setFeedbackEnabled(true);
-          const rawSecret = "ghp_1234567890abcdefABCDEF1234567890abcd";
-          const onRes = yield* Effect.promise(() =>
-            handler(
-              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/feedback", {
-                method: "POST",
-                headers: roHeaders,
-                body: JSON.stringify({
-                  dimension: "analyze",
-                  rating: "helpful",
-                  targetType: "task",
-                  targetId: "task-1",
-                  threadId: "thread-1",
-                  scope: "t3code",
-                  inboxItemId: 501,
-                  inboxExternalId: "personal-task:task-1",
-                  summary: `Brief leaked ${rawSecret}`,
-                  meta: { token: rawSecret },
-                }),
-              }),
-            ),
-          );
-          expect(onRes.status).toBe(200);
-          const onBody = (yield* Effect.promise(() => onRes.json())) as {
-            ok: boolean;
-            recorded: boolean;
-            feedback: { id: number; rating: string; summary: string; metaJson: string };
-          };
-          expect(onBody.ok).toBe(true);
-          expect(onBody.recorded).toBe(true);
-          expect(onBody.feedback.rating).toBe("helpful");
-          expect(onBody.feedback.summary).toContain(REDACTED_VALUE);
-          expect(onBody.feedback.summary).not.toContain(rawSecret);
-          expect(onBody.feedback.metaJson).toContain(REDACTED_VALUE);
-          expect(onBody.feedback.metaJson).not.toContain(rawSecret);
-
-          // Re-click updates same row
-          const reclickRes = yield* Effect.promise(() =>
-            handler(
-              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/feedback", {
-                method: "POST",
-                headers: roHeaders,
-                body: JSON.stringify({
-                  dimension: "analyze",
-                  rating: "unhelpful",
-                  inboxItemId: 501,
-                }),
-              }),
-            ),
-          );
-          expect(reclickRes.status).toBe(200);
-          const reclickBody = (yield* Effect.promise(() => reclickRes.json())) as {
-            recorded: boolean;
-            feedback: { id: number; rating: string };
-          };
-          expect(reclickBody.recorded).toBe(true);
-          expect(reclickBody.feedback.id).toBe(onBody.feedback.id);
-          expect(reclickBody.feedback.rating).toBe("unhelpful");
-          expect(yield* memoryService.listFeedback()).toHaveLength(1);
-        }),
-      ).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.live(
@@ -1430,7 +1184,7 @@ describe("pluginHostCallbackHttp", () => {
               "      if (body.arguments?.fail) {",
               '        res.end(JSON.stringify({ ok: false, error: "simulated tool error" }));',
               "      } else {",
-              "        res.end(JSON.stringify({ ok: true, result: { echoed: body.arguments?.msg ?? null, tool: body.name } }));",
+              '        res.end(JSON.stringify({ ok: true, result: { echoed: body.arguments?.msg ?? null, tool: body.name, hasContext: "context" in body, context: body.context ?? null } }));',
               "      }",
               "    });",
               "    return;",
@@ -1470,7 +1224,25 @@ describe("pluginHostCallbackHttp", () => {
           const echoRes = yield* pluginService.callPluginMcpTool("v2-test-plugin", "v2_echo", {
             msg: "hello-v2",
           });
-          expect(echoRes).toEqual({ echoed: "hello-v2", tool: "v2_echo" });
+          expect(echoRes).toEqual({
+            echoed: "hello-v2",
+            tool: "v2_echo",
+            hasContext: false,
+            context: null,
+          });
+
+          const echoWithContextRes = yield* pluginService.callPluginMcpTool(
+            "v2-test-plugin",
+            "v2_echo",
+            { msg: "hello-ctx" },
+            { threadId: "t-123", projectId: "p-456", environmentId: "env-1" },
+          );
+          expect(echoWithContextRes).toEqual({
+            echoed: "hello-ctx",
+            tool: "v2_echo",
+            hasContext: true,
+            context: { threadId: "t-123", projectId: "p-456", environmentId: "env-1" },
+          });
 
           const errRes = yield* pluginService
             .callPluginMcpTool("v2-test-plugin", "v2_echo", { fail: true })
@@ -1914,6 +1686,615 @@ describe("pluginHostCallbackHttp", () => {
             );
             expect(unavailableRes.status).toBe(400);
             expect(scratchCalls).toBe(2);
+          });
+        }),
+      ),
+  );
+
+  it.live(
+    "forwards capabilities.personal requests to the plugin capability backend and removes legacy /personal/* routes",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const receivedRequests: Array<{
+            method: string | undefined;
+            url: string | undefined;
+            body: string;
+          }> = [];
+
+          const personalServer = yield* Effect.acquireRelease(
+            Effect.promise(
+              () =>
+                new Promise<{ server: NodeHttp.Server; port: number }>((resolve, reject) => {
+                  const server = NodeHttp.createServer((req, res) => {
+                    const chunks: Buffer[] = [];
+                    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+                    req.on("end", () => {
+                      const bodyText = Buffer.concat(chunks).toString("utf8");
+                      receivedRequests.push({ method: req.method, url: req.url, body: bodyText });
+                      res.writeHead(200, { "content-type": "application/json" });
+                      if (req.url === "/api/capabilities/personal/preferences") {
+                        res.end(
+                          JSON.stringify({
+                            enabled: true,
+                            preferences: "From personal capability plugin",
+                          }),
+                        );
+                        return;
+                      }
+                      if (req.url === "/api/capabilities/personal/feedback") {
+                        res.end(
+                          JSON.stringify({
+                            ok: true,
+                            recorded: true,
+                            source: "personal-plugin",
+                          }),
+                        );
+                        return;
+                      }
+                      res.end(JSON.stringify({ ok: true, path: req.url }));
+                    });
+                  });
+                  server.on("error", reject);
+                  server.listen(0, "127.0.0.1", () => {
+                    const addr = server.address();
+                    if (!addr || typeof addr === "string") {
+                      reject(new Error("Expected TCP address"));
+                      return;
+                    }
+                    resolve({ server, port: addr.port });
+                  });
+                }),
+            ),
+            ({ server }) =>
+              Effect.promise(
+                () =>
+                  new Promise<void>((resolve) => {
+                    server.close(() => resolve());
+                  }),
+              ),
+          );
+
+          const harness = createHarness({
+            resolveCapabilityBackend: (capability) => {
+              if (capability === "personal") {
+                return Effect.succeed({
+                  pluginId: "personal-ext",
+                  endpoint: {
+                    host: "127.0.0.1",
+                    port: personalServer.port,
+                    token: "personal-plugin-token",
+                  },
+                  basePath: "/api/capabilities/personal",
+                });
+              }
+              return Effect.succeed(null);
+            },
+          });
+          const { handler } = yield* harness.acquire();
+
+          yield* Effect.promise(async () => {
+            const headers = {
+              "x-ct-plugin-id": "readonly-plugin",
+              "x-ct-plugin-token": "readonly-token",
+              "content-type": "application/json",
+            };
+
+            const probeRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/capabilities/personal", {
+                headers,
+              }),
+            );
+            expect(probeRes.status).toBe(200);
+            expect(await probeRes.json()).toEqual({
+              available: true,
+              pluginId: "personal-ext",
+              basePath: "/api/capabilities/personal",
+            });
+
+            const prefRes = await handler(
+              new Request(
+                "http://127.0.0.1:3773/api/plugins/_host/capabilities/personal/preferences",
+                {
+                  headers,
+                },
+              ),
+            );
+            expect(prefRes.status).toBe(200);
+            expect(await prefRes.json()).toEqual({
+              enabled: true,
+              preferences: "From personal capability plugin",
+            });
+
+            const fbRes = await handler(
+              new Request(
+                "http://127.0.0.1:3773/api/plugins/_host/capabilities/personal/feedback",
+                {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({ dimension: "recall", rating: "helpful" }),
+                },
+              ),
+            );
+            expect(fbRes.status).toBe(200);
+            expect(await fbRes.json()).toEqual({
+              ok: true,
+              recorded: true,
+              source: "personal-plugin",
+            });
+            expect(receivedRequests).toHaveLength(2);
+            expect(receivedRequests[0]?.url).toBe("/api/capabilities/personal/preferences");
+            expect(receivedRequests[1]?.url).toBe("/api/capabilities/personal/feedback");
+
+            const legacyPrefRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/preferences", {
+                headers,
+              }),
+            );
+            expect(legacyPrefRes.status).toBe(404);
+
+            const legacyFbRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/personal/feedback", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ dimension: "recall", rating: "helpful" }),
+              }),
+            );
+            expect(legacyFbRes.status).toBe(404);
+          });
+        }),
+      ),
+  );
+
+  it.live(
+    "lists threads with GET /api/plugins/_host/threads, reads thread messages via ?include=messages, and stops threads via /stop",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          let interruptBehavior: "interrupt" | "noop" | "fail" = "interrupt";
+          const harness = createHarness({
+            interruptThread: (input) => {
+              if (interruptBehavior === "fail") {
+                return Effect.fail(
+                  new ThreadManagementService.ThreadManagementThreadNotFoundError({
+                    projectId: input.projectId,
+                    threadId: input.threadId,
+                  }),
+                );
+              }
+              if (interruptBehavior === "noop") {
+                return Effect.succeed({ type: "no_active_run" as const });
+              }
+              return Effect.succeed({
+                type: "interrupt_requested" as const,
+                run: makeRun({
+                  id: input.runId ?? RunId.make("run-stop"),
+                  threadId: input.threadId,
+                }),
+                dispatch: { sequence: 10, storedEvents: [] },
+              });
+            },
+            forceStopThread: (input) =>
+              Effect.succeed({
+                outcome: "killed" as const,
+                sharedWithThreadIds: [],
+              }).pipe(
+                Effect.tap(() => {
+                  expect(input.threadId).toBeDefined();
+                  return Effect.void;
+                }),
+              ),
+          });
+
+          const topLineage = (rootId: string) => ({
+            parentThreadId: null,
+            rootThreadId: ThreadId.make(rootId),
+            relationshipToParent: null,
+            sideChat: false,
+            workflowStep: false,
+          });
+          const makeShell = (
+            id: string,
+            overrides: Partial<OrchestrationV2ThreadShell> = {},
+          ): OrchestrationV2ThreadShell =>
+            ({
+              id: ThreadId.make(id),
+              projectId: PROJECT_1.id,
+              title: `Thread ${id}`,
+              worktreePath: null,
+              branch: "main",
+              lineage: topLineage(id),
+              createdAt: DateTime.makeUnsafe("2026-11-26T00:00:00.000Z"),
+              updatedAt: DateTime.makeUnsafe("2026-11-27T01:00:00.000Z"),
+              archivedAt: null,
+              deletedAt: null,
+              ...overrides,
+            }) as OrchestrationV2ThreadShell;
+
+          harness.state.threadShells.set(
+            "t-old",
+            makeShell("t-old", {
+              updatedAt: DateTime.makeUnsafe("2026-11-27T01:00:00.000Z"),
+            }),
+          );
+          harness.state.threadShells.set(
+            "t-new",
+            makeShell("t-new", {
+              projectId: PROJECT_SCRATCH.id,
+              updatedAt: DateTime.makeUnsafe("2026-11-27T03:00:00.000Z"),
+              worktreePath: "/tmp/wt-new",
+              branch: "feat/new",
+            }),
+          );
+          harness.state.threadShells.set(
+            "t-sub",
+            makeShell("t-sub", {
+              updatedAt: DateTime.makeUnsafe("2026-11-27T04:00:00.000Z"),
+              lineage: {
+                parentThreadId: ThreadId.make("t-new"),
+                rootThreadId: ThreadId.make("t-new"),
+                relationshipToParent: "subagent",
+                sideChat: false,
+                workflowStep: false,
+              },
+            }),
+          );
+          harness.state.archivedThreadShells.set(
+            "t-arch",
+            makeShell("t-arch", {
+              updatedAt: DateTime.makeUnsafe("2026-11-27T02:00:00.000Z"),
+              archivedAt: DateTime.makeUnsafe("2026-11-27T02:30:00.000Z"),
+            }),
+          );
+          harness.state.threadMessages.set("t-old", [
+            makeMessage({
+              id: MessageId.make("m-u1"),
+              threadId: ThreadId.make("t-old"),
+              role: "user",
+              text: "Hello",
+              createdBy: "user",
+              streaming: false,
+              workflowScript: false,
+            }),
+            makeMessage({
+              id: MessageId.make("m-a1"),
+              threadId: ThreadId.make("t-old"),
+              role: "assistant",
+              text: "World",
+              createdBy: "agent",
+              streaming: false,
+            }),
+          ]);
+
+          const { handler } = yield* harness.acquire();
+
+          yield* Effect.promise(async () => {
+            const headers = {
+              "x-ct-plugin-id": "ct-slack-relay",
+              "x-ct-plugin-token": "valid-secret-token",
+              "content-type": "application/json",
+            };
+            const roHeaders = {
+              "x-ct-plugin-id": "readonly-plugin",
+              "x-ct-plugin-token": "readonly-token",
+            };
+
+            // Requires threads permission
+            expect(
+              (
+                await handler(
+                  new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                    headers: roHeaders,
+                  }),
+                )
+              ).status,
+            ).toBe(403);
+
+            // Default active list: descending updatedAt, excludes subagent & archived
+            const listRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", { headers }),
+            );
+            expect(listRes.status).toBe(200);
+            const listBody = (await listRes.json()) as {
+              threads: Array<{ threadId: string; projectTitle: string; archivedAt: string | null }>;
+            };
+            expect(listBody.threads.map((t) => t.threadId)).toEqual(["t-new", "t-old"]);
+            expect(listBody.threads[1]?.projectTitle).toBe("Alpha Project");
+
+            // includeArchived=true + limit=2
+            const archivedListRes = await handler(
+              new Request(
+                "http://127.0.0.1:3773/api/plugins/_host/threads?includeArchived=true&limit=2",
+                { headers },
+              ),
+            );
+            expect(archivedListRes.status).toBe(200);
+            const archivedListBody = (await archivedListRes.json()) as {
+              threads: Array<{ threadId: string; archivedAt: string | null }>;
+            };
+            expect(archivedListBody.threads.map((t) => t.threadId)).toEqual(["t-new", "t-arch"]);
+            expect(archivedListBody.threads[1]?.archivedAt).toBe("2026-11-27T02:30:00.000Z");
+
+            // projectId filter
+            const filteredRes = await handler(
+              new Request(
+                "http://127.0.0.1:3773/api/plugins/_host/threads?projectId=proj-1&includeArchived=true",
+                { headers },
+              ),
+            );
+            expect(filteredRes.status).toBe(200);
+            const filteredBody = (await filteredRes.json()) as {
+              threads: Array<{ threadId: string }>;
+            };
+            expect(filteredBody.threads.map((t) => t.threadId)).toEqual(["t-arch", "t-old"]);
+
+            // Invalid query params -> 400
+            expect(
+              (
+                await handler(
+                  new Request("http://127.0.0.1:3773/api/plugins/_host/threads?limit=0", {
+                    headers,
+                  }),
+                )
+              ).status,
+            ).toBe(400);
+
+            // GET /threads/:threadId without include -> no messages array
+            const detailRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads/t-old", { headers }),
+            );
+            expect(detailRes.status).toBe(200);
+            const detailBody = (await detailRes.json()) as Record<string, unknown>;
+            expect(detailBody.threadId).toBe("t-old");
+            expect(detailBody.createdAt).toBe("2026-11-26T00:00:00.000Z");
+            expect("messages" in detailBody).toBe(false);
+
+            // GET /threads/:threadId?include=messages -> includes messages
+            const withMsgsRes = await handler(
+              new Request(
+                "http://127.0.0.1:3773/api/plugins/_host/threads/t-old?include=messages",
+                { headers },
+              ),
+            );
+            expect(withMsgsRes.status).toBe(200);
+            const withMsgsBody = (await withMsgsRes.json()) as {
+              messages: Array<{ id: string; role: string; text: string; createdBy: string }>;
+            };
+            expect(withMsgsBody.messages).toHaveLength(2);
+            expect(withMsgsBody.messages[0]).toMatchObject({
+              id: "m-u1",
+              role: "user",
+              text: "Hello",
+              createdBy: "user",
+              streaming: false,
+            });
+
+            // POST /threads/:threadId/stop -> interrupted
+            const stopIntRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads/t-old/stop", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ runId: "run-9", reason: "timeout" }),
+              }),
+            );
+            expect(stopIntRes.status).toBe(200);
+            expect(await stopIntRes.json()).toEqual({ ok: true, outcome: "interrupted" });
+            expect(harness.state.interruptCalls.at(-1)).toMatchObject({
+              threadId: "t-old",
+              runId: "run-9",
+              reason: "timeout",
+            });
+
+            // POST /threads/:threadId/stop -> noop when no_active_run
+            interruptBehavior = "noop";
+            const stopNoopRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads/t-old/stop", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({}),
+              }),
+            );
+            expect(stopNoopRes.status).toBe(200);
+            expect(await stopNoopRes.json()).toEqual({ ok: true, outcome: "noop" });
+
+            // POST /threads/:threadId/stop -> falls back to forceStopThread on interrupt failure
+            interruptBehavior = "fail";
+            const stopFallbackRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads/t-old/stop", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({}),
+              }),
+            );
+            expect(stopFallbackRes.status).toBe(200);
+            expect(await stopFallbackRes.json()).toEqual({ ok: true, outcome: "force_stopped" });
+            expect(harness.state.forceStopCalls).toHaveLength(1);
+
+            // POST /threads/:threadId/stop with force:true -> skips interruptThread
+            const interruptCountBeforeForce = harness.state.interruptCalls.length;
+            const forceRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads/t-old/stop", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ force: true }),
+              }),
+            );
+            expect(forceRes.status).toBe(200);
+            expect(await forceRes.json()).toEqual({ ok: true, outcome: "force_stopped" });
+            expect(harness.state.interruptCalls.length).toBe(interruptCountBeforeForce);
+            expect(harness.state.forceStopCalls).toHaveLength(2);
+
+            // Missing thread -> 404
+            expect(
+              (
+                await handler(
+                  new Request("http://127.0.0.1:3773/api/plugins/_host/threads/missing-t/stop", {
+                    method: "POST",
+                    headers,
+                    body: JSON.stringify({}),
+                  }),
+                )
+              ).status,
+            ).toBe(404);
+          });
+        }),
+      ),
+  );
+
+  it.live(
+    "serves POST /api/plugins/_host/text-generation and exposes default model selections on GET /providers",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const headers = {
+            "x-ct-plugin-id": "ct-slack-relay",
+            "x-ct-plugin-token": "valid-secret-token",
+            "content-type": "application/json",
+          };
+
+          // 1. Without TextGeneration service -> 503 service_unavailable
+          const unavailHarness = createHarness();
+          const { handler: unavailHandler } = yield* unavailHarness.acquire();
+          yield* Effect.promise(async () => {
+            const res = await unavailHandler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/text-generation", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ prompt: "Summarize" }),
+              }),
+            );
+            expect(res.status).toBe(503);
+            expect(await res.json()).toMatchObject({ code: "service_unavailable" });
+          });
+
+          // 2. With TextGeneration service and defaultModelSelection configured
+          const calls: Array<{ cwd: string; prompt: string; modelSelection: ModelSelection }> = [];
+          const defaultModel: ModelSelection = {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-6-astra",
+          };
+          const textGenModel: ModelSelection = {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-6-mini",
+          };
+          const mockTextGenLayer = Layer.mock(TextGeneration.TextGeneration)({
+            generateTranscriptionPostProcessing: (input) => {
+              calls.push(input);
+              if (input.prompt === "trigger-error") {
+                return Effect.fail(
+                  new TextGenerationError({
+                    operation: "generateTranscriptionPostProcessing",
+                    detail: "upstream failed",
+                  }),
+                );
+              }
+              return Effect.succeed({
+                transcription: `Generated:${input.prompt}:${input.modelSelection.model}`,
+              });
+            },
+          });
+
+          const harness = createHarness({
+            textGenerationLayer: mockTextGenLayer,
+            defaultModelSelection: defaultModel,
+            textGenerationModelSelection: textGenModel,
+          });
+          const { handler } = yield* harness.acquire();
+
+          yield* Effect.promise(async () => {
+            // GET /providers exposes defaultModelSelection and textGenerationModelSelection
+            const provRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/providers", { headers }),
+            );
+            expect(provRes.status).toBe(200);
+            const provBody = (await provRes.json()) as {
+              defaultModelSelection?: ModelSelection;
+              textGenerationModelSelection?: ModelSelection;
+            };
+            expect(provBody.defaultModelSelection).toEqual(defaultModel);
+            expect(provBody.textGenerationModelSelection).toEqual(textGenModel);
+
+            // Default model selection from serverSettings
+            const defaultRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/text-generation", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ prompt: "Hello", operation: "test-op" }),
+              }),
+            );
+            expect(defaultRes.status).toBe(200);
+            expect(await defaultRes.json()).toEqual({
+              text: "Generated:Hello:gpt-6-astra",
+              modelSelection: defaultModel,
+              modelUsed: "codex/gpt-6-astra",
+            });
+            expect(calls[0]?.cwd).toContain("t3-plugin-textgen-");
+
+            // Explicit modelSelection override
+            const explicitRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/text-generation", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  prompt: "Override",
+                  modelSelection: textGenModel,
+                }),
+              }),
+            );
+            expect(explicitRes.status).toBe(200);
+            expect(await explicitRes.json()).toEqual({
+              text: "Generated:Override:gpt-6-mini",
+              modelSelection: textGenModel,
+              modelUsed: "codex/gpt-6-mini",
+            });
+
+            // Empty prompt -> 400
+            expect(
+              (
+                await handler(
+                  new Request("http://127.0.0.1:3773/api/plugins/_host/text-generation", {
+                    method: "POST",
+                    headers,
+                    body: JSON.stringify({ prompt: "   " }),
+                  }),
+                )
+              ).status,
+            ).toBe(400);
+
+            // Provider failure -> 500
+            expect(
+              (
+                await handler(
+                  new Request("http://127.0.0.1:3773/api/plugins/_host/text-generation", {
+                    method: "POST",
+                    headers,
+                    body: JSON.stringify({ prompt: "trigger-error" }),
+                  }),
+                )
+              ).status,
+            ).toBe(500);
+          });
+
+          // 3. Fallback to first enabled text-generation-capable provider when settings have no default
+          const fallbackHarness = createHarness({
+            textGenerationLayer: mockTextGenLayer,
+            defaultModelSelection: null,
+          });
+          const { handler: fallbackHandler } = yield* fallbackHarness.acquire();
+          yield* Effect.promise(async () => {
+            const fallbackRes = await fallbackHandler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/text-generation", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ prompt: "Fallback" }),
+              }),
+            );
+            expect(fallbackRes.status).toBe(200);
+            expect(await fallbackRes.json()).toEqual({
+              text: "Generated:Fallback:gpt-6-astra",
+              modelSelection: defaultModel,
+              modelUsed: "codex/gpt-6-astra",
+            });
           });
         }),
       ),

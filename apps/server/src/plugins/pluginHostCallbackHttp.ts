@@ -3,13 +3,17 @@ import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
+  isDelegatedAppThread,
+  isListedThreadLineage,
   isProviderSendTurnSupportedImageMimeType,
+  isProviderTextGenerationCapable,
   MessageId,
   ModelSelection,
   ProjectId,
   PROVIDER_DISPLAY_NAMES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   ProviderInteractionMode,
+  RunId,
   RuntimeMode,
   ThreadId,
   toThreadGroupTag,
@@ -20,6 +24,7 @@ import {
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -33,12 +38,11 @@ import * as ServerConfig from "../config.ts";
 import { ProjectionStoreThreadNotFoundError } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import * as PersonalMemoryService from "../personal/PersonalMemoryService.ts";
-import { parsePersonalFeedbackRequestBody } from "../personal/personalTypes.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import {
   PLUGIN_CAPABILITY_NAMES,
   PluginError,
@@ -54,7 +58,50 @@ const DEFAULT_WAIT_TIMEOUT_MS = MAX_WAIT_TIMEOUT_MS;
 const WAIT_POLL_INTERVAL_MS = 100;
 const MAX_ATTACHMENTS_PER_MESSAGE = 10;
 const CAPABILITY_FORWARD_TIMEOUT_MS = 60_000;
+const DEFAULT_LIST_THREADS_LIMIT = 50;
+const MAX_LIST_THREADS_LIMIT = 200;
 const PLUGIN_CAPABILITY_NAME_SET = new Set<string>(PLUGIN_CAPABILITY_NAMES);
+
+function parseQueryParams(request: HttpServerRequest.HttpServerRequest): URLSearchParams {
+  const { queryString } = extractRawPathnameAndQuery(request);
+  return new URLSearchParams(queryString.startsWith("?") ? queryString.slice(1) : queryString);
+}
+
+function toIsoString(value: DateTime.Utc | string | null | undefined): string | null {
+  if (value == null) return null;
+  if (typeof value === "string") return value;
+  return DateTime.formatIso(value);
+}
+
+function toEpochMillis(value: DateTime.Utc | string | null | undefined): number {
+  if (value == null) return 0;
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  return DateTime.toEpochMillis(value);
+}
+
+function serializeThreadMessage(msg: OrchestrationV2ConversationMessage) {
+  return {
+    id: msg.id,
+    role: msg.role,
+    text: msg.text,
+    createdAt: toIsoString(msg.createdAt),
+    updatedAt: toIsoString(msg.updatedAt),
+    streaming: msg.streaming,
+    createdBy: msg.createdBy,
+    ...(msg.scheduledTaskId !== undefined ? { scheduledTaskId: msg.scheduledTaskId } : {}),
+    ...(msg.senderThreadId !== undefined ? { senderThreadId: msg.senderThreadId } : {}),
+    ...(msg.linkedSender !== undefined ? { linkedSender: msg.linkedSender } : {}),
+    ...(msg.notification !== undefined ? { notification: msg.notification } : {}),
+    ...(msg.delegatedCompletion !== undefined
+      ? { delegatedCompletion: msg.delegatedCompletion }
+      : {}),
+    ...(msg.idleCompaction !== undefined ? { idleCompaction: msg.idleCompaction } : {}),
+    ...(msg.workflowScript !== undefined ? { workflowScript: msg.workflowScript } : {}),
+  };
+}
 
 function isPluginCapabilityName(value: string): value is PluginCapabilityName {
   return PLUGIN_CAPABILITY_NAME_SET.has(value);
@@ -513,8 +560,8 @@ export const layer = Layer.unwrap(
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const serverConfig = yield* ServerConfig.ServerConfig;
     const fs = yield* FileSystem.FileSystem;
-    const personalMemory = yield* Effect.serviceOption(PersonalMemoryService.PersonalMemoryService);
     const managedFolders = yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders);
+    const textGeneration = yield* Effect.serviceOption(TextGeneration.TextGeneration);
 
     const authenticateHostCallback = Effect.fn("PluginHostCallbackHttp.authenticate")(function* (
       requiredPermission?: PluginPermission,
@@ -595,7 +642,16 @@ export const layer = Layer.unwrap(
           })),
         }));
 
-        return jsonNoStore({ providers });
+        const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+        return jsonNoStore({
+          providers,
+          ...(settings?.defaultModelSelection != null
+            ? { defaultModelSelection: settings.defaultModelSelection }
+            : {}),
+          ...(settings?.textGenerationModelSelection != null
+            ? { textGenerationModelSelection: settings.textGenerationModelSelection }
+            : {}),
+        });
       }),
     );
 
@@ -1201,6 +1257,268 @@ export const layer = Layer.unwrap(
       }),
     );
 
+    const forwardCapabilityRequest = Effect.fn("PluginHostCallbackHttp.forwardCapabilityRequest")(
+      function* (input: {
+        readonly capability: PluginCapabilityName;
+        readonly callerPluginId: string;
+        readonly resolved: {
+          readonly pluginId: string;
+          readonly endpoint: {
+            readonly host: string;
+            readonly port: number;
+            readonly token: string;
+          };
+          readonly basePath: string;
+        };
+        readonly method: string;
+        readonly subpath: string;
+        readonly queryString: string;
+        readonly contentType?: string | undefined;
+        readonly accept?: string | undefined;
+        readonly body?: Uint8Array | undefined;
+      }) {
+        if (input.resolved.pluginId === input.callerPluginId) {
+          return jsonNoStore(
+            {
+              error: "Plugin cannot invoke its own capability via host callback.",
+              code: "invalid_request",
+            },
+            400,
+          );
+        }
+
+        const basePath = input.resolved.basePath === "/" ? "" : input.resolved.basePath;
+        const normalizedSubpath = input.subpath.replace(/^\/+/, "");
+        const targetUrl = `http://${input.resolved.endpoint.host}:${input.resolved.endpoint.port}${basePath}/${normalizedSubpath}${input.queryString}`;
+
+        const forwardHeaders: Record<string, string> = {
+          "x-ct-plugin-id": input.resolved.pluginId,
+          "x-ct-plugin-token": input.resolved.endpoint.token,
+          "x-ct-caller-plugin-id": input.callerPluginId,
+        };
+        if (typeof input.contentType === "string" && input.contentType.trim().length > 0) {
+          forwardHeaders["content-type"] = input.contentType;
+        }
+        if (typeof input.accept === "string" && input.accept.trim().length > 0) {
+          forwardHeaders["accept"] = input.accept;
+        }
+
+        const fetchResult = yield* Effect.tryPromise({
+          try: async () => {
+            // @effect-diagnostics-next-line globalFetchInEffect:off -- loopback plugin capability proxy keeps PluginHostCallbackHttp free of an extra HttpClient layer requirement.
+            const upstream = await globalThis.fetch(targetUrl, {
+              method: input.method,
+              headers: forwardHeaders,
+              ...(input.body !== undefined ? { body: input.body } : {}),
+              signal: AbortSignal.timeout(CAPABILITY_FORWARD_TIMEOUT_MS),
+            });
+            const bytes = new Uint8Array(await upstream.arrayBuffer());
+            return {
+              status: upstream.status,
+              contentType: upstream.headers.get("content-type"),
+              bytes,
+            };
+          },
+          catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+        }).pipe(Effect.result);
+
+        if (fetchResult._tag === "Failure") {
+          return jsonNoStore(
+            {
+              error: `Failed to forward capability "${input.capability}" request: ${fetchResult.failure}`,
+              code: "backend_error",
+            },
+            502,
+          );
+        }
+
+        const { status, contentType: upstreamContentType, bytes } = fetchResult.success;
+        const responseHeaders = {
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        };
+        if (status === 204 || status === 304) {
+          return HttpServerResponse.empty({ status, headers: responseHeaders });
+        }
+        return HttpServerResponse.uint8Array(bytes, {
+          status,
+          ...(upstreamContentType ? { contentType: upstreamContentType } : {}),
+          headers: responseHeaders,
+        });
+      },
+    );
+
+    const listThreadsRoute = HttpRouter.add(
+      "GET",
+      `${ROUTE_PREFIX}/threads`,
+      Effect.gen(function* () {
+        const auth = yield* authenticateHostCallback("threads").pipe(Effect.result);
+        if (auth._tag === "Failure") {
+          return pluginErrorResponse(auth.failure);
+        }
+
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const query = parseQueryParams(request);
+
+        const rawProjectId = query.get("projectId")?.trim() ?? "";
+        const filterProjectId = rawProjectId.length > 0 ? ProjectId.make(rawProjectId) : undefined;
+
+        const rawIncludeArchived = query.get("includeArchived");
+        let includeArchived = false;
+        if (rawIncludeArchived !== null && rawIncludeArchived !== "") {
+          if (rawIncludeArchived === "true") {
+            includeArchived = true;
+          } else if (rawIncludeArchived === "false") {
+            includeArchived = false;
+          } else {
+            return jsonNoStore(
+              {
+                error: "Query parameter 'includeArchived' must be 'true' or 'false'.",
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+        }
+
+        let limit = DEFAULT_LIST_THREADS_LIMIT;
+        const rawLimit = query.get("limit");
+        if (rawLimit !== null && rawLimit.trim() !== "") {
+          const parsedLimit = Number(rawLimit);
+          if (!Number.isFinite(parsedLimit) || parsedLimit < 1 || !Number.isInteger(parsedLimit)) {
+            return jsonNoStore(
+              {
+                error: `Query parameter 'limit' must be an integer between 1 and ${MAX_LIST_THREADS_LIMIT}.`,
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+          limit = Math.min(parsedLimit, MAX_LIST_THREADS_LIMIT);
+        }
+
+        const projectSnapshotResult = yield* projectService.snapshot.pipe(Effect.result);
+        if (projectSnapshotResult._tag === "Failure") {
+          return jsonNoStore(
+            {
+              error: `Failed to list projects: ${projectSnapshotResult.failure.message}`,
+              code: "internal_error",
+            },
+            500,
+          );
+        }
+        const projectById = new Map(
+          projectSnapshotResult.success.projects.map((project) => [project.id, project] as const),
+        );
+
+        if (typeof threadManagement.getShellSnapshot === "function") {
+          const snapshotResult = yield* threadManagement
+            .getShellSnapshot({
+              ...(includeArchived ? {} : { location: "active" }),
+              ...(filterProjectId !== undefined ? { projectId: filterProjectId } : {}),
+            })
+            .pipe(Effect.result);
+          if (snapshotResult._tag === "Failure") {
+            return jsonNoStore(
+              {
+                error: `Failed to list threads: ${snapshotResult.failure.message}`,
+                code: "internal_error",
+              },
+              500,
+            );
+          }
+
+          const combined = includeArchived
+            ? [...snapshotResult.success.threads, ...snapshotResult.success.archivedThreads]
+            : snapshotResult.success.threads;
+
+          const filtered = combined
+            .filter((shell) => {
+              if (shell.deletedAt !== null) return false;
+              if (!includeArchived && shell.archivedAt !== null) return false;
+              if (filterProjectId !== undefined && shell.projectId !== filterProjectId) {
+                return false;
+              }
+              return isListedThreadLineage(shell.lineage) && !isDelegatedAppThread(shell);
+            })
+            .toSorted(
+              (left, right) =>
+                toEpochMillis(right.updatedAt) - toEpochMillis(left.updatedAt) ||
+                right.id.localeCompare(left.id),
+            )
+            .slice(0, limit);
+
+          return jsonNoStore({
+            threads: filtered.map((shell) => {
+              const project = projectById.get(shell.projectId);
+              return {
+                threadId: shell.id,
+                projectId: shell.projectId,
+                projectTitle: project?.title ?? "",
+                workspaceRoot: project?.workspaceRoot ?? "",
+                title: shell.title,
+                createdAt: toIsoString(shell.createdAt),
+                updatedAt: toIsoString(shell.updatedAt),
+                archivedAt: toIsoString(shell.archivedAt),
+                lineage: shell.lineage,
+                worktreePath: shell.worktreePath ?? null,
+                branch: shell.branch ?? null,
+              };
+            }),
+          });
+        }
+
+        const listedResult = yield* threadManagement
+          .listProjectThreads({
+            ...(filterProjectId !== undefined ? { projectId: filterProjectId } : {}),
+            includeSubagents: false,
+          })
+          .pipe(Effect.result);
+        if (listedResult._tag === "Failure") {
+          return jsonNoStore(
+            {
+              error: `Failed to list threads: ${listedResult.failure.message}`,
+              code: "internal_error",
+            },
+            500,
+          );
+        }
+
+        const sorted = listedResult.success
+          .filter(
+            (entry) =>
+              (filterProjectId === undefined || entry.projectId === filterProjectId) &&
+              isListedThreadLineage(entry.lineage) &&
+              !isDelegatedAppThread(entry),
+          )
+          .toSorted(
+            (left, right) =>
+              toEpochMillis(right.updatedAt) - toEpochMillis(left.updatedAt) ||
+              right.id.localeCompare(left.id),
+          )
+          .slice(0, limit);
+
+        return jsonNoStore({
+          threads: sorted.map((entry) => {
+            const project = projectById.get(entry.projectId);
+            return {
+              threadId: entry.id,
+              projectId: entry.projectId,
+              projectTitle: project?.title ?? "",
+              workspaceRoot: project?.workspaceRoot ?? "",
+              title: entry.title,
+              createdAt: null,
+              updatedAt: toIsoString(entry.updatedAt),
+              archivedAt: null,
+              lineage: entry.lineage,
+              worktreePath: null,
+              branch: null,
+            };
+          }),
+        });
+      }),
+    );
+
     const getThreadRoute = HttpRouter.add(
       "GET",
       `${ROUTE_PREFIX}/threads/:threadId`,
@@ -1238,73 +1556,317 @@ export const layer = Layer.unwrap(
           );
         }
 
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const query = parseQueryParams(request);
+        const includeTokens = new Set(
+          (query.get("include") ?? "")
+            .split(",")
+            .map((part) => part.trim().toLowerCase())
+            .filter((part) => part.length > 0),
+        );
+
+        let serializedMessages:
+          | ReadonlyArray<ReturnType<typeof serializeThreadMessage>>
+          | undefined;
+        if (includeTokens.has("messages")) {
+          const recordsResult = yield* threadManagement
+            .getThreadRecords(threadId, ["messages"])
+            .pipe(Effect.result);
+          if (recordsResult._tag === "Failure") {
+            if (
+              recordsResult.failure._tag === "OrchestratorProjectionError" &&
+              isProjectionStoreThreadNotFoundError(recordsResult.failure.cause)
+            ) {
+              return jsonNoStore(
+                { error: `Thread "${threadId}" was not found.`, code: "not_found" },
+                404,
+              );
+            }
+            return jsonNoStore(
+              {
+                error: `Failed to read thread messages: ${recordsResult.failure.message}`,
+                code: "internal_error",
+              },
+              500,
+            );
+          }
+          serializedMessages = recordsResult.success.messages.map(serializeThreadMessage);
+        }
+
         return jsonNoStore({
           threadId: shell.id,
           projectId: shell.projectId,
           title: shell.title,
           worktreePath: shell.worktreePath ?? null,
           branch: shell.branch ?? null,
+          ...(shell.createdAt !== undefined ? { createdAt: toIsoString(shell.createdAt) } : {}),
+          ...(shell.updatedAt !== undefined ? { updatedAt: toIsoString(shell.updatedAt) } : {}),
+          ...(shell.archivedAt !== undefined ? { archivedAt: toIsoString(shell.archivedAt) } : {}),
+          ...(shell.lineage !== undefined ? { lineage: shell.lineage } : {}),
+          ...(serializedMessages !== undefined ? { messages: serializedMessages } : {}),
         });
       }),
     );
 
-    const personalPreferencesRoute = HttpRouter.add(
-      "GET",
-      `${ROUTE_PREFIX}/personal/preferences`,
+    const stopThreadRoute = HttpRouter.add(
+      "POST",
+      `${ROUTE_PREFIX}/threads/:threadId/stop`,
       Effect.gen(function* () {
-        const auth = yield* authenticateHostCallback().pipe(Effect.result);
+        const auth = yield* authenticateHostCallback("threads").pipe(Effect.result);
         if (auth._tag === "Failure") {
           return pluginErrorResponse(auth.failure);
         }
+        const pluginId = auth.success;
 
-        if (Option.isNone(personalMemory)) {
-          return jsonNoStore({ enabled: false, preferences: "" });
+        const params = yield* HttpRouter.params;
+        const rawThreadId = params.threadId?.trim() ?? "";
+        if (rawThreadId.length === 0) {
+          return jsonNoStore(
+            { error: "Missing threadId parameter.", code: "invalid_request" },
+            400,
+          );
+        }
+        const threadId = ThreadId.make(rawThreadId);
+
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(Effect.orElseSucceed(() => ({})));
+        if (!isRecord(body)) {
+          return jsonNoStore(
+            { error: "Request body must be a JSON object.", code: "invalid_request" },
+            400,
+          );
+        }
+        if (
+          body.runId !== undefined &&
+          (typeof body.runId !== "string" || body.runId.trim().length === 0)
+        ) {
+          return jsonNoStore(
+            { error: "Field 'runId' must be a non-empty string.", code: "invalid_request" },
+            400,
+          );
+        }
+        if (body.reason !== undefined && typeof body.reason !== "string") {
+          return jsonNoStore(
+            { error: "Field 'reason' must be a string.", code: "invalid_request" },
+            400,
+          );
+        }
+        if (body.force !== undefined && typeof body.force !== "boolean") {
+          return jsonNoStore(
+            { error: "Field 'force' must be a boolean.", code: "invalid_request" },
+            400,
+          );
         }
 
-        const result = yield* personalMemory.value.readReadOnlyPreferences();
-        return jsonNoStore(result);
+        const shellResult = yield* threadManagement.getThreadShell(threadId).pipe(Effect.result);
+        if (shellResult._tag === "Failure") {
+          return jsonNoStore(
+            {
+              error: `Failed to look up thread: ${shellResult.failure.message}`,
+              code: "internal_error",
+            },
+            500,
+          );
+        }
+        const shell = shellResult.success;
+        if (shell === null) {
+          return jsonNoStore(
+            { error: `Thread "${threadId}" was not found.`, code: "not_found" },
+            404,
+          );
+        }
+
+        const force = body.force === true;
+        const requestedRunId =
+          typeof body.runId === "string" ? RunId.make(body.runId.trim()) : undefined;
+        const reason = typeof body.reason === "string" ? body.reason : undefined;
+
+        if (!force && typeof threadManagement.interruptThread === "function") {
+          const interruptUuid = yield* randomUuidV4;
+          const interruptRes = yield* threadManagement
+            .interruptThread({
+              projectId: shell.projectId,
+              commandId: CommandId.make(`plugin:${pluginId}:stop:${interruptUuid}`),
+              threadId,
+              ...(requestedRunId !== undefined ? { runId: requestedRunId } : {}),
+              ...(reason !== undefined ? { reason } : {}),
+            })
+            .pipe(Effect.result);
+
+          if (interruptRes._tag === "Success") {
+            const resultType = interruptRes.success?.type;
+            if (resultType === "already_terminal" || resultType === "no_active_run") {
+              return jsonNoStore({ ok: true, outcome: "noop" });
+            }
+            return jsonNoStore({ ok: true, outcome: "interrupted" });
+          }
+
+          yield* Effect.logWarning(
+            "Failed to interrupt thread via host callback; falling back to forceStopThread.",
+            {
+              pluginId,
+              threadId,
+              ...(requestedRunId !== undefined ? { runId: requestedRunId } : {}),
+              cause: interruptRes.failure,
+            },
+          );
+        }
+
+        if (typeof threadManagement.forceStopThread === "function") {
+          const forceRes = yield* threadManagement
+            .forceStopThread({ threadId })
+            .pipe(Effect.result);
+          if (forceRes._tag === "Success") {
+            return jsonNoStore({ ok: true, outcome: "force_stopped" });
+          }
+          return jsonNoStore(
+            {
+              error: `Failed to stop thread "${threadId}": ${forceRes.failure.message}`,
+              code: "internal_error",
+            },
+            500,
+          );
+        }
+
+        return jsonNoStore(
+          {
+            error: `Failed to stop thread "${threadId}": thread stop is unavailable.`,
+            code: "internal_error",
+          },
+          500,
+        );
       }),
     );
 
-    const personalFeedbackRoute = HttpRouter.add(
+    const textGenerationRoute = HttpRouter.add(
       "POST",
-      `${ROUTE_PREFIX}/personal/feedback`,
+      `${ROUTE_PREFIX}/text-generation`,
       Effect.gen(function* () {
-        const auth = yield* authenticateHostCallback().pipe(Effect.result);
+        const auth = yield* authenticateHostCallback("threads").pipe(Effect.result);
         if (auth._tag === "Failure") {
           return pluginErrorResponse(auth.failure);
+        }
+        const pluginId = auth.success;
+
+        if (Option.isNone(textGeneration)) {
+          return jsonNoStore(
+            {
+              error: "Text generation service is unavailable.",
+              code: "service_unavailable",
+            },
+            503,
+          );
         }
 
         const request = yield* HttpServerRequest.HttpServerRequest;
         const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
-        const parsed = parsePersonalFeedbackRequestBody(body);
-        if (!parsed.ok) {
-          return jsonNoStore({ error: parsed.error, code: "invalid_request" }, 400);
+        if (!isRecord(body)) {
+          return jsonNoStore(
+            { error: "Request body must be a JSON object.", code: "invalid_request" },
+            400,
+          );
+        }
+        if (typeof body.prompt !== "string" || body.prompt.trim().length === 0) {
+          return jsonNoStore(
+            { error: "Field 'prompt' must be a non-empty string.", code: "invalid_request" },
+            400,
+          );
+        }
+        if (body.operation !== undefined && typeof body.operation !== "string") {
+          return jsonNoStore(
+            { error: "Field 'operation' must be a string.", code: "invalid_request" },
+            400,
+          );
         }
 
-        if (Option.isNone(personalMemory)) {
-          return jsonNoStore({
-            ok: true,
-            recorded: false,
-            reason: "personal_agent_unavailable",
+        let resolvedModelSelection: ModelSelection | null = null;
+        if (body.modelSelection !== undefined) {
+          const decoded = decodeModelSelection(body.modelSelection);
+          if (Option.isNone(decoded)) {
+            return jsonNoStore(
+              {
+                error: "Field 'modelSelection' must specify valid provider and model.",
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+          resolvedModelSelection = decoded.value;
+        } else {
+          const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+          resolvedModelSelection =
+            settings?.defaultModelSelection ?? settings?.textGenerationModelSelection ?? null;
+          if (resolvedModelSelection === null) {
+            const providers = yield* providerRegistry.getProviders.pipe(
+              Effect.orElseSucceed(() => []),
+            );
+            const candidate = providers.find(
+              (provider) =>
+                provider.enabled &&
+                provider.status !== "disabled" &&
+                provider.availability !== "unavailable" &&
+                isProviderTextGenerationCapable(provider) &&
+                provider.models.some((model) => model.supportsTextGeneration !== false),
+            );
+            const candidateModel =
+              candidate?.models.find(
+                (model) => model.isDefault && model.supportsTextGeneration !== false,
+              ) ?? candidate?.models.find((model) => model.supportsTextGeneration !== false);
+            if (candidate && candidateModel) {
+              resolvedModelSelection = {
+                instanceId: candidate.instanceId,
+                model: candidateModel.slug,
+              };
+            }
+          }
+        }
+
+        if (resolvedModelSelection === null) {
+          return jsonNoStore(
+            {
+              error: "No modelSelection provided and no text-generation model is available.",
+              code: "invalid_request",
+            },
+            400,
+          );
+        }
+
+        const modelSelection = resolvedModelSelection;
+        const modelUsed = `${modelSelection.instanceId}/${modelSelection.model}`;
+        const operation = typeof body.operation === "string" ? body.operation : undefined;
+
+        const generatedResult = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-plugin-textgen-" });
+            return yield* textGeneration.value.generateTranscriptionPostProcessing({
+              cwd,
+              prompt: body.prompt as string,
+              modelSelection,
+            });
+          }),
+        ).pipe(Effect.result);
+
+        if (generatedResult._tag === "Failure") {
+          yield* Effect.logWarning("Host callback text generation failed.", {
+            pluginId,
+            ...(operation !== undefined ? { operation } : {}),
+            modelUsed,
+            error: generatedResult.failure.message,
           });
+          return jsonNoStore(
+            {
+              error: `Text generation failed: ${generatedResult.failure.message}`,
+              code: "internal_error",
+            },
+            500,
+          );
         }
 
-        return yield* personalMemory.value.recordFeedback(parsed.value).pipe(
-          Effect.map((result) =>
-            jsonNoStore({
-              ok: true,
-              recorded: result.recorded,
-              ...(result.reason !== undefined ? { reason: result.reason } : {}),
-              ...(result.feedback !== undefined ? { feedback: result.feedback } : {}),
-            }),
-          ),
-          Effect.catch((error) =>
-            Effect.logWarning("Failed to record host plugin personal feedback.", { error }).pipe(
-              Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
-            ),
-          ),
-        );
+        return jsonNoStore({
+          text: generatedResult.success.transcription,
+          modelSelection,
+          modelUsed,
+        });
       }),
     );
 
@@ -1371,33 +1933,6 @@ export const layer = Layer.unwrap(
         );
       }
 
-      if (resolved.pluginId === callerPluginId) {
-        return jsonNoStore(
-          {
-            error: "Plugin cannot invoke its own capability via host callback.",
-            code: "invalid_request",
-          },
-          400,
-        );
-      }
-
-      const basePath = resolved.basePath === "/" ? "" : resolved.basePath;
-      const targetUrl = `http://${resolved.endpoint.host}:${resolved.endpoint.port}${basePath}/${extracted.subpath}${extracted.queryString}`;
-
-      const forwardHeaders: Record<string, string> = {
-        "x-ct-plugin-id": resolved.pluginId,
-        "x-ct-plugin-token": resolved.endpoint.token,
-        "x-ct-caller-plugin-id": callerPluginId,
-      };
-      const contentType = request.headers["content-type"];
-      if (typeof contentType === "string" && contentType.trim().length > 0) {
-        forwardHeaders["content-type"] = contentType;
-      }
-      const accept = request.headers["accept"];
-      if (typeof accept === "string" && accept.trim().length > 0) {
-        forwardHeaders["accept"] = accept;
-      }
-
       let forwardBody: Uint8Array | undefined;
       if (request.method !== "GET" && request.method !== "HEAD") {
         const bodyBuffer = yield* request.arrayBuffer.pipe(Effect.orElseSucceed(() => null));
@@ -1406,47 +1941,16 @@ export const layer = Layer.unwrap(
         }
       }
 
-      const fetchResult = yield* Effect.tryPromise({
-        try: async () => {
-          // @effect-diagnostics-next-line globalFetchInEffect:off -- loopback plugin capability proxy keeps PluginHostCallbackHttp free of an extra HttpClient layer requirement.
-          const upstream = await globalThis.fetch(targetUrl, {
-            method: request.method,
-            headers: forwardHeaders,
-            ...(forwardBody !== undefined ? { body: forwardBody } : {}),
-            signal: AbortSignal.timeout(CAPABILITY_FORWARD_TIMEOUT_MS),
-          });
-          const bytes = new Uint8Array(await upstream.arrayBuffer());
-          return {
-            status: upstream.status,
-            contentType: upstream.headers.get("content-type"),
-            bytes,
-          };
-        },
-        catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
-      }).pipe(Effect.result);
-
-      if (fetchResult._tag === "Failure") {
-        return jsonNoStore(
-          {
-            error: `Failed to forward capability "${rawCapability}" request: ${fetchResult.failure}`,
-            code: "backend_error",
-          },
-          502,
-        );
-      }
-
-      const { status, contentType: upstreamContentType, bytes } = fetchResult.success;
-      const responseHeaders = {
-        "cache-control": "no-store",
-        "x-content-type-options": "nosniff",
-      };
-      if (status === 204 || status === 304) {
-        return HttpServerResponse.empty({ status, headers: responseHeaders });
-      }
-      return HttpServerResponse.uint8Array(bytes, {
-        status,
-        ...(upstreamContentType ? { contentType: upstreamContentType } : {}),
-        headers: responseHeaders,
+      return yield* forwardCapabilityRequest({
+        capability: rawCapability,
+        callerPluginId,
+        resolved,
+        method: request.method,
+        subpath: extracted.subpath,
+        queryString: extracted.queryString,
+        contentType: request.headers["content-type"],
+        accept: request.headers["accept"],
+        body: forwardBody,
       });
     });
 
@@ -1464,12 +1968,13 @@ export const layer = Layer.unwrap(
       providersRoute,
       capabilityProbeRoute,
       ...capabilityForwardRoutes,
-      personalPreferencesRoute,
-      personalFeedbackRoute,
+      listThreadsRoute,
       createThreadRoute,
       getThreadRoute,
+      stopThreadRoute,
       sendMessageRoute,
       waitForRunRoute,
+      textGenerationRoute,
     );
   }),
 );

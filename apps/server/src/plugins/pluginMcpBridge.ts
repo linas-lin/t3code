@@ -7,7 +7,9 @@ import * as Semaphore from "effect/Semaphore";
 // oxlint-disable-next-line t3code/no-raw-mcp-registration -- dynamic plugin MCP bridge registers manifest-declared tools at runtime with live PluginService permission checks.
 import { McpSchema, McpServer } from "effect/ai";
 
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolExposure from "../mcp/McpToolExposure.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { registerReservedBuiltInMcpTools } from "../policy/readOnlyPolicyRegistry.ts";
 import type { CtPluginMcpToolDeclaration } from "./pluginContract.ts";
 import * as PluginService from "./PluginService.ts";
@@ -216,6 +218,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 const invokePluginMcpTool = Effect.fn("PluginMcpBridge.invoke")(function* (
   pluginService: PluginService.PluginServiceShape,
+  threadManagementOption: Option.Option<ThreadManagementService.ThreadManagementServiceShape>,
   toolName: string,
   payload: unknown,
 ) {
@@ -247,9 +250,31 @@ const invokePluginMcpTool = Effect.fn("PluginMcpBridge.invoke")(function* (
     });
   }
 
+  const invocationOption = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+  let invocationContext: PluginService.PluginMcpInvocationContext | undefined;
+  if (Option.isSome(invocationOption)) {
+    const scope = invocationOption.value;
+    const threadId = scope.thread?.threadId;
+    const environmentId = scope.environmentId;
+    let projectId: string | undefined;
+    if (threadId !== undefined && Option.isSome(threadManagementOption)) {
+      projectId = yield* threadManagementOption.value.getThreadShell(threadId).pipe(
+        Effect.map((shell) => shell?.projectId),
+        Effect.catchCause(() => Effect.undefined),
+      );
+    }
+    if (threadId !== undefined || projectId !== undefined || environmentId !== undefined) {
+      invocationContext = {
+        ...(threadId !== undefined ? { threadId } : {}),
+        ...(projectId !== undefined ? { projectId } : {}),
+        ...(environmentId !== undefined ? { environmentId } : {}),
+      };
+    }
+  }
+
   const args: Record<string, unknown> = payload ?? {};
   const callResult = yield* pluginService
-    .callPluginMcpTool(owner.pluginId, toolName, args)
+    .callPluginMcpTool(owner.pluginId, toolName, args, invocationContext)
     .pipe(Effect.result);
 
   if (callResult._tag === "Failure") {
@@ -317,6 +342,9 @@ export const attach = Effect.gen(function* () {
   }
 
   const pluginService = pluginServiceOption.value;
+  const threadManagementOption = yield* Effect.serviceOption(
+    ThreadManagementService.ThreadManagementService,
+  );
   const server = unwrapServer(yield* McpServer.McpServer);
 
   const reservedBuiltInToolNames = new Set(server.tools.map(({ tool }) => tool.name));
@@ -395,7 +423,8 @@ export const attach = Effect.gen(function* () {
           yield* server.addTool({
             tool: descriptor,
             annotations: Context.empty(),
-            handle: (payload) => invokePluginMcpTool(pluginService, name, payload),
+            handle: (payload) =>
+              invokePluginMcpTool(pluginService, threadManagementOption, name, payload),
           });
         }
 
