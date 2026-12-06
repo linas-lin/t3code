@@ -32,16 +32,17 @@ import {
   buildDailyCompactPrompt,
   buildIncrementalReflectionPrompt,
   buildScopeLessonCompactPrompt,
+  diagnoseMalformedReflectionOutput,
   extractNewMessagesForReflection,
   formatMessageForReflection,
   hasSubstantiveMemoryForCompact,
-  isMalformedReflectionOutput,
   isReflectableThreadMessages,
   parseReflectionOutput,
   planScopeLessonCompaction,
   pruneExpiredWorkingItems,
   shouldRunLayer1Compaction,
   toIsoTimestamp,
+  type MalformedReflectionDiagnostics,
   type ParsedReflectionOutput,
   type ReflectNowInput,
   type ReflectionFormattedMessage,
@@ -215,6 +216,22 @@ function reflectionError(
       : new PersonalReflectionError({ operation, detail, cause });
 }
 
+function buildMalformedRetryPrompt(
+  originalPrompt: string,
+  diagnostics: MalformedReflectionDiagnostics,
+): string {
+  const tagsPart =
+    diagnostics.detectedTags.length > 0 ? diagnostics.detectedTags.join(", ") : "(unknown)";
+  return `${originalPrompt}
+
+## 格式纠错重试（重要）
+你上一次输出触发了 XML 标签格式校验失败（原因：${diagnostics.reason}，检测到标签：${tagsPart}）。
+请重新生成并严格满足：
+1. 只输出一个合法的 JSON 对象 \`{"transcription": "..."}\`，不要输出 JSON 以外的说明文字或 Markdown 代码块，并正确转义字符串内的双引号与换行。
+2. 每个开启的 XML 标签（尤其是 \`<profile_replace>\`、\`<guardrails_custom_replace>\`、\`<lesson_add>\`、\`<lesson_update>\`、\`<working_upsert>\`）都必须有完整对应的闭合标签，保持精简避免输出被截断。
+3. 若本次无需任何记忆改动，请直接输出 \`{"transcription": ""}\`。`;
+}
+
 const make = Effect.fn("PersonalReflectionService.make")(function* (
   options: PersonalReflectionServiceOptions = {},
 ) {
@@ -262,6 +279,96 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
           ),
         ),
       );
+    },
+  );
+
+  const invokeAndParseReflection = Effect.fn("PersonalReflectionService.invokeAndParseReflection")(
+    function* (params: {
+      readonly operation: string;
+      readonly prompt: string;
+      readonly modelSelection: ModelSelection;
+      readonly nowIso: string;
+    }) {
+      const modelUsed = formatModelUsed(params.modelSelection);
+      let inputTokens = estimateTokens(params.prompt);
+      const firstGenerated = yield* invokeReflectionModel(
+        params.operation,
+        params.prompt,
+        params.modelSelection,
+      );
+      let outputTokens = estimateTokens(firstGenerated.transcription);
+      const firstParsed = parseReflectionOutput(firstGenerated.transcription, params.nowIso);
+      const firstDiagnostics = diagnoseMalformedReflectionOutput(
+        firstGenerated.transcription,
+        firstParsed,
+      );
+      if (firstDiagnostics === null) {
+        return {
+          parsed: firstParsed,
+          diagnostics: null as MalformedReflectionDiagnostics | null,
+          retried: false,
+          inputTokens,
+          outputTokens,
+        };
+      }
+
+      yield* Effect.logWarning(
+        "Personal reflection returned malformed XML tags; attempting one corrective retry.",
+        {
+          operation: params.operation,
+          modelUsed,
+          reason: firstDiagnostics.reason,
+          detectedTags: firstDiagnostics.detectedTags,
+          rawLength: firstDiagnostics.rawLength,
+        },
+      );
+
+      const retryPrompt = buildMalformedRetryPrompt(params.prompt, firstDiagnostics);
+      inputTokens += estimateTokens(retryPrompt);
+      const retryGenerated = yield* invokeReflectionModel(
+        `${params.operation}Retry`,
+        retryPrompt,
+        params.modelSelection,
+      ).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Personal reflection corrective retry failed; keeping fail-closed.", {
+            operation: params.operation,
+            modelUsed,
+            error: error instanceof Error ? error.message : String(error),
+          }).pipe(Effect.as(null)),
+        ),
+      );
+
+      if (retryGenerated === null) {
+        return {
+          parsed: firstParsed,
+          diagnostics: firstDiagnostics,
+          retried: true,
+          inputTokens,
+          outputTokens,
+        };
+      }
+
+      outputTokens += estimateTokens(retryGenerated.transcription);
+      const retryParsed = parseReflectionOutput(retryGenerated.transcription, params.nowIso);
+      const retryDiagnostics = diagnoseMalformedReflectionOutput(
+        retryGenerated.transcription,
+        retryParsed,
+      );
+      if (retryDiagnostics === null) {
+        yield* Effect.logInfo("Personal reflection recovered after corrective retry.", {
+          operation: params.operation,
+          modelUsed,
+          previousReason: firstDiagnostics.reason,
+        });
+      }
+      return {
+        parsed: retryParsed,
+        diagnostics: retryDiagnostics,
+        retried: true,
+        inputTokens,
+        outputTokens,
+      };
     },
   );
 
@@ -569,23 +676,27 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
     }
 
     const modelUsed = formatModelUsed(modelSelection);
-    const inputTokens = estimateTokens(finalPromptSanitized.text);
-    const generated = yield* invokeReflectionModel(
-      "generateIncrementalReflection",
-      finalPromptSanitized.text,
+    const invoked = yield* invokeAndParseReflection({
+      operation: "generateIncrementalReflection",
+      prompt: finalPromptSanitized.text,
       modelSelection,
-    );
-    const outputTokens = estimateTokens(generated.transcription);
+      nowIso,
+    });
+    const inputTokens = invoked.inputTokens;
+    const outputTokens = invoked.outputTokens;
+    const parsed = invoked.parsed;
 
-    const parsed = parseReflectionOutput(generated.transcription, nowIso);
-    if (isMalformedReflectionOutput(generated.transcription, parsed)) {
+    if (invoked.diagnostics !== null) {
+      const diagnostics = invoked.diagnostics;
       const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedMs);
-      const errMsg = "Malformed XML tags in incremental reflection output.";
+      const errMsg = `Malformed XML tags in incremental reflection output (${diagnostics.reason}).`;
       yield* Effect.logWarning(
         "Personal incremental reflection returned malformed XML tags; skipping persistence and cursor advance.",
         {
           modelUsed,
           reflectedThreads: reflectedThreadIds.length,
+          retried: invoked.retried,
+          ...diagnostics,
         },
       );
       yield* memory
@@ -593,7 +704,7 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
           kind: "reflection",
           outcome: "error",
           title: "增量记忆反思失败：输出格式异常",
-          summary: `模型 ${modelUsed} 返回的反思标签格式异常，未写入记忆文件且未推进游标。`,
+          summary: `模型 ${modelUsed} 返回的反思标签格式异常（${diagnostics.reason}），未写入记忆文件且未推进游标。`,
           reason: `增量反思审查 ${reflectedThreadIds.length} 个会话`,
           scope: "global",
           contextJson: encodeUnknownJson({
@@ -604,6 +715,10 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
             lessonsAdded: 0,
             lessonsUpdated: 0,
             lessonsArchived: 0,
+            malformedDiagnostics: {
+              ...diagnostics,
+              retried: invoked.retried,
+            },
           }),
           refsJson:
             reflectedThreadIds.length === 1
@@ -1119,6 +1234,13 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
 
     let layer1RejectedProfile = false;
     let layer1RejectedGuardrails = false;
+    const malformedDiagnosticsList: Array<
+      MalformedReflectionDiagnostics & {
+        readonly stage: string;
+        readonly scope?: string | undefined;
+        readonly retried: boolean;
+      }
+    > = [];
 
     // Layer 1: Joint review of Custom Guardrails + Profile + Open Working items.
     if (layer1Decision.run) {
@@ -1126,27 +1248,32 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
       const promptResult = buildDailyCompactPrompt({ snapshot: effectiveSnapshot, nowIso });
       const finalPromptSanitized = sanitizePersonalText(promptResult.prompt);
       totalPromptRedactedCount += promptResult.redactedCount + finalPromptSanitized.redactedCount;
-      totalInputTokens += estimateTokens(finalPromptSanitized.text);
 
-      const generated = yield* invokeReflectionModel(
-        "generateDailyCompact",
-        finalPromptSanitized.text,
+      const invoked = yield* invokeAndParseReflection({
+        operation: "generateDailyCompact",
+        prompt: finalPromptSanitized.text,
         modelSelection,
-      );
-      totalOutputTokens += estimateTokens(generated.transcription);
+        nowIso,
+      });
+      totalInputTokens += invoked.inputTokens;
+      totalOutputTokens += invoked.outputTokens;
 
-      const parsed = parseReflectionOutput(generated.transcription, nowIso);
-      if (isMalformedReflectionOutput(generated.transcription, parsed)) {
+      if (invoked.diagnostics !== null) {
         malformedLlmCalls += 1;
+        malformedDiagnosticsList.push({
+          ...invoked.diagnostics,
+          stage: "layer1",
+          retried: invoked.retried,
+        });
         yield* Effect.logWarning(
           "Personal daily compact (Layer 1) returned malformed XML tags; skipping that pass.",
-          { modelUsed },
+          { modelUsed, retried: invoked.retried, ...invoked.diagnostics },
         );
       } else {
         layer1Succeeded = true;
         const safeReplacements = yield* filterTruncatedReplacements({
           mode: "daily_compact",
-          parsed,
+          parsed: invoked.parsed,
           truncatedProfile: promptResult.truncatedProfile,
           truncatedGuardrailsCustom: promptResult.truncatedGuardrailsCustom,
         });
@@ -1158,7 +1285,7 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
         if (safeReplacements.guardrailsCustomReplace !== undefined) {
           mergedGuardrailsCustomReplace = safeReplacements.guardrailsCustomReplace;
         }
-        mergeParsedDirectives(parsed);
+        mergeParsedDirectives(invoked.parsed);
       }
     }
 
@@ -1183,14 +1310,15 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
         });
         const sanitizedPrompt = sanitizePersonalText(scopePrompt.prompt);
         totalPromptRedactedCount += scopePrompt.redactedCount + sanitizedPrompt.redactedCount;
-        totalInputTokens += estimateTokens(sanitizedPrompt.text);
 
-        const generated = yield* invokeReflectionModel(
-          "generateDailyCompactScopeLessons",
-          sanitizedPrompt.text,
+        const invoked = yield* invokeAndParseReflection({
+          operation: "generateDailyCompactScopeLessons",
+          prompt: sanitizedPrompt.text,
           modelSelection,
-        ).pipe(
+          nowIso,
+        }).pipe(
           Effect.catch((error) => {
+            totalInputTokens += estimateTokens(sanitizedPrompt.text);
             failedLlmCalls += 1;
             scopeSucceeded = false;
             lastLlmError = error;
@@ -1206,22 +1334,35 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
             ).pipe(Effect.as(null));
           }),
         );
-        if (generated === null) {
+        if (invoked === null) {
           continue;
         }
-        totalOutputTokens += estimateTokens(generated.transcription);
+        totalInputTokens += invoked.inputTokens;
+        totalOutputTokens += invoked.outputTokens;
 
-        const parsed = parseReflectionOutput(generated.transcription, nowIso);
-        if (isMalformedReflectionOutput(generated.transcription, parsed)) {
+        if (invoked.diagnostics !== null) {
           malformedLlmCalls += 1;
           scopeSucceeded = false;
+          malformedDiagnosticsList.push({
+            ...invoked.diagnostics,
+            stage: "scope_lessons",
+            scope,
+            retried: invoked.retried,
+          });
           yield* Effect.logWarning(
             "Personal daily compact (scope lessons) returned malformed XML tags; skipping batch safely.",
-            { modelUsed, scope, batchIndex, totalBatches: plan.batches.length },
+            {
+              modelUsed,
+              scope,
+              batchIndex,
+              totalBatches: plan.batches.length,
+              retried: invoked.retried,
+              ...invoked.diagnostics,
+            },
           );
           continue;
         }
-        mergeParsedDirectives(parsed);
+        mergeParsedDirectives(invoked.parsed);
       }
 
       if (scopeSucceeded) {
@@ -1276,6 +1417,9 @@ const make = Effect.fn("PersonalReflectionService.make")(function* (
             lessonsArchived: 0,
             staleArchivedCount: 0,
             compactedScopes,
+            ...(malformedDiagnosticsList.length > 0
+              ? { malformedDiagnostics: malformedDiagnosticsList }
+              : {}),
           }),
           refsJson: null,
           model: modelUsed,

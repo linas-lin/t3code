@@ -137,6 +137,18 @@ export interface ParsedReflectionOutput extends Omit<
   readonly hasContentChanges: boolean;
 }
 
+export interface MalformedReflectionDiagnostics {
+  readonly reason:
+    | "unclosed_profile_replace"
+    | "unclosed_guardrails_custom_replace"
+    | "unparsed_reflection_tags";
+  readonly detectedTags: ReadonlyArray<string>;
+  readonly rawLength: number;
+  readonly unwrappedLength: number;
+  readonly headPreview: string;
+  readonly tailPreview: string;
+}
+
 export interface BoundedConversationSlicesResult {
   readonly text: string;
   readonly includedEndIndexByThread: ReadonlyMap<string, number>;
@@ -207,6 +219,9 @@ const FENCE_OPEN_PATTERN = /^[ \t]*(`{3,}|~{3,})[^\n]*$/;
 const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const REFLECTION_XML_TAG_PATTERN =
   /<(?:profile_replace|guardrails_custom_replace|lesson|lesson_add|lesson_update|lesson_archive|working_upsert|working_close)\b/i;
+const REFLECTION_XML_TAG_GLOBAL_PATTERN =
+  /<(profile_replace|guardrails_custom_replace|lesson|lesson_add|lesson_update|lesson_archive|working_upsert|working_close)\b/gi;
+const MALFORMED_PREVIEW_CHARS = 200;
 const PLACEHOLDER_WORKING_IDS = new Set(["optional", "new", "auto", "none", "tbd", "null"]);
 
 function foldLargeFencedCodeBlocks(text: string, maxChars: number): string {
@@ -1306,6 +1321,83 @@ ${rendered.text}
   };
 }
 
+function tryParseReflectionJsonEnvelope(candidate: string): {
+  readonly content: string;
+  readonly jsonSummary?: string | undefined;
+  readonly jsonReason?: string | undefined;
+} | null {
+  if (!candidate.startsWith("{") || !candidate.endsWith("}")) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(candidate);
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      const jsonSummary =
+        typeof record["summary"] === "string" && record["summary"].trim().length > 0
+          ? record["summary"].trim()
+          : undefined;
+      const jsonReason =
+        typeof record["reason"] === "string" && record["reason"].trim().length > 0
+          ? record["reason"].trim()
+          : undefined;
+      if (typeof record["transcription"] === "string") {
+        return {
+          content: record["transcription"].trim(),
+          ...(jsonSummary !== undefined ? { jsonSummary } : {}),
+          ...(jsonReason !== undefined ? { jsonReason } : {}),
+        };
+      }
+      if (jsonSummary !== undefined || jsonReason !== undefined) {
+        return {
+          content: "",
+          ...(jsonSummary !== undefined ? { jsonSummary } : {}),
+          ...(jsonReason !== undefined ? { jsonReason } : {}),
+        };
+      }
+    }
+  } catch {
+    // Caller handles fallback.
+  }
+  return null;
+}
+
+function tryRecoverEscapedTranscriptionString(candidate: string): string | null {
+  const prefixMatch = /^\{\s*"transcription"\s*:\s*"/i.exec(candidate);
+  if (prefixMatch === null) {
+    return null;
+  }
+  let inner = candidate.slice(prefixMatch[0].length);
+  inner = inner.replace(/"\s*\}\s*$/, "").replace(/"\s*$/, "");
+  if (inner.length === 0) {
+    return null;
+  }
+  const unescaped = inner.replace(/\\(n|r|t|"|\\)/g, (_m, ch: string) => {
+    switch (ch) {
+      case "n":
+        return "\n";
+      case "r":
+        return "\r";
+      case "t":
+        return "\t";
+      case '"':
+        return '"';
+      case "\\":
+        return "\\";
+      default:
+        return ch;
+    }
+  });
+  const trimmed = unescaped.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (REFLECTION_XML_TAG_PATTERN.test(trimmed) || /<(?:summary|reason)\b/i.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
 function unwrapRawReflectionEnvelope(rawText: string): {
   readonly content: string;
   readonly jsonSummary?: string | undefined;
@@ -1323,36 +1415,44 @@ function unwrapRawReflectionEnvelope(rawText: string): {
   }
 
   // Tolerate double-wrapped JSON `{"transcription": "...", "summary"?: "...", "reason"?: "..."}`.
-  if (text.startsWith("{") && text.endsWith("}")) {
-    try {
-      const parsed: unknown = JSON.parse(text);
-      if (parsed !== null && typeof parsed === "object") {
-        const record = parsed as Record<string, unknown>;
-        const jsonSummary =
-          typeof record["summary"] === "string" && record["summary"].trim().length > 0
-            ? record["summary"].trim()
-            : undefined;
-        const jsonReason =
-          typeof record["reason"] === "string" && record["reason"].trim().length > 0
-            ? record["reason"].trim()
-            : undefined;
-        if (typeof record["transcription"] === "string") {
-          return {
-            content: record["transcription"].trim(),
-            ...(jsonSummary !== undefined ? { jsonSummary } : {}),
-            ...(jsonReason !== undefined ? { jsonReason } : {}),
-          };
-        }
-        if (jsonSummary !== undefined || jsonReason !== undefined) {
-          return {
-            content: "",
-            ...(jsonSummary !== undefined ? { jsonSummary } : {}),
-            ...(jsonReason !== undefined ? { jsonReason } : {}),
-          };
-        }
+  const directJson = tryParseReflectionJsonEnvelope(text);
+  if (directJson !== null) {
+    return directJson;
+  }
+
+  // If the output does not start directly with an XML tag, tolerate prose wrapping a fenced block or JSON object.
+  if (!text.startsWith("<")) {
+    const embeddedFence = /```(?:json|xml|markdown|text)?\s*\n([\s\S]*?)\n```/i.exec(text);
+    if (embeddedFence?.[1] !== undefined) {
+      const inner = embeddedFence[1].trim();
+      const embeddedJson = tryParseReflectionJsonEnvelope(inner);
+      if (embeddedJson !== null) {
+        return embeddedJson;
       }
-    } catch {
-      // Not valid JSON; proceed to XML tag extraction directly.
+      const recoveredFromFence = tryRecoverEscapedTranscriptionString(inner);
+      if (recoveredFromFence !== null) {
+        return { content: recoveredFromFence };
+      }
+      if (REFLECTION_XML_TAG_PATTERN.test(inner) || /<(?:summary|reason)\b/i.test(inner)) {
+        return { content: inner };
+      }
+    }
+
+    const firstBrace = text.indexOf("{");
+    const lastBrace = text.lastIndexOf("}");
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      const slice = text.slice(firstBrace, lastBrace + 1).trim();
+      const embeddedJson = tryParseReflectionJsonEnvelope(slice);
+      if (embeddedJson !== null) {
+        return embeddedJson;
+      }
+    }
+
+    const jsonStart = text.indexOf('{"transcription"');
+    const recoveryCandidate = jsonStart >= 0 ? text.slice(jsonStart) : text;
+    const recovered = tryRecoverEscapedTranscriptionString(recoveryCandidate);
+    if (recovered !== null) {
+      return { content: recovered };
     }
   }
 
@@ -1695,6 +1795,93 @@ export function parseReflectionOutput(rawText: string, nowIso: string): ParsedRe
   };
 }
 
+function stripNonDirectiveProseForMalformedScan(unwrapped: string): string {
+  // Strip properly closed <summary>/<reason> commentary and inline code spans so prose mentioning
+  // tag names (e.g. "无需输出 `<profile_replace>`") does not trigger false malformed positives.
+  return unwrapped
+    .replace(/<summary\b[^>]*>[\s\S]*?<\/summary>/gi, "")
+    .replace(/<reason\b[^>]*>[\s\S]*?<\/reason>/gi, "")
+    .replace(/`[^`\n]+`/g, "");
+}
+
+function collectDetectedReflectionTags(text: string): ReadonlyArray<string> {
+  const tags = new Set<string>();
+  const pattern = new RegExp(REFLECTION_XML_TAG_GLOBAL_PATTERN.source, "gi");
+  let match = pattern.exec(text);
+  while (match !== null) {
+    const tag = match[1]?.toLowerCase();
+    if (tag) {
+      tags.add(tag);
+    }
+    match = pattern.exec(text);
+  }
+  return [...tags];
+}
+
+function buildSanitizedMalformedPreviews(text: string): {
+  readonly headPreview: string;
+  readonly tailPreview: string;
+} {
+  const compact = sanitizePersonalText(text).text.replace(/\s+/g, " ").trim();
+  if (compact.length <= MALFORMED_PREVIEW_CHARS) {
+    return { headPreview: compact, tailPreview: "" };
+  }
+  const headPreview = `${compact.slice(0, MALFORMED_PREVIEW_CHARS).trimEnd()}…`;
+  if (compact.length <= MALFORMED_PREVIEW_CHARS * 2) {
+    return {
+      headPreview,
+      tailPreview: `…${compact.slice(MALFORMED_PREVIEW_CHARS).trimStart()}`,
+    };
+  }
+  return {
+    headPreview,
+    tailPreview: `…${compact.slice(-MALFORMED_PREVIEW_CHARS).trimStart()}`,
+  };
+}
+
+/**
+ * Diagnoses whether the model returned malformed/unclosed reflection XML tags.
+ * Returns structured sanitized diagnostics when fail-closed protection triggers, or `null` when valid.
+ */
+export function diagnoseMalformedReflectionOutput(
+  rawText: string,
+  parsed: ParsedReflectionOutput,
+): MalformedReflectionDiagnostics | null {
+  const unwrapped = unwrapRawReflectionText(rawText);
+  if (unwrapped.length === 0) {
+    return null;
+  }
+  const scannable = stripNonDirectiveProseForMalformedScan(unwrapped);
+
+  let reason: MalformedReflectionDiagnostics["reason"] | null = null;
+  // Fail-closed when a critical whole-section replacement tag opened but was truncated/unclosed,
+  // preventing half-applied cross-section migrations (e.g. cleared guardrails + truncated profile).
+  if (/<profile_replace\b/i.test(scannable) && parsed.profile === undefined) {
+    reason = "unclosed_profile_replace";
+  } else if (
+    /<guardrails_custom_replace\b/i.test(scannable) &&
+    parsed.guardrailsCustomReplace === undefined
+  ) {
+    reason = "unclosed_guardrails_custom_replace";
+  } else if (!parsed.hasContentChanges && REFLECTION_XML_TAG_PATTERN.test(scannable)) {
+    reason = "unparsed_reflection_tags";
+  }
+
+  if (reason === null) {
+    return null;
+  }
+
+  const previews = buildSanitizedMalformedPreviews(unwrapped);
+  return {
+    reason,
+    detectedTags: collectDetectedReflectionTags(scannable),
+    rawLength: rawText.length,
+    unwrappedLength: unwrapped.length,
+    headPreview: previews.headPreview,
+    tailPreview: previews.tailPreview,
+  };
+}
+
 /**
  * Returns true when the model returned non-empty text containing an apparent reflection XML tag
  * (e.g. unclosed or truncated tags) yet `parseReflectionOutput` extracted zero valid changes.
@@ -1704,25 +1891,7 @@ export function isMalformedReflectionOutput(
   rawText: string,
   parsed: ParsedReflectionOutput,
 ): boolean {
-  const unwrapped = unwrapRawReflectionText(rawText);
-  if (unwrapped.length === 0) {
-    return false;
-  }
-  // Fail-closed when a critical whole-section replacement tag opened but was truncated/unclosed,
-  // preventing half-applied cross-section migrations (e.g. cleared guardrails + truncated profile).
-  if (/<profile_replace\b/i.test(unwrapped) && parsed.profile === undefined) {
-    return true;
-  }
-  if (
-    /<guardrails_custom_replace\b/i.test(unwrapped) &&
-    parsed.guardrailsCustomReplace === undefined
-  ) {
-    return true;
-  }
-  if (parsed.hasContentChanges) {
-    return false;
-  }
-  return REFLECTION_XML_TAG_PATTERN.test(unwrapped);
+  return diagnoseMalformedReflectionOutput(rawText, parsed) !== null;
 }
 
 function hasSubstantiveProfileOrWorkingForCompact(snapshot: ReflectionSnapshot): boolean {

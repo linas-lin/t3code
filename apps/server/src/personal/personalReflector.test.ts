@@ -46,6 +46,7 @@ import {
   PersonalReflectionError,
   buildDailyCompactPrompt,
   buildIncrementalReflectionPrompt,
+  diagnoseMalformedReflectionOutput,
   extractNewMessagesForReflection,
   formatMessageForReflection,
   isMalformedReflectionOutput,
@@ -3145,4 +3146,153 @@ describe("PersonalReflectionService integration", () => {
     }
     assert.strictEqual(seenIds.size, 55);
   });
+
+  it("ignores tag names mentioned in <summary>/<reason> or inline code, unwraps prose/broken JSON envelopes, and returns sanitized diagnostics", () => {
+    const nowIso = "2026-12-06T12:00:00.000Z";
+
+    // Mentioning XML tag names inside <summary>/<reason> or backticks must NOT be treated as malformed.
+    const proseMentionRaw = `<summary>本次无需输出 <profile_replace> 或 \`<lesson_add>\`，没有新变化。</summary><reason>对话仅为一次性排障，省略 <working_upsert>。</reason>`;
+    const proseMentionParsed = parseReflectionOutput(proseMentionRaw, nowIso);
+    assert.isFalse(proseMentionParsed.hasContentChanges);
+    assert.isNull(diagnoseMalformedReflectionOutput(proseMentionRaw, proseMentionParsed));
+    assert.isFalse(isMalformedReflectionOutput(proseMentionRaw, proseMentionParsed));
+
+    // Prose surrounding a JSON envelope is cleanly unwrapped.
+    const wrappedJsonRaw = `以下是整理后的结果：\n\`\`\`json\n{"transcription": "<lesson_add scope=\\"ct-studio\\" title=\\"包裹容错\\" keywords=\\"json,xml\\">允许前后带说明文字的 JSON 块。</lesson_add>"}\n\`\`\``;
+    const wrappedJsonParsed = parseReflectionOutput(wrappedJsonRaw, nowIso);
+    assert.isTrue(wrappedJsonParsed.hasContentChanges);
+    assert.strictEqual(wrappedJsonParsed.lessonAdds?.length, 1);
+    assert.strictEqual(wrappedJsonParsed.lessonAdds?.[0]?.title, "包裹容错");
+    assert.isFalse(isMalformedReflectionOutput(wrappedJsonRaw, wrappedJsonParsed));
+
+    // Broken JSON shell (e.g. unescaped newline inside string) still recovers escaped XML directives.
+    const brokenJsonRaw =
+      '{"transcription": "<lesson_add scope=\\"ct-studio\\" title=\\"损坏JSON恢复\\" keywords=\\"recovery\\">第一行\n第二行</lesson_add>"}';
+    const brokenJsonParsed = parseReflectionOutput(brokenJsonRaw, nowIso);
+    assert.isTrue(brokenJsonParsed.hasContentChanges);
+    assert.strictEqual(brokenJsonParsed.lessonAdds?.[0]?.title, "损坏JSON恢复");
+    assert.include(brokenJsonParsed.lessonAdds?.[0]?.body ?? "", "第一行");
+    assert.isFalse(isMalformedReflectionOutput(brokenJsonRaw, brokenJsonParsed));
+
+    // True malformed output produces structured sanitized diagnostics without leaking secrets.
+    const secretToken = "ghp_1234567890abcdefghijklmnop";
+    const malformedWithSecret = `<profile_replace># Profile\n- leaked ${secretToken} truncated`;
+    const malformedParsed = parseReflectionOutput(malformedWithSecret, nowIso);
+    const diag = diagnoseMalformedReflectionOutput(malformedWithSecret, malformedParsed);
+    assert.isNotNull(diag);
+    assert.strictEqual(diag?.reason, "unclosed_profile_replace");
+    assert.deepStrictEqual(diag?.detectedTags, ["profile_replace"]);
+    assert.notInclude(diag?.headPreview ?? "", secretToken);
+    assert.include(diag?.headPreview ?? "", REDACTED_VALUE);
+  });
+
+  it.effect(
+    "retries once on malformed incremental reflection output and persists diagnostics when retry still fails",
+    () => {
+      const p1 = ProjectId.make("p-retry-ok");
+      const tRecover = ThreadId.make("t-retry-recover");
+      const promptsSeen: Array<string> = [];
+      let callCount = 0;
+
+      const recoverHarness = buildHarness({
+        threads: [
+          {
+            id: tRecover,
+            projectId: p1,
+            title: "Retry Recover Thread",
+            updatedAt: "2026-12-06T12:00:00.000Z",
+            messages: [
+              makeProjectionMessage({
+                id: "m-1",
+                threadId: tRecover,
+                role: "user",
+                text: "请记住这个跨会话规则：所有反射解析失败先重试一次再 fail-closed",
+                createdAt: "2026-12-06T12:00:00.000Z",
+              }),
+            ],
+          },
+        ],
+        onGenerate: (req) => {
+          promptsSeen.push(req.prompt);
+          callCount += 1;
+          if (callCount === 1) {
+            return Effect.succeed({
+              transcription: "<profile_replace># Profile\n- 被截断没有闭合",
+            });
+          }
+          return Effect.succeed({
+            transcription:
+              '<lesson_add scope="global" title="解析失败重试一次" keywords="reflection,retry">反思输出格式异常时先重试一次再 fail-closed。</lesson_add><summary>新增反思重试规则</summary>',
+          });
+        },
+      });
+
+      const p2 = ProjectId.make("p-retry-fail");
+      const tStillBad = ThreadId.make("t-retry-still-bad");
+      const stillBadHarness = buildHarness({
+        threads: [
+          {
+            id: tStillBad,
+            projectId: p2,
+            title: "Retry Still Bad Thread",
+            updatedAt: "2026-12-06T12:00:00.000Z",
+            messages: [
+              makeProjectionMessage({
+                id: "m-2",
+                threadId: tStillBad,
+                role: "user",
+                text: "请记住一条重要经验，如果模型连续两次都吐坏标签必须记录诊断信息",
+                createdAt: "2026-12-06T12:00:00.000Z",
+              }),
+            ],
+          },
+        ],
+        onGenerate: () =>
+          Effect.succeed({
+            transcription: '<lesson_add scope="global" title="截断">内容未闭合',
+          }),
+      });
+
+      return Effect.gen(function* () {
+        // Case 1: First response malformed -> second retry succeeds -> persisted & cursor advanced.
+        yield* recoverHarness.runWithService(({ reflection, memory }) =>
+          Effect.gen(function* () {
+            const res = yield* reflection.reflectNow();
+            assert.isFalse(res.skipped);
+            assert.strictEqual(res.reflectedThreads, 1);
+            assert.strictEqual(callCount, 2);
+            assert.include(promptsSeen[1] ?? "", "unclosed_profile_replace");
+            const lessons = yield* memory.listLessons({ scope: "global" });
+            assert.isTrue(lessons.some((l) => l.title === "解析失败重试一次"));
+            const state = yield* memory.readState();
+            assert.isDefined(state.threadCursors[tRecover]);
+          }),
+        );
+
+        // Case 2: Retry still malformed -> stays fail-closed and stores malformedDiagnostics in activity log.
+        yield* stillBadHarness.runWithService(({ reflection, memory }) =>
+          Effect.gen(function* () {
+            const res = yield* reflection.reflectNow();
+            assert.isTrue(res.skipped);
+            assert.strictEqual(res.reason, "malformed_reflection_output");
+            const activities = yield* memory.listActivities({ kind: ["reflection"], limit: 5 });
+            const errActivity = activities.items.find((a) => a.outcome === "error");
+            assert.isDefined(errActivity);
+            const ctx = JSON.parse(errActivity!.contextJson ?? "{}") as {
+              malformedDiagnostics?: {
+                reason?: string;
+                detectedTags?: ReadonlyArray<string>;
+                retried?: boolean;
+                headPreview?: string;
+              };
+            };
+            assert.strictEqual(ctx.malformedDiagnostics?.reason, "unparsed_reflection_tags");
+            assert.deepStrictEqual(ctx.malformedDiagnostics?.detectedTags, ["lesson_add"]);
+            assert.strictEqual(ctx.malformedDiagnostics?.retried, true);
+            assert.include(ctx.malformedDiagnostics?.headPreview ?? "", "截断");
+          }),
+        );
+      });
+    },
+  );
 });
