@@ -475,7 +475,8 @@ async function resolvePersonalRequestAuth(): Promise<{
 export async function requestPersonalApiJson<T>(
   path: string,
   init: {
-    readonly method?: "GET" | "POST" | "PATCH" | "DELETE";
+    // Desktop renderer sends cross-origin requests; server CORS only permits GET, POST, and OPTIONS.
+    readonly method?: "GET" | "POST";
     readonly body?: unknown;
     readonly searchParams?: Record<string, string>;
     readonly errorPrefix?: string;
@@ -551,7 +552,7 @@ export function updatePersonalHeartbeatConfig(
   patch: HeartbeatConfigPatch,
 ): Promise<PersonalHeartbeatConfigResponse> {
   return requestPersonalApiJson<PersonalHeartbeatConfigResponse>("/heartbeat/config", {
-    method: "PATCH",
+    method: "POST",
     body: patch,
   });
 }
@@ -560,7 +561,7 @@ export function updatePersonalModel(
   modelSelection: ModelSelection | null,
 ): Promise<PersonalModelPatchResponse> {
   return requestPersonalApiJson<PersonalModelPatchResponse>("/model", {
-    method: "PATCH",
+    method: "POST",
     body: { modelSelection },
   });
 }
@@ -644,7 +645,7 @@ export function updatePersonalLesson(
   return requestPersonalApiJson<UpdatePersonalLessonResponse>(
     `/lessons/${encodeURIComponent(id)}`,
     {
-      method: "PATCH",
+      method: "POST",
       body: patch,
     },
   );
@@ -652,9 +653,9 @@ export function updatePersonalLesson(
 
 export function deletePersonalLesson(id: string): Promise<DeletePersonalLessonResponse> {
   return requestPersonalApiJson<DeletePersonalLessonResponse>(
-    `/lessons/${encodeURIComponent(id)}`,
+    `/lessons/${encodeURIComponent(id)}/delete`,
     {
-      method: "DELETE",
+      method: "POST",
     },
   );
 }
@@ -692,7 +693,7 @@ export function patchPersonalTask(
   patch: PersonalTaskPatchInput,
 ): Promise<PersonalTaskPatchResponse> {
   return requestPersonalApiJson<PersonalTaskPatchResponse>(`/tasks/${encodeURIComponent(id)}`, {
-    method: "PATCH",
+    method: "POST",
     body: patch,
   });
 }

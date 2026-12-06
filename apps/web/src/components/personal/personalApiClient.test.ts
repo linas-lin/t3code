@@ -1,5 +1,7 @@
+import { PRIMARY_LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { __resetDesktopPrimaryAuthForTests } from "../../environments/primary/desktopAuth";
 import {
   createPersonalLesson,
   deletePersonalLesson,
@@ -7,8 +9,11 @@ import {
   fetchPersonalLessonRecalls,
   fetchPersonalLessons,
   fetchPersonalTasks,
+  patchPersonalTask,
   requestPersonalApiJson,
+  updatePersonalHeartbeatConfig,
   updatePersonalLesson,
+  updatePersonalModel,
 } from "./personalApiClient";
 
 function installTestBrowser(url = "http://127.0.0.1:3773/") {
@@ -38,6 +43,7 @@ describe("personalApiClient query string encoding", () => {
   });
 
   afterEach(() => {
+    __resetDesktopPrimaryAuthForTests();
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -185,13 +191,80 @@ describe("personalApiClient query string encoding", () => {
     expect(String(fetchMock.mock.calls[2]?.[0])).toBe(
       "http://127.0.0.1:3773/api/personal/lessons/l-abc-1",
     );
-    expect(fetchMock.mock.calls[2]?.[1]?.method).toBe("PATCH");
+    expect(fetchMock.mock.calls[2]?.[1]?.method).toBe("POST");
 
     await deletePersonalLesson("l-abc-1");
     expect(String(fetchMock.mock.calls[3]?.[0])).toBe(
-      "http://127.0.0.1:3773/api/personal/lessons/l-abc-1",
+      "http://127.0.0.1:3773/api/personal/lessons/l-abc-1/delete",
     );
-    expect(fetchMock.mock.calls[3]?.[1]?.method).toBe("DELETE");
+    expect(fetchMock.mock.calls[3]?.[1]?.method).toBe("POST");
+  });
+
+  it("uses POST for cross-origin desktop mutations so CORS preflight succeeds", async () => {
+    vi.stubGlobal("window", {
+      location: {
+        origin: "t3code://app",
+        href: "t3code://app/settings/personal",
+      },
+      desktopBridge: {
+        getLocalEnvironmentEnabled: () => true,
+        getLocalEnvironmentBootstraps: () => [
+          {
+            id: PRIMARY_LOCAL_ENVIRONMENT_ID,
+            httpBaseUrl: "http://127.0.0.1:3773",
+            wsBaseUrl: "ws://127.0.0.1:3773",
+          },
+        ],
+        getLocalEnvironmentBearerToken: async () => "test-desktop-token",
+      },
+    });
+
+    fetchMock
+      .mockResolvedValueOnce(
+        makeOkJsonResponse({
+          config: {
+            autoTriageMode: "auto",
+            intervalMs: 300_000,
+            dailyAnalyzeLimit: 10,
+            analysisTimeoutMs: 480_000,
+            feedbackEnabled: true,
+          },
+        }),
+      )
+      .mockResolvedValueOnce(makeOkJsonResponse({ modelSelection: null }))
+      .mockResolvedValueOnce(makeOkJsonResponse({ task: { id: "t-1", status: "done" } }));
+
+    await updatePersonalHeartbeatConfig({ feedbackEnabled: true });
+    await updatePersonalModel(null);
+    await patchPersonalTask("t-1", { status: "done" });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      "http://127.0.0.1:3773/api/personal/heartbeat/config",
+    );
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+      method: "POST",
+      credentials: "omit",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer test-desktop-token",
+      },
+      body: JSON.stringify({ feedbackEnabled: true }),
+    });
+
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe("http://127.0.0.1:3773/api/personal/model");
+    expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({
+      method: "POST",
+      credentials: "omit",
+    });
+
+    expect(String(fetchMock.mock.calls[2]?.[0])).toBe(
+      "http://127.0.0.1:3773/api/personal/tasks/t-1",
+    );
+    expect(fetchMock.mock.calls[2]?.[1]).toMatchObject({
+      method: "POST",
+      credentials: "omit",
+    });
   });
 
   it("encodes fetchPersonalLessonRecalls query params without %3F", async () => {

@@ -1847,4 +1847,222 @@ describe("personalHttp", () => {
         }).pipe(Effect.provide(NodeServices.layer)),
       ),
   );
+
+  it.live(
+    "accepts desktop cross-origin POST mutations across heartbeat config, model, tasks, and lessons",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          let configState: PersonalHeartbeatService.HeartbeatConfig = {
+            autoTriageMode: "auto",
+            intervalMs: 300_000,
+            dailyAnalyzeLimit: 10,
+            analysisTimeoutMs: 480_000,
+            feedbackEnabled: false,
+          };
+          const heartbeatService: PersonalHeartbeatService.PersonalHeartbeatServiceShape = {
+            runHeartbeatNow: () => Effect.die("unused"),
+            triggerTaskAnalysis: () => Effect.die("unused"),
+            getConfig: () => Effect.succeed(configState),
+            updateConfig: (patch) =>
+              Effect.sync(() => {
+                configState = {
+                  ...configState,
+                  ...(patch.autoTriageMode !== undefined
+                    ? { autoTriageMode: patch.autoTriageMode }
+                    : {}),
+                  ...(patch.intervalMs !== undefined ? { intervalMs: patch.intervalMs } : {}),
+                  ...(patch.dailyAnalyzeLimit !== undefined
+                    ? { dailyAnalyzeLimit: patch.dailyAnalyzeLimit }
+                    : {}),
+                  ...(patch.analysisTimeoutMs !== undefined
+                    ? { analysisTimeoutMs: patch.analysisTimeoutMs }
+                    : {}),
+                  ...(patch.feedbackEnabled !== undefined
+                    ? { feedbackEnabled: patch.feedbackEnabled }
+                    : {}),
+                };
+                return configState;
+              }),
+          };
+
+          const { webHandler } = yield* acquireTestWebHandler({
+            enablePersonalAgent: true,
+            heartbeatService,
+          });
+
+          const desktopOrigin = "t3code://app";
+          const assertDesktopPostPreflight = (path: string) =>
+            Effect.gen(function* () {
+              const preflight = yield* Effect.promise(() =>
+                webHandler.handler(
+                  new Request(`http://127.0.0.1:3773${path}`, {
+                    method: "OPTIONS",
+                    headers: {
+                      origin: desktopOrigin,
+                      "access-control-request-method": "POST",
+                      "access-control-request-headers": "authorization,content-type",
+                    },
+                  }),
+                ),
+              );
+              expect(preflight.status).toBe(204);
+              const allowedMethods = (preflight.headers.get("access-control-allow-methods") ?? "")
+                .split(",")
+                .map((method) => method.trim().toUpperCase());
+              expect(allowedMethods).toContain("POST");
+            });
+
+          // 1. POST /api/personal/heartbeat/config & /api/personal/config
+          yield* assertDesktopPostPreflight("/api/personal/heartbeat/config");
+          const heartbeatPost = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/heartbeat/config", {
+                method: "POST",
+                headers: {
+                  origin: desktopOrigin,
+                  authorization: "Bearer desktop-token",
+                  "content-type": "application/json",
+                },
+                body: JSON.stringify({ feedbackEnabled: true, autoTriageMode: "suggest" }),
+              }),
+            ),
+          );
+          expect(heartbeatPost.status).toBe(200);
+          expect(heartbeatPost.headers.get("access-control-allow-origin")).toBe("*");
+          expect(yield* Effect.promise(() => heartbeatPost.json())).toMatchObject({
+            config: { feedbackEnabled: true, autoTriageMode: "suggest" },
+          });
+
+          yield* assertDesktopPostPreflight("/api/personal/config");
+          const configPost = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/config", {
+                method: "POST",
+                headers: {
+                  origin: desktopOrigin,
+                  authorization: "Bearer desktop-token",
+                  "content-type": "application/json",
+                },
+                body: JSON.stringify({ dailyAnalyzeLimit: 4 }),
+              }),
+            ),
+          );
+          expect(configPost.status).toBe(200);
+          expect(yield* Effect.promise(() => configPost.json())).toMatchObject({
+            config: { feedbackEnabled: true, dailyAnalyzeLimit: 4 },
+          });
+
+          // 2. POST /api/personal/model
+          yield* assertDesktopPostPreflight("/api/personal/model");
+          const modelPost = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/model", {
+                method: "POST",
+                headers: {
+                  origin: desktopOrigin,
+                  authorization: "Bearer desktop-token",
+                  "content-type": "application/json",
+                },
+                body: JSON.stringify({ modelSelection: null }),
+              }),
+            ),
+          );
+          expect(modelPost.status).toBe(200);
+          expect(yield* Effect.promise(() => modelPost.json())).toEqual({ modelSelection: null });
+
+          // 3. POST /api/personal/tasks/:id
+          const createdTaskRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/tasks", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ title: "CORS task", scope: "t3code" }),
+              }),
+            ),
+          );
+          expect(createdTaskRes.status).toBe(200);
+          const createdTaskBody = (yield* Effect.promise(() => createdTaskRes.json())) as {
+            readonly task: { readonly id: string };
+          };
+          const taskPath = `/api/personal/tasks/${encodeURIComponent(createdTaskBody.task.id)}`;
+          yield* assertDesktopPostPreflight(taskPath);
+          const taskPost = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(`http://127.0.0.1:3773${taskPath}`, {
+                method: "POST",
+                headers: {
+                  origin: desktopOrigin,
+                  authorization: "Bearer desktop-token",
+                  "content-type": "application/json",
+                },
+                body: JSON.stringify({ status: "done" }),
+              }),
+            ),
+          );
+          expect(taskPost.status).toBe(200);
+          expect(yield* Effect.promise(() => taskPost.json())).toMatchObject({
+            task: { id: createdTaskBody.task.id, status: "done" },
+          });
+
+          // 4. POST /api/personal/lessons/:id & POST /api/personal/lessons/:id/delete
+          const createdLessonRes = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request("http://127.0.0.1:3773/api/personal/lessons", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  scope: "t3code",
+                  title: "Desktop CORS",
+                  body: "Use POST for desktop mutations.",
+                  keywords: ["cors"],
+                }),
+              }),
+            ),
+          );
+          expect(createdLessonRes.status).toBe(200);
+          const createdLessonBody = (yield* Effect.promise(() => createdLessonRes.json())) as {
+            readonly lesson: { readonly id: string };
+          };
+          const lessonPath = `/api/personal/lessons/${encodeURIComponent(createdLessonBody.lesson.id)}`;
+          yield* assertDesktopPostPreflight(lessonPath);
+          const lessonPatchPost = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(`http://127.0.0.1:3773${lessonPath}`, {
+                method: "POST",
+                headers: {
+                  origin: desktopOrigin,
+                  authorization: "Bearer desktop-token",
+                  "content-type": "application/json",
+                },
+                body: JSON.stringify({ status: "archived" }),
+              }),
+            ),
+          );
+          expect(lessonPatchPost.status).toBe(200);
+          expect(yield* Effect.promise(() => lessonPatchPost.json())).toMatchObject({
+            lesson: { id: createdLessonBody.lesson.id, status: "archived" },
+          });
+
+          const lessonDeletePath = `${lessonPath}/delete`;
+          yield* assertDesktopPostPreflight(lessonDeletePath);
+          const lessonDeletePost = yield* Effect.promise(() =>
+            webHandler.handler(
+              new Request(`http://127.0.0.1:3773${lessonDeletePath}`, {
+                method: "POST",
+                headers: {
+                  origin: desktopOrigin,
+                  authorization: "Bearer desktop-token",
+                },
+              }),
+            ),
+          );
+          expect(lessonDeletePost.status).toBe(200);
+          expect(yield* Effect.promise(() => lessonDeletePost.json())).toMatchObject({
+            deleted: true,
+            id: createdLessonBody.lesson.id,
+          });
+        }).pipe(Effect.provide(NodeServices.layer)),
+      ),
+  );
 });

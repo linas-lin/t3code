@@ -571,169 +571,164 @@ export const layer = Layer.unwrap(
       }),
     );
 
-    const patchTaskRoute = HttpRouter.add(
-      "PATCH",
-      `${ROUTE_PREFIX}/tasks/:id`,
-      Effect.gen(function* () {
-        yield* requireSessionWithScope(AuthOrchestrationOperateScope);
-        const enabled = yield* memory.isEnabled();
-        if (!enabled) {
-          return jsonNoStore(
-            { error: "Personal Agent is disabled.", code: "personal_agent_disabled" },
-            409,
-          );
-        }
-
-        const params = yield* HttpRouter.params;
-        const id = params.id?.trim() ?? "";
-        if (id.length === 0) {
-          return jsonNoStore({ error: "Missing task id.", code: "invalid_request" }, 400);
-        }
-
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
-        if (!isRecord(body)) {
-          return jsonNoStore(
-            { error: "Request body must be a JSON object.", code: "invalid_request" },
-            400,
-          );
-        }
-
-        if (
-          body.title !== undefined &&
-          (typeof body.title !== "string" || body.title.trim().length === 0)
-        ) {
-          return jsonNoStore(
-            { error: 'Field "title" must be a non-empty string.', code: "invalid_request" },
-            400,
-          );
-        }
-        if (
-          body.source !== undefined &&
-          (typeof body.source !== "string" ||
-            !VALID_TASK_SOURCES.has(body.source as PersonalTaskSource))
-        ) {
-          return jsonNoStore({ error: 'Invalid "source" value.', code: "invalid_request" }, 400);
-        }
-        if (
-          body.triggerMode !== undefined &&
-          (typeof body.triggerMode !== "string" ||
-            !VALID_TRIGGER_MODES.has(body.triggerMode as PersonalTaskTriggerMode))
-        ) {
-          return jsonNoStore(
-            { error: 'Invalid "triggerMode" value.', code: "invalid_request" },
-            400,
-          );
-        }
-        if (
-          body.actionKind !== undefined &&
-          (typeof body.actionKind !== "string" ||
-            !VALID_ACTION_KINDS.has(body.actionKind as PersonalTaskActionKind))
-        ) {
-          return jsonNoStore(
-            { error: 'Invalid "actionKind" value.', code: "invalid_request" },
-            400,
-          );
-        }
-        if (
-          body.priority !== undefined &&
-          (typeof body.priority !== "string" ||
-            !VALID_PRIORITIES.has(body.priority as WorkingPriority))
-        ) {
-          return jsonNoStore({ error: 'Invalid "priority" value.', code: "invalid_request" }, 400);
-        }
-        if (
-          body.status !== undefined &&
-          (typeof body.status !== "string" ||
-            !VALID_TASK_STATUSES.has(body.status as PersonalTaskStatus))
-        ) {
-          return jsonNoStore({ error: 'Invalid "status" value.', code: "invalid_request" }, 400);
-        }
-        if (
-          body.cooldownMinutes !== undefined &&
-          (typeof body.cooldownMinutes !== "number" ||
-            !Number.isInteger(body.cooldownMinutes) ||
-            body.cooldownMinutes < 0)
-        ) {
-          return jsonNoStore(
-            {
-              error: 'Field "cooldownMinutes" must be a non-negative integer.',
-              code: "invalid_request",
-            },
-            400,
-          );
-        }
-        if (
-          body.keywords !== undefined &&
-          (!Array.isArray(body.keywords) || !body.keywords.every((k) => typeof k === "string"))
-        ) {
-          return jsonNoStore(
-            { error: 'Field "keywords" must be an array of strings.', code: "invalid_request" },
-            400,
-          );
-        }
-
-        const remindAtRes = parseOptionalIso(body.remindAt, "remindAt");
-        if (!remindAtRes.ok) {
-          return jsonNoStore({ error: remindAtRes.error, code: "invalid_request" }, 400);
-        }
-        const expiresAtRes = parseOptionalIso(body.expiresAt, "expiresAt");
-        if (!expiresAtRes.ok) {
-          return jsonNoStore({ error: expiresAtRes.error, code: "invalid_request" }, 400);
-        }
-        const nextRunAtRes = parseOptionalIso(body.nextRunAt, "nextRunAt");
-        if (!nextRunAtRes.ok) {
-          return jsonNoStore({ error: nextRunAtRes.error, code: "invalid_request" }, 400);
-        }
-
-        const patch: PersonalTaskPatchInput = {
-          ...(typeof body.source === "string" ? { source: body.source as PersonalTaskSource } : {}),
-          ...(body.sourceRef === null || typeof body.sourceRef === "string"
-            ? { sourceRef: body.sourceRef }
-            : {}),
-          ...(typeof body.title === "string" ? { title: body.title.trim() } : {}),
-          ...(typeof body.detail === "string" ? { detail: body.detail } : {}),
-          ...(typeof body.scope === "string" ? { scope: body.scope } : {}),
-          ...(Array.isArray(body.keywords) ? { keywords: body.keywords as Array<string> } : {}),
-          ...(typeof body.triggerMode === "string"
-            ? { triggerMode: body.triggerMode as PersonalTaskTriggerMode }
-            : {}),
-          ...(typeof body.actionKind === "string"
-            ? { actionKind: body.actionKind as PersonalTaskActionKind }
-            : {}),
-          ...(typeof body.priority === "string"
-            ? { priority: body.priority as WorkingPriority }
-            : {}),
-          ...(typeof body.status === "string" ? { status: body.status as PersonalTaskStatus } : {}),
-          ...(typeof body.reminded === "boolean" ? { reminded: body.reminded } : {}),
-          ...(remindAtRes.value !== undefined ? { remindAt: remindAtRes.value } : {}),
-          ...(expiresAtRes.value !== undefined ? { expiresAt: expiresAtRes.value } : {}),
-          ...(nextRunAtRes.value !== undefined ? { nextRunAt: nextRunAtRes.value } : {}),
-          ...(typeof body.cooldownMinutes === "number"
-            ? { cooldownMinutes: body.cooldownMinutes }
-            : {}),
-          ...(body.preparedBrief === null || typeof body.preparedBrief === "string"
-            ? { preparedBrief: body.preparedBrief }
-            : {}),
-          ...(body.detailPath === null || typeof body.detailPath === "string"
-            ? { detailPath: body.detailPath }
-            : {}),
-        };
-
-        return yield* memory.updateTask(id, patch).pipe(
-          Effect.map((task) =>
-            task === null
-              ? jsonNoStore({ error: "Task not found.", code: "not_found" }, 404)
-              : jsonNoStore({ task }),
-          ),
-          Effect.catch((error) =>
-            Effect.logWarning("Failed to patch personal task.", { id, error }).pipe(
-              Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
-            ),
-          ),
+    const handlePatchTask = Effect.gen(function* () {
+      yield* requireSessionWithScope(AuthOrchestrationOperateScope);
+      const enabled = yield* memory.isEnabled();
+      if (!enabled) {
+        return jsonNoStore(
+          { error: "Personal Agent is disabled.", code: "personal_agent_disabled" },
+          409,
         );
-      }),
-    );
+      }
+
+      const params = yield* HttpRouter.params;
+      const id = params.id?.trim() ?? "";
+      if (id.length === 0) {
+        return jsonNoStore({ error: "Missing task id.", code: "invalid_request" }, 400);
+      }
+
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
+      if (!isRecord(body)) {
+        return jsonNoStore(
+          { error: "Request body must be a JSON object.", code: "invalid_request" },
+          400,
+        );
+      }
+
+      if (
+        body.title !== undefined &&
+        (typeof body.title !== "string" || body.title.trim().length === 0)
+      ) {
+        return jsonNoStore(
+          { error: 'Field "title" must be a non-empty string.', code: "invalid_request" },
+          400,
+        );
+      }
+      if (
+        body.source !== undefined &&
+        (typeof body.source !== "string" ||
+          !VALID_TASK_SOURCES.has(body.source as PersonalTaskSource))
+      ) {
+        return jsonNoStore({ error: 'Invalid "source" value.', code: "invalid_request" }, 400);
+      }
+      if (
+        body.triggerMode !== undefined &&
+        (typeof body.triggerMode !== "string" ||
+          !VALID_TRIGGER_MODES.has(body.triggerMode as PersonalTaskTriggerMode))
+      ) {
+        return jsonNoStore({ error: 'Invalid "triggerMode" value.', code: "invalid_request" }, 400);
+      }
+      if (
+        body.actionKind !== undefined &&
+        (typeof body.actionKind !== "string" ||
+          !VALID_ACTION_KINDS.has(body.actionKind as PersonalTaskActionKind))
+      ) {
+        return jsonNoStore({ error: 'Invalid "actionKind" value.', code: "invalid_request" }, 400);
+      }
+      if (
+        body.priority !== undefined &&
+        (typeof body.priority !== "string" ||
+          !VALID_PRIORITIES.has(body.priority as WorkingPriority))
+      ) {
+        return jsonNoStore({ error: 'Invalid "priority" value.', code: "invalid_request" }, 400);
+      }
+      if (
+        body.status !== undefined &&
+        (typeof body.status !== "string" ||
+          !VALID_TASK_STATUSES.has(body.status as PersonalTaskStatus))
+      ) {
+        return jsonNoStore({ error: 'Invalid "status" value.', code: "invalid_request" }, 400);
+      }
+      if (
+        body.cooldownMinutes !== undefined &&
+        (typeof body.cooldownMinutes !== "number" ||
+          !Number.isInteger(body.cooldownMinutes) ||
+          body.cooldownMinutes < 0)
+      ) {
+        return jsonNoStore(
+          {
+            error: 'Field "cooldownMinutes" must be a non-negative integer.',
+            code: "invalid_request",
+          },
+          400,
+        );
+      }
+      if (
+        body.keywords !== undefined &&
+        (!Array.isArray(body.keywords) || !body.keywords.every((k) => typeof k === "string"))
+      ) {
+        return jsonNoStore(
+          { error: 'Field "keywords" must be an array of strings.', code: "invalid_request" },
+          400,
+        );
+      }
+
+      const remindAtRes = parseOptionalIso(body.remindAt, "remindAt");
+      if (!remindAtRes.ok) {
+        return jsonNoStore({ error: remindAtRes.error, code: "invalid_request" }, 400);
+      }
+      const expiresAtRes = parseOptionalIso(body.expiresAt, "expiresAt");
+      if (!expiresAtRes.ok) {
+        return jsonNoStore({ error: expiresAtRes.error, code: "invalid_request" }, 400);
+      }
+      const nextRunAtRes = parseOptionalIso(body.nextRunAt, "nextRunAt");
+      if (!nextRunAtRes.ok) {
+        return jsonNoStore({ error: nextRunAtRes.error, code: "invalid_request" }, 400);
+      }
+
+      const patch: PersonalTaskPatchInput = {
+        ...(typeof body.source === "string" ? { source: body.source as PersonalTaskSource } : {}),
+        ...(body.sourceRef === null || typeof body.sourceRef === "string"
+          ? { sourceRef: body.sourceRef }
+          : {}),
+        ...(typeof body.title === "string" ? { title: body.title.trim() } : {}),
+        ...(typeof body.detail === "string" ? { detail: body.detail } : {}),
+        ...(typeof body.scope === "string" ? { scope: body.scope } : {}),
+        ...(Array.isArray(body.keywords) ? { keywords: body.keywords as Array<string> } : {}),
+        ...(typeof body.triggerMode === "string"
+          ? { triggerMode: body.triggerMode as PersonalTaskTriggerMode }
+          : {}),
+        ...(typeof body.actionKind === "string"
+          ? { actionKind: body.actionKind as PersonalTaskActionKind }
+          : {}),
+        ...(typeof body.priority === "string"
+          ? { priority: body.priority as WorkingPriority }
+          : {}),
+        ...(typeof body.status === "string" ? { status: body.status as PersonalTaskStatus } : {}),
+        ...(typeof body.reminded === "boolean" ? { reminded: body.reminded } : {}),
+        ...(remindAtRes.value !== undefined ? { remindAt: remindAtRes.value } : {}),
+        ...(expiresAtRes.value !== undefined ? { expiresAt: expiresAtRes.value } : {}),
+        ...(nextRunAtRes.value !== undefined ? { nextRunAt: nextRunAtRes.value } : {}),
+        ...(typeof body.cooldownMinutes === "number"
+          ? { cooldownMinutes: body.cooldownMinutes }
+          : {}),
+        ...(body.preparedBrief === null || typeof body.preparedBrief === "string"
+          ? { preparedBrief: body.preparedBrief }
+          : {}),
+        ...(body.detailPath === null || typeof body.detailPath === "string"
+          ? { detailPath: body.detailPath }
+          : {}),
+      };
+
+      return yield* memory.updateTask(id, patch).pipe(
+        Effect.map((task) =>
+          task === null
+            ? jsonNoStore({ error: "Task not found.", code: "not_found" }, 404)
+            : jsonNoStore({ task }),
+        ),
+        Effect.catch((error) =>
+          Effect.logWarning("Failed to patch personal task.", { id, error }).pipe(
+            Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
+          ),
+        ),
+      );
+    });
+
+    // Desktop renderer sends cross-origin requests; server CORS only permits GET/POST/OPTIONS.
+    // Expose POST alongside PATCH for browser/desktop compatibility.
+    const postTaskPatchRoute = HttpRouter.add("POST", `${ROUTE_PREFIX}/tasks/:id`, handlePatchTask);
+    const patchTaskRoute = HttpRouter.add("PATCH", `${ROUTE_PREFIX}/tasks/:id`, handlePatchTask);
 
     const triggerTaskRoute = HttpRouter.add(
       "POST",
@@ -981,12 +976,18 @@ export const layer = Layer.unwrap(
       );
     });
 
+    const postHeartbeatConfigRoute = HttpRouter.add(
+      "POST",
+      `${ROUTE_PREFIX}/heartbeat/config`,
+      handlePatchConfig,
+    );
     const patchHeartbeatConfigRoute = HttpRouter.add(
       "PATCH",
       `${ROUTE_PREFIX}/heartbeat/config`,
       handlePatchConfig,
     );
 
+    const postConfigRoute = HttpRouter.add("POST", `${ROUTE_PREFIX}/config`, handlePatchConfig);
     const patchConfigRoute = HttpRouter.add("PATCH", `${ROUTE_PREFIX}/config`, handlePatchConfig);
 
     const heartbeatStatsRoute = HttpRouter.add(
@@ -1233,57 +1234,56 @@ export const layer = Layer.unwrap(
       }),
     );
 
-    const patchModelRoute = HttpRouter.add(
-      "PATCH",
-      `${ROUTE_PREFIX}/model`,
-      Effect.gen(function* () {
-        yield* requireSessionWithScope(AuthOrchestrationOperateScope);
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
-        if (!isRecord(body) || !("modelSelection" in body)) {
+    const handlePatchModel = Effect.gen(function* () {
+      yield* requireSessionWithScope(AuthOrchestrationOperateScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
+      if (!isRecord(body) || !("modelSelection" in body)) {
+        return jsonNoStore(
+          {
+            error: 'Request body must include "modelSelection" (ModelSelection object or null).',
+            code: "invalid_request",
+          },
+          400,
+        );
+      }
+
+      let nextSelection: ModelSelection | null;
+      if (body.modelSelection === null) {
+        nextSelection = null;
+      } else {
+        const decoded = decodeModelSelectionOption(body.modelSelection);
+        if (Option.isNone(decoded)) {
           return jsonNoStore(
             {
-              error: 'Request body must include "modelSelection" (ModelSelection object or null).',
+              error: 'Field "modelSelection" must be a valid ModelSelection object or null.',
               code: "invalid_request",
             },
             400,
           );
         }
+        nextSelection = decoded.value;
+      }
 
-        let nextSelection: ModelSelection | null;
-        if (body.modelSelection === null) {
-          nextSelection = null;
-        } else {
-          const decoded = decodeModelSelectionOption(body.modelSelection);
-          if (Option.isNone(decoded)) {
-            return jsonNoStore(
-              {
-                error: 'Field "modelSelection" must be a valid ModelSelection object or null.',
-                code: "invalid_request",
-              },
-              400,
-            );
-          }
-          nextSelection = decoded.value;
-        }
+      return yield* memory
+        .updateState((state) => ({
+          ...state,
+          reflectionModelSelection: nextSelection,
+        }))
+        .pipe(
+          Effect.map((updated) =>
+            jsonNoStore({ modelSelection: updated.reflectionModelSelection ?? null }),
+          ),
+          Effect.catch((error) =>
+            Effect.logWarning("Failed to update personal model selection.", { error }).pipe(
+              Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
+            ),
+          ),
+        );
+    });
 
-        return yield* memory
-          .updateState((state) => ({
-            ...state,
-            reflectionModelSelection: nextSelection,
-          }))
-          .pipe(
-            Effect.map((updated) =>
-              jsonNoStore({ modelSelection: updated.reflectionModelSelection ?? null }),
-            ),
-            Effect.catch((error) =>
-              Effect.logWarning("Failed to update personal model selection.", { error }).pipe(
-                Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
-              ),
-            ),
-          );
-      }),
-    );
+    const postModelRoute = HttpRouter.add("POST", `${ROUTE_PREFIX}/model`, handlePatchModel);
+    const patchModelRoute = HttpRouter.add("PATCH", `${ROUTE_PREFIX}/model`, handlePatchModel);
 
     const runReflectionRoute = HttpRouter.add(
       "POST",
@@ -1715,172 +1715,186 @@ export const layer = Layer.unwrap(
       }),
     );
 
+    const handlePatchLesson = Effect.gen(function* () {
+      yield* requireSessionWithScope(AuthOrchestrationOperateScope);
+      const enabled = yield* memory.isEnabled();
+      if (!enabled) {
+        return jsonNoStore(
+          { error: "Personal Agent is disabled.", code: "personal_agent_disabled" },
+          409,
+        );
+      }
+
+      const params = yield* HttpRouter.params;
+      const id = params.id?.trim() ?? "";
+      if (id.length === 0) {
+        return jsonNoStore({ error: "Missing lesson id.", code: "invalid_request" }, 400);
+      }
+
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
+      if (!isRecord(body)) {
+        return jsonNoStore(
+          { error: "Request body must be a JSON object.", code: "invalid_request" },
+          400,
+        );
+      }
+
+      let title: string | undefined;
+      if (body.title !== undefined) {
+        if (typeof body.title !== "string" || body.title.trim().length === 0) {
+          return jsonNoStore(
+            { error: 'Field "title" must be a non-empty string.', code: "invalid_request" },
+            400,
+          );
+        }
+        title = body.title.trim();
+      }
+
+      let lessonBody: string | undefined;
+      if (body.body !== undefined) {
+        if (typeof body.body !== "string" || body.body.trim().length === 0) {
+          return jsonNoStore(
+            { error: 'Field "body" must be a non-empty string.', code: "invalid_request" },
+            400,
+          );
+        }
+        lessonBody = body.body.trim();
+      }
+
+      let scope: string | undefined;
+      if (body.scope !== undefined) {
+        if (typeof body.scope !== "string" || body.scope.trim().length === 0) {
+          return jsonNoStore(
+            { error: 'Field "scope" must be a non-empty string.', code: "invalid_request" },
+            400,
+          );
+        }
+        scope = body.scope.trim();
+      }
+
+      let keywords: Array<string> | undefined;
+      if (body.keywords !== undefined) {
+        if (!Array.isArray(body.keywords) || !body.keywords.every((k) => typeof k === "string")) {
+          return jsonNoStore(
+            { error: 'Field "keywords" must be an array of strings.', code: "invalid_request" },
+            400,
+          );
+        }
+        keywords = body.keywords.map((k) => k.trim()).filter((k) => k.length > 0);
+      }
+
+      let status: PersonalLessonStatus | undefined;
+      if (body.status !== undefined) {
+        if (
+          typeof body.status !== "string" ||
+          !VALID_LESSON_STATUSES.has(body.status as PersonalLessonStatus)
+        ) {
+          return jsonNoStore(
+            { error: 'Field "status" must be "active" or "archived".', code: "invalid_request" },
+            400,
+          );
+        }
+        status = body.status as PersonalLessonStatus;
+      }
+
+      if (
+        title === undefined &&
+        lessonBody === undefined &&
+        scope === undefined &&
+        keywords === undefined &&
+        status === undefined
+      ) {
+        return jsonNoStore(
+          {
+            error:
+              'Request body must specify at least one of "title", "body", "scope", "keywords", or "status".',
+            code: "invalid_request",
+          },
+          400,
+        );
+      }
+
+      const patch: PersonalLessonPatchInput = {
+        ...(title !== undefined ? { title } : {}),
+        ...(lessonBody !== undefined ? { body: lessonBody } : {}),
+        ...(scope !== undefined ? { scope } : {}),
+        ...(keywords !== undefined ? { keywords } : {}),
+        ...(status !== undefined ? { status } : {}),
+      };
+
+      return yield* memory.updateLesson(id, patch).pipe(
+        Effect.map((result) =>
+          result === null
+            ? jsonNoStore({ error: "Lesson not found.", code: "not_found" }, 404)
+            : jsonNoStore({
+                lesson: result.lesson,
+                updatedFiles: result.updatedFiles,
+                redactedCount: result.redactedCount,
+              }),
+        ),
+        Effect.catch((error) =>
+          Effect.logWarning("Failed to update personal lesson.", { id, error }).pipe(
+            Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
+          ),
+        ),
+      );
+    });
+
+    const postLessonPatchRoute = HttpRouter.add(
+      "POST",
+      `${ROUTE_PREFIX}/lessons/:id`,
+      handlePatchLesson,
+    );
     const patchLessonRoute = HttpRouter.add(
       "PATCH",
       `${ROUTE_PREFIX}/lessons/:id`,
-      Effect.gen(function* () {
-        yield* requireSessionWithScope(AuthOrchestrationOperateScope);
-        const enabled = yield* memory.isEnabled();
-        if (!enabled) {
-          return jsonNoStore(
-            { error: "Personal Agent is disabled.", code: "personal_agent_disabled" },
-            409,
-          );
-        }
-
-        const params = yield* HttpRouter.params;
-        const id = params.id?.trim() ?? "";
-        if (id.length === 0) {
-          return jsonNoStore({ error: "Missing lesson id.", code: "invalid_request" }, 400);
-        }
-
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
-        if (!isRecord(body)) {
-          return jsonNoStore(
-            { error: "Request body must be a JSON object.", code: "invalid_request" },
-            400,
-          );
-        }
-
-        let title: string | undefined;
-        if (body.title !== undefined) {
-          if (typeof body.title !== "string" || body.title.trim().length === 0) {
-            return jsonNoStore(
-              { error: 'Field "title" must be a non-empty string.', code: "invalid_request" },
-              400,
-            );
-          }
-          title = body.title.trim();
-        }
-
-        let lessonBody: string | undefined;
-        if (body.body !== undefined) {
-          if (typeof body.body !== "string" || body.body.trim().length === 0) {
-            return jsonNoStore(
-              { error: 'Field "body" must be a non-empty string.', code: "invalid_request" },
-              400,
-            );
-          }
-          lessonBody = body.body.trim();
-        }
-
-        let scope: string | undefined;
-        if (body.scope !== undefined) {
-          if (typeof body.scope !== "string" || body.scope.trim().length === 0) {
-            return jsonNoStore(
-              { error: 'Field "scope" must be a non-empty string.', code: "invalid_request" },
-              400,
-            );
-          }
-          scope = body.scope.trim();
-        }
-
-        let keywords: Array<string> | undefined;
-        if (body.keywords !== undefined) {
-          if (!Array.isArray(body.keywords) || !body.keywords.every((k) => typeof k === "string")) {
-            return jsonNoStore(
-              { error: 'Field "keywords" must be an array of strings.', code: "invalid_request" },
-              400,
-            );
-          }
-          keywords = body.keywords.map((k) => k.trim()).filter((k) => k.length > 0);
-        }
-
-        let status: PersonalLessonStatus | undefined;
-        if (body.status !== undefined) {
-          if (
-            typeof body.status !== "string" ||
-            !VALID_LESSON_STATUSES.has(body.status as PersonalLessonStatus)
-          ) {
-            return jsonNoStore(
-              { error: 'Field "status" must be "active" or "archived".', code: "invalid_request" },
-              400,
-            );
-          }
-          status = body.status as PersonalLessonStatus;
-        }
-
-        if (
-          title === undefined &&
-          lessonBody === undefined &&
-          scope === undefined &&
-          keywords === undefined &&
-          status === undefined
-        ) {
-          return jsonNoStore(
-            {
-              error:
-                'Request body must specify at least one of "title", "body", "scope", "keywords", or "status".',
-              code: "invalid_request",
-            },
-            400,
-          );
-        }
-
-        const patch: PersonalLessonPatchInput = {
-          ...(title !== undefined ? { title } : {}),
-          ...(lessonBody !== undefined ? { body: lessonBody } : {}),
-          ...(scope !== undefined ? { scope } : {}),
-          ...(keywords !== undefined ? { keywords } : {}),
-          ...(status !== undefined ? { status } : {}),
-        };
-
-        return yield* memory.updateLesson(id, patch).pipe(
-          Effect.map((result) =>
-            result === null
-              ? jsonNoStore({ error: "Lesson not found.", code: "not_found" }, 404)
-              : jsonNoStore({
-                  lesson: result.lesson,
-                  updatedFiles: result.updatedFiles,
-                  redactedCount: result.redactedCount,
-                }),
-          ),
-          Effect.catch((error) =>
-            Effect.logWarning("Failed to update personal lesson.", { id, error }).pipe(
-              Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
-            ),
-          ),
-        );
-      }),
+      handlePatchLesson,
     );
 
+    const handleDeleteLesson = Effect.gen(function* () {
+      yield* requireSessionWithScope(AuthOrchestrationOperateScope);
+      const enabled = yield* memory.isEnabled();
+      if (!enabled) {
+        return jsonNoStore(
+          { error: "Personal Agent is disabled.", code: "personal_agent_disabled" },
+          409,
+        );
+      }
+
+      const params = yield* HttpRouter.params;
+      const id = params.id?.trim() ?? "";
+      if (id.length === 0) {
+        return jsonNoStore({ error: "Missing lesson id.", code: "invalid_request" }, 400);
+      }
+
+      return yield* memory.deleteLesson(id).pipe(
+        Effect.map((result) =>
+          !result.deleted
+            ? jsonNoStore({ error: "Lesson not found.", code: "not_found" }, 404)
+            : jsonNoStore({
+                deleted: true,
+                id,
+                updatedFiles: result.updatedFiles,
+              }),
+        ),
+        Effect.catch((error) =>
+          Effect.logWarning("Failed to delete personal lesson.", { id, error }).pipe(
+            Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
+          ),
+        ),
+      );
+    });
+
+    const postDeleteLessonRoute = HttpRouter.add(
+      "POST",
+      `${ROUTE_PREFIX}/lessons/:id/delete`,
+      handleDeleteLesson,
+    );
     const deleteLessonRoute = HttpRouter.add(
       "DELETE",
       `${ROUTE_PREFIX}/lessons/:id`,
-      Effect.gen(function* () {
-        yield* requireSessionWithScope(AuthOrchestrationOperateScope);
-        const enabled = yield* memory.isEnabled();
-        if (!enabled) {
-          return jsonNoStore(
-            { error: "Personal Agent is disabled.", code: "personal_agent_disabled" },
-            409,
-          );
-        }
-
-        const params = yield* HttpRouter.params;
-        const id = params.id?.trim() ?? "";
-        if (id.length === 0) {
-          return jsonNoStore({ error: "Missing lesson id.", code: "invalid_request" }, 400);
-        }
-
-        return yield* memory.deleteLesson(id).pipe(
-          Effect.map((result) =>
-            !result.deleted
-              ? jsonNoStore({ error: "Lesson not found.", code: "not_found" }, 404)
-              : jsonNoStore({
-                  deleted: true,
-                  id,
-                  updatedFiles: result.updatedFiles,
-                }),
-          ),
-          Effect.catch((error) =>
-            Effect.logWarning("Failed to delete personal lesson.", { id, error }).pipe(
-              Effect.as(jsonNoStore({ error: error.message, code: "internal_error" }, 500)),
-            ),
-          ),
-        );
-      }),
+      handleDeleteLesson,
     );
 
     const listFeedbackRoute = HttpRouter.add(
@@ -2027,11 +2041,14 @@ export const layer = Layer.unwrap(
       mutateReminderRoute,
       listTasksRoute,
       upsertTaskRoute,
+      postTaskPatchRoute,
       patchTaskRoute,
       triggerTaskRoute,
       runHeartbeatRoute,
       getHeartbeatConfigRoute,
+      postHeartbeatConfigRoute,
       patchHeartbeatConfigRoute,
+      postConfigRoute,
       patchConfigRoute,
       heartbeatStatsRoute,
       listActivitiesRoute,
@@ -2039,13 +2056,16 @@ export const layer = Layer.unwrap(
       listFeedbackRoute,
       recordFeedbackRoute,
       getModelRoute,
+      postModelRoute,
       patchModelRoute,
       runReflectionRoute,
       addNoteRoute,
       listLessonsRoute,
       listLessonRecallsRoute,
       createLessonRoute,
+      postLessonPatchRoute,
       patchLessonRoute,
+      postDeleteLessonRoute,
       deleteLessonRoute,
     );
   }),
