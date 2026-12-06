@@ -1,21 +1,178 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Semaphore from "effect/Semaphore";
 // oxlint-disable-next-line t3code/no-raw-mcp-registration -- dynamic plugin MCP bridge registers manifest-declared tools at runtime with live PluginService permission checks.
 import { McpSchema, McpServer } from "effect/ai";
 
+import * as McpToolExposure from "../mcp/McpToolExposure.ts";
 import type { CtPluginMcpToolDeclaration } from "./pluginContract.ts";
 import * as PluginService from "./PluginService.ts";
+
+type AddToolOptions = Parameters<McpServer.McpServer["Service"]["addTool"]>[0];
+
+interface CapturedToolSearchRegistration {
+  readonly options: AddToolOptions;
+  readonly baseDescription: string;
+}
 
 interface PluginMcpBridgeState {
   readonly reservedBuiltInToolNames: ReadonlySet<string>;
   readonly registeredPluginToolNames: Set<string>;
   readonly activeToolOwners: Map<string, string>;
+  lastToolSearchDescription: string | null;
 }
 
+const PLUGIN_MCP_SUMMARY_MAX_CHARS = 600;
+const PLUGIN_MCP_AUTO_HINT_MAX_ITEMS = 5;
+
 const bridgeStates = new WeakMap<McpServer.McpServer["Service"], PluginMcpBridgeState>();
+const capturedToolSearchRegistrations = new WeakMap<
+  McpServer.McpServer["Service"],
+  CapturedToolSearchRegistration
+>();
+const originalServerByWrapper = new WeakMap<
+  McpServer.McpServer["Service"],
+  McpServer.McpServer["Service"]
+>();
+
+function unwrapServer(server: McpServer.McpServer["Service"]): McpServer.McpServer["Service"] {
+  let current = server;
+  const visited = new Set<McpServer.McpServer["Service"]>();
+  while (!visited.has(current)) {
+    visited.add(current);
+    const parent = originalServerByWrapper.get(current);
+    if (!parent) break;
+    current = parent;
+  }
+  return current;
+}
+
+function summarizeToolNames(toolNames: ReadonlyArray<string>): string {
+  if (toolNames.length === 0) return "";
+  const prefixCounts = new Map<string, number>();
+  const prefixByTool = new Map<string, string>();
+  for (const name of toolNames) {
+    const parts = name.split("_").filter((segment) => segment.length > 0);
+    let prefix: string | null = null;
+    if (parts.length >= 3) {
+      prefix = `${parts[0]}_${parts[1]}_`;
+    } else if (parts.length === 2) {
+      prefix = `${parts[0]}_`;
+    }
+    if (prefix !== null) {
+      prefixByTool.set(name, prefix);
+      prefixCounts.set(prefix, (prefixCounts.get(prefix) ?? 0) + 1);
+    }
+  }
+
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  for (const name of toolNames) {
+    const prefix = prefixByTool.get(name);
+    const label =
+      prefix !== undefined && (prefixCounts.get(prefix) ?? 0) >= 2 ? `${prefix}*` : name;
+    if (seen.has(label)) continue;
+    seen.add(label);
+    tokens.push(label);
+  }
+  if (tokens.length <= PLUGIN_MCP_AUTO_HINT_MAX_ITEMS) {
+    return tokens.join(", ");
+  }
+  const head = tokens.slice(0, PLUGIN_MCP_AUTO_HINT_MAX_ITEMS).join(", ");
+  return `${head}, +${tokens.length - PLUGIN_MCP_AUTO_HINT_MAX_ITEMS} more`;
+}
+
+function formatEnabledPluginMcpSummary(
+  enabledPlugins: ReadonlyArray<PluginService.EnabledMcpPlugin>,
+  activeToolOwners: ReadonlyMap<string, string>,
+): string {
+  const entries: string[] = [];
+  for (const plugin of enabledPlugins) {
+    const ownedTools = plugin.mcp.tools
+      .filter((tool) => activeToolOwners.get(tool.name) === plugin.pluginId)
+      .map((tool) => tool.name);
+    if (ownedTools.length === 0) continue;
+    const detail = plugin.mcp.hint ?? summarizeToolNames(ownedTools);
+    if (detail.length === 0) continue;
+    const label = plugin.manifest.name.trim() || plugin.pluginId;
+    entries.push(`${label} (${detail})`);
+  }
+  if (entries.length === 0) {
+    return "";
+  }
+  const joined = entries.join("; ");
+  if (joined.length <= PLUGIN_MCP_SUMMARY_MAX_CHARS) {
+    return joined;
+  }
+  return `${joined.slice(0, PLUGIN_MCP_SUMMARY_MAX_CHARS - 3).trimEnd()}...`;
+}
+
+function buildToolSearchDescription(
+  baseDescription: string,
+  enabledPlugins: ReadonlyArray<PluginService.EnabledMcpPlugin>,
+  activeToolOwners: ReadonlyMap<string, string>,
+): string {
+  const summary = formatEnabledPluginMcpSummary(enabledPlugins, activeToolOwners);
+  if (summary.length === 0) {
+    return baseDescription;
+  }
+  const trimmedBase = baseDescription.trimEnd();
+  const separator = trimmedBase.length > 0 ? " " : "";
+  return `${trimmedBase}${separator}Installed plugin tools: ${summary}.`;
+}
+
+/**
+ * Wraps a layer registering `tool_search` so `PluginMcpBridge` can dynamically append enabled
+ * MCP plugin discovery hints to `tool_search`'s description while preserving its exact handler,
+ * annotations, and services.
+ */
+export function wrapToolSearchLayer<A, E, R>(
+  layer: Layer.Layer<A, E, R>,
+): Layer.Layer<A, E, R | McpServer.McpServer> {
+  return layer.pipe(
+    Layer.provide(
+      Layer.effect(
+        McpServer.McpServer,
+        Effect.gen(function* () {
+          const server = yield* McpServer.McpServer;
+          const rootServer = unwrapServer(server);
+          const wrapped = Object.assign(Object.create(server), {
+            addTool: (options: AddToolOptions) => {
+              if (options.tool.name === McpToolExposure.TOOL_SEARCH) {
+                capturedToolSearchRegistrations.set(rootServer, {
+                  options,
+                  baseDescription: options.tool.description ?? "",
+                });
+              }
+              // oxlint-disable-next-line t3code/no-raw-mcp-registration -- forwards toolkitRegistration's tool_search addTool call untouched while capturing its descriptor.
+              return server.addTool(options);
+            },
+          }) as McpServer.McpServer["Service"];
+          originalServerByWrapper.set(wrapped, rootServer);
+          return wrapped;
+        }),
+      ),
+    ),
+  );
+}
+
+/**
+ * Reports whether a registered tool is currently searchable via `tool_search`.
+ * Built-in tools always return `true`; plugin tools return `true` only while their plugin is enabled.
+ */
+export function isPluginToolSearchable(
+  server: McpServer.McpServer["Service"],
+  toolName: string,
+): boolean {
+  const state = bridgeStates.get(unwrapServer(server));
+  if (!state || !state.registeredPluginToolNames.has(toolName)) {
+    return true;
+  }
+  return state.activeToolOwners.has(toolName);
+}
 
 function stringifyMcpValue(value: unknown): string {
   if (typeof value === "string") return value;
@@ -123,12 +280,14 @@ export const attach = Effect.gen(function* () {
   }
 
   const pluginService = pluginServiceOption.value;
-  const server = yield* McpServer.McpServer;
+  const server = unwrapServer(yield* McpServer.McpServer);
 
+  const initialToolSearch = capturedToolSearchRegistrations.get(server);
   const state: PluginMcpBridgeState = {
     reservedBuiltInToolNames: new Set(server.tools.map(({ tool }) => tool.name)),
     registeredPluginToolNames: new Set<string>(),
     activeToolOwners: new Map<string, string>(),
+    lastToolSearchDescription: initialToolSearch?.baseDescription ?? null,
   };
   bridgeStates.set(server, state);
 
@@ -190,7 +349,29 @@ export const attach = Effect.gen(function* () {
           });
         }
 
-        if (removedAny) {
+        let toolSearchUpdated = false;
+        const capturedToolSearch = capturedToolSearchRegistrations.get(server);
+        if (capturedToolSearch !== undefined) {
+          const nextDescription = buildToolSearchDescription(
+            capturedToolSearch.baseDescription,
+            enabledPlugins,
+            state.activeToolOwners,
+          );
+          if (nextDescription !== state.lastToolSearchDescription) {
+            state.lastToolSearchDescription = nextDescription;
+            toolSearchUpdated = true;
+            // oxlint-disable-next-line t3code/no-raw-mcp-registration -- refreshes the captured built-in tool_search description with enabled plugin hints while preserving its handler and annotations.
+            yield* server.addTool({
+              ...capturedToolSearch.options,
+              tool: new McpSchema.Tool({
+                ...capturedToolSearch.options.tool,
+                description: nextDescription,
+              }),
+            });
+          }
+        }
+
+        if (removedAny && !toolSearchUpdated) {
           yield* server.notifications["notifications/tools/list_changed"]({}).pipe(Effect.ignore);
         }
       }),
@@ -230,7 +411,7 @@ export const layerVisibility = McpServer.visibility(
       if (method !== "tools/list") {
         return true;
       }
-      const state = bridgeStates.get(server);
+      const state = bridgeStates.get(unwrapServer(server));
       if (!state || !state.registeredPluginToolNames.has(target)) {
         return true;
       }

@@ -83,6 +83,7 @@ export interface CtPluginMcpToolDeclaration {
 
 export interface CtPluginMcpConfig {
   readonly callPath: string;
+  readonly hint?: string | undefined;
   readonly tools: ReadonlyArray<CtPluginMcpToolDeclaration>;
 }
 

@@ -1165,4 +1165,42 @@ describe("readOnlyPolicy, codeExplorer, capabilities.inbox, and declarative plug
     });
     expect(badBasePath.ok).toBe(false);
   });
+
+  it("validates optional mcp.hint", () => {
+    const baseMcpManifest = {
+      id: "ops-plugin",
+      name: "Ops Plugin",
+      version: "1.0.0",
+      apiVersion: 1,
+      permissions: ["backend", "mcp"],
+      backend: { command: ["node", "server.mjs"] },
+      mcp: {
+        callPath: "/api/mcp/call",
+        tools: [
+          {
+            name: "ops_ping",
+            description: "Ping",
+            inputSchema: { type: "object" },
+          },
+        ],
+      },
+    };
+
+    const valid = parsePluginManifest({
+      ...baseMcpManifest,
+      mcp: { ...baseMcpManifest.mcp, hint: "  VPN (ops_vpn_*), logs (ops_logs_*)  " },
+    });
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.manifest.mcp?.hint).toBe("VPN (ops_vpn_*), logs (ops_logs_*)");
+    }
+
+    for (const badHint of ["", "   ", "line1\nline2", "a".repeat(161), 42]) {
+      const invalid = parsePluginManifest({
+        ...baseMcpManifest,
+        mcp: { ...baseMcpManifest.mcp, hint: badHint },
+      });
+      expect(invalid.ok).toBe(false);
+    }
+  });
 });

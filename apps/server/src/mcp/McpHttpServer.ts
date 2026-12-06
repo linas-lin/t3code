@@ -1695,7 +1695,9 @@ const layerToolExposure = Layer.effect(
           name: tool.name,
           description: tool.description ?? "",
           inputSchema: tool.inputSchema,
-          isEnabled: () => isToolRegistrationEnabled(annotations),
+          isEnabled: () =>
+            isToolRegistrationEnabled(annotations) &&
+            PluginMcpBridge.isPluginToolSearchable(server, tool.name),
         })),
       () => server.notifications["notifications/tools/list_changed"]({}),
     );
@@ -1930,7 +1932,11 @@ export const layerMilestoneEvents = Layer.effectDiscard(
 );
 
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents).pipe(
+  Layer.mergeAll(
+    layerTools,
+    PluginMcpBridge.wrapToolSearchLayer(layerToolSearch),
+    layerMilestoneEvents,
+  ).pipe(
     Layer.tap(() => PluginMcpBridge.attach),
     Layer.merge(PluginMcpBridge.layerVisibility),
     Layer.provide(ToolFailures.layer),

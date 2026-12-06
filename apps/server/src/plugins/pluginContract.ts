@@ -145,6 +145,7 @@ export interface CtPluginMcpToolDeclaration {
 
 export interface CtPluginMcpConfig {
   readonly callPath: string;
+  readonly hint?: string | undefined;
   readonly tools: ReadonlyArray<CtPluginMcpToolDeclaration>;
 }
 
@@ -1234,6 +1235,7 @@ const CODE_EXPLORER_MARKER_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 const CODE_EXPLORER_MAX_ORIGIN_LABEL = 40;
 const CODE_EXPLORER_MAX_ROOT_WARNING = 200;
 const DEFAULT_INBOX_CAPABILITY_BASE_PATH = "/api/items";
+const PLUGIN_MCP_MAX_HINT_LENGTH = 160;
 
 function parseReadOnlyPolicyConfig(
   raw: unknown,
@@ -1864,6 +1866,21 @@ function parsePluginMcpConfig(
   if (!callPathCheck.ok) {
     return { ok: false, error: callPathCheck.error };
   }
+  let hint: string | undefined;
+  if (raw.hint !== undefined) {
+    if (
+      typeof raw.hint !== "string" ||
+      CONTROL_CHAR_PATTERN.test(raw.hint) ||
+      raw.hint.trim().length === 0 ||
+      raw.hint.trim().length > PLUGIN_MCP_MAX_HINT_LENGTH
+    ) {
+      return {
+        ok: false,
+        error: `Manifest field 'mcp.hint' must be a single-line non-empty string of at most ${PLUGIN_MCP_MAX_HINT_LENGTH} characters.`,
+      };
+    }
+    hint = raw.hint.trim();
+  }
   if (!Array.isArray(raw.tools) || raw.tools.length === 0) {
     return {
       ok: false,
@@ -1951,6 +1968,7 @@ function parsePluginMcpConfig(
     ok: true,
     mcp: {
       callPath: callPathCheck.path,
+      ...(hint !== undefined ? { hint } : {}),
       tools,
     },
   };

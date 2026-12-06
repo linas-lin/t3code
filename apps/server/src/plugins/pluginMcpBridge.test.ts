@@ -6,6 +6,7 @@ import { HttpRouter } from "effect/http";
 import { McpProtocol, McpSchema, McpServer } from "effect/ai";
 import { describe, expect } from "vite-plus/test";
 
+import * as McpToolExposure from "../mcp/McpToolExposure.ts";
 import { PluginError, type CtPluginManifest } from "./pluginContract.ts";
 import * as PluginMcpBridge from "./pluginMcpBridge.ts";
 import * as PluginService from "./PluginService.ts";
@@ -486,5 +487,151 @@ describe("pluginMcpBridge", () => {
         expect(disabledTools).not.toContain("vis_tool");
       }),
     ),
+  );
+
+  it.live(
+    "dynamically enriches tool_search description with enabled MCP plugins, restores on disable, and filters disabled plugin tools from tool_search",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fake = makeFakePluginService([]);
+          const baseDescription = "Find T3 Code tools you do not have yet.";
+
+          const toolSearchRegistration = PluginMcpBridge.wrapToolSearchLayer(
+            Layer.effectDiscard(
+              Effect.gen(function* () {
+                const server = yield* McpServer.McpServer;
+                // oxlint-disable-next-line t3code/no-raw-mcp-registration -- test fixture simulates built-in tool_search registration on an isolated in-memory McpServer.
+                yield* server.addTool({
+                  tool: new McpSchema.Tool({
+                    name: McpToolExposure.TOOL_SEARCH,
+                    description: baseDescription,
+                    inputSchema: { type: "object", properties: { query: { type: "string" } } },
+                  }),
+                  annotations: Context.empty(),
+                  handle: () =>
+                    Effect.succeed(
+                      new McpSchema.CallToolResult({
+                        isError: false,
+                        content: [{ type: "text", text: "search-handler-ok" }],
+                      }),
+                    ),
+                });
+              }),
+            ),
+          );
+
+          yield* Effect.gen(function* () {
+            const server = yield* McpServer.McpServer;
+            const exposure = McpToolExposure.make(
+              () =>
+                server.tools.map(({ tool }) => ({
+                  name: tool.name,
+                  description: tool.description ?? "",
+                  inputSchema: tool.inputSchema,
+                  isEnabled: () => PluginMcpBridge.isPluginToolSearchable(server, tool.name),
+                })),
+              () => Effect.void,
+            );
+
+            yield* PluginMcpBridge.attach.pipe(
+              Effect.provideService(PluginService.PluginService, fake.service),
+            );
+
+            // With no MCP plugins enabled, tool_search description is untouched.
+            expect(
+              server.tools.find(({ tool }) => tool.name === McpToolExposure.TOOL_SEARCH)?.tool
+                .description,
+            ).toBe(baseDescription);
+
+            // Enable two MCP plugins: one with explicit mcp.hint, one auto-summarized from tool prefixes.
+            const opsManifest = makeManifest({
+              id: "ct-ops",
+              name: "CT Ops",
+              mcp: {
+                callPath: "/api/mcp/call",
+                hint: "VPN (ct_vpn_*), SQL/Mongo (query_data_*)",
+                tools: [
+                  {
+                    name: "query_data_run",
+                    description: "Run read-only MySQL or MongoDB query",
+                    inputSchema: { type: "object" },
+                    readOnly: true,
+                  },
+                ],
+              },
+            });
+            const slackManifest = makeManifest({
+              id: "ct-slack-relay",
+              name: "Slack Relay",
+              mcp: {
+                callPath: "/api/mcp/call",
+                tools: [
+                  {
+                    name: "ct_slack_channels",
+                    description: "List Slack channels",
+                    inputSchema: { type: "object" },
+                    readOnly: true,
+                  },
+                  {
+                    name: "ct_slack_post",
+                    description: "Post message to Slack",
+                    inputSchema: { type: "object" },
+                  },
+                ],
+              },
+            });
+
+            fake.setEnabledPlugins([
+              { pluginId: "ct-ops", manifest: opsManifest, mcp: opsManifest.mcp! },
+              { pluginId: "ct-slack-relay", manifest: slackManifest, mcp: slackManifest.mcp! },
+            ]);
+
+            yield* Effect.promise(() =>
+              expect
+                .poll(
+                  () =>
+                    server.tools.find(({ tool }) => tool.name === McpToolExposure.TOOL_SEARCH)?.tool
+                      .description,
+                  { timeout: 2_000, interval: 20 },
+                )
+                .toBe(
+                  `${baseDescription} Installed plugin tools: CT Ops (VPN (ct_vpn_*), SQL/Mongo (query_data_*)); Slack Relay (ct_slack_*).`,
+                ),
+            );
+
+            // Original tool_search handler remains intact after dynamic description update.
+            const searchCallResult = yield* server
+              .callTool({ name: McpToolExposure.TOOL_SEARCH, arguments: { query: "ops" } })
+              .pipe(Effect.provideService(McpSchema.McpServerClient, testClient));
+            expect(searchCallResult.isError).toBe(false);
+            expect(searchCallResult.content).toEqual([{ type: "text", text: "search-handler-ok" }]);
+
+            // Enabled plugin tools are searchable via McpToolExposure.
+            const foundWhileEnabled = yield* exposure.search("sess-1", "query_data", {
+              mode: "deferred-proxy",
+            });
+            expect(foundWhileEnabled.map((t) => t.name)).toContain("query_data_run");
+
+            // Disabling all MCP plugins restores exact original tool_search description and hides plugin tools from search.
+            fake.setEnabledPlugins([]);
+            yield* Effect.promise(() =>
+              expect
+                .poll(
+                  () =>
+                    server.tools.find(({ tool }) => tool.name === McpToolExposure.TOOL_SEARCH)?.tool
+                      .description,
+                  { timeout: 2_000, interval: 20 },
+                )
+                .toBe(baseDescription),
+            );
+
+            const foundWhileDisabled = yield* exposure.search("sess-1", "query_data", {
+              mode: "deferred-proxy",
+            });
+            expect(foundWhileDisabled).toEqual([]);
+          }).pipe(Effect.provide(toolSearchRegistration));
+        }),
+      ).pipe(Effect.provide(McpServer.McpServer.layer)),
   );
 });
