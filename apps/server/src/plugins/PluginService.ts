@@ -2299,28 +2299,33 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
     if (candidates.length === 0) {
       return null;
     }
-    candidates.sort(
-      (left, right) =>
-        left.record.installedAt.localeCompare(right.record.installedAt) ||
-        left.record.id.localeCompare(right.record.id),
-    );
-    const chosen = candidates[0]!;
-    const endpoint = yield* ensureBackendReady(chosen.record.id).pipe(
-      Effect.catch((error) =>
-        Effect.logDebug(
-          `Capability "${capability}" backend unavailable on plugin "${chosen.record.id}".`,
-          { pluginId: chosen.record.id, error: error.message },
-        ).pipe(Effect.as(null)),
-      ),
-    );
-    if (endpoint === null) {
-      return null;
+    candidates.sort((left, right) => {
+      if (left.record.installedAt !== right.record.installedAt) {
+        return left.record.installedAt < right.record.installedAt ? -1 : 1;
+      }
+      if (left.record.id !== right.record.id) {
+        return left.record.id < right.record.id ? -1 : 1;
+      }
+      return 0;
+    });
+    for (const candidate of candidates) {
+      const endpoint = yield* ensureBackendReady(candidate.record.id).pipe(
+        Effect.catch((error) =>
+          Effect.logDebug(
+            `Capability "${capability}" backend unavailable on plugin "${candidate.record.id}".`,
+            { pluginId: candidate.record.id, error: error.message },
+          ).pipe(Effect.as(null)),
+        ),
+      );
+      if (endpoint !== null) {
+        return {
+          pluginId: candidate.record.id,
+          endpoint,
+          basePath: candidate.basePath,
+        };
+      }
     }
-    return {
-      pluginId: chosen.record.id,
-      endpoint,
-      basePath: chosen.basePath,
-    };
+    return null;
   });
 
   const verifyHostCallback: PluginServiceShape["verifyHostCallback"] = Effect.fn(
@@ -2393,7 +2398,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
         manifestCache.get(record.id) ?? (yield* readManifestFromDisk(record.rootDir, record.id));
       manifestCache.set(record.id, cached);
       const manifest = cached.manifest;
-      if (manifest?.mcp && manifest.permissions?.includes("mcp")) {
+      if (manifest?.backend && manifest.mcp && manifest.permissions?.includes("mcp")) {
         enabled.push({
           pluginId: record.id,
           manifest,

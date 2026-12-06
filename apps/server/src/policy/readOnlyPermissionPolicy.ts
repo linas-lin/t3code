@@ -68,15 +68,16 @@ function matchesCompiledPolicy(
     return cached;
   }
 
-  let matched = false;
+  let matched = true;
   for (const marker of policy.markers) {
     try {
-      if (NodeFS.statSync(NodePath.join(resolvedCwd, marker)).isFile()) {
-        matched = true;
+      if (!NodeFS.statSync(NodePath.join(resolvedCwd, marker)).isFile()) {
+        matched = false;
         break;
       }
     } catch {
-      // ignore missing marker
+      matched = false;
+      break;
     }
   }
 
@@ -176,7 +177,29 @@ const SAFE_GIT_BRANCH_FLAGS = new Set([
   "--color",
 ]);
 
-const SAFE_STDERR_REDIRECT_TOKENS = new Set(["2>&1", "2>/dev/null"]);
+const SAFE_GIT_FETCH_BOOL_FLAGS = new Set([
+  "--all",
+  "--dry-run",
+  "-n",
+  "--no-tags",
+  "--tags",
+  "-t",
+  "--quiet",
+  "-q",
+  "--verbose",
+  "-v",
+  "--porcelain",
+  "--progress",
+  "--no-progress",
+  "--ipv4",
+  "-4",
+  "--ipv6",
+  "-6",
+]);
+
+const SAFE_GIT_FETCH_VALUE_FLAGS = new Set(["--depth"]);
+
+const SAFE_GIT_CAT_FILE_FLAGS = new Set(["-t", "-s", "-e", "-p"]);
 
 const BASE_SENSITIVE_PATH_PATTERNS: ReadonlyArray<RegExp> = [
   /(?:^|[/\\])\.env(?:\.[^/\\]*)?$/i,
@@ -189,6 +212,40 @@ const BASE_SENSITIVE_PATH_PATTERNS: ReadonlyArray<RegExp> = [
   /(?:^|[/\\])keychain/i,
 ];
 
+const BASE_SENSITIVE_GLOB_PATTERNS: ReadonlyArray<RegExp> = [
+  /(?:^|[/\\])\*?\.env[^/\\]*$/i,
+  /(?:^|[/\\])[^/\\]*secrets?[^/\\]*(?:[/\\]|$)/i,
+  /(?:^|[/\\])[^/\\]*\.ssh[^/\\]*(?:[/\\]|$)/i,
+  /(?:^|[/\\])[^/\\]*id_(?:rsa|ed25519|ecdsa)[^/\\]*$/i,
+  /(?:^|[/\\])[^/\\]*credentials?[^/\\]*(?:[/\\]|$)/i,
+  /(?:^|[/\\])[^/\\]*\.netrc[^/\\]*$/i,
+  /(?:^|[/\\])[^/\\]*\.aws[^/\\]*(?:[/\\]|$)/i,
+  /(?:^|[/\\])[^/\\]*keychain[^/\\]*$/i,
+];
+
+const BASE_SENSITIVE_LITERALS: ReadonlyArray<string> = [
+  ".env",
+  ".env.local",
+  ".env.production",
+  ".env.development",
+  "secrets",
+  "secret",
+  ".ssh",
+  "id_rsa",
+  "id_ed25519",
+  "id_ecdsa",
+  "credentials",
+  "credentials.json",
+  ".netrc",
+  ".aws",
+  "keychain",
+];
+
+interface SensitivePathCheckContext {
+  readonly extraPatterns: ReadonlyArray<RegExp>;
+  readonly extraLiterals: ReadonlyArray<string>;
+}
+
 function normalizeRelativeScriptPath(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.startsWith("/") || trimmed.includes("\\")) return null;
@@ -197,30 +254,233 @@ function normalizeRelativeScriptPath(raw: string): string | null {
   return withoutDotPrefix;
 }
 
-function collectExtraSensitivePathPatterns(
+function collectSensitivePathContext(
   policies: ReadonlyArray<CompiledReadOnlyPolicy>,
-): ReadonlyArray<RegExp> {
-  const extra: RegExp[] = [];
+): SensitivePathCheckContext {
+  const extraPatterns: RegExp[] = [];
+  const extraLiterals: string[] = [];
   for (const policy of policies) {
     for (const pattern of policy.sensitivePathPatterns) {
-      extra.push(pattern);
+      extraPatterns.push(pattern);
+    }
+    for (const name of policy.sensitivePathNames) {
+      extraLiterals.push(name);
     }
   }
-  return extra;
+  return { extraPatterns, extraLiterals };
 }
 
-function hasSensitivePathArg(
-  args: ReadonlyArray<string>,
-  extraPatterns: ReadonlyArray<RegExp>,
+function compileSingleSegmentGlob(segment: string): RegExp | null {
+  if (segment.length > 128) return null;
+  let pattern = "^";
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i]!;
+    if (ch === "*") {
+      pattern += "[^/\\\\]*";
+      continue;
+    }
+    if (ch === "?") {
+      pattern += "[^/\\\\]";
+      continue;
+    }
+    if (ch === "[") {
+      const closeIdx = segment.indexOf("]", i + 1);
+      if (closeIdx === -1) return null;
+      const body = segment.slice(i + 1, closeIdx);
+      if (!body || body.includes("[") || body.includes("\\")) return null;
+      const negated = body.startsWith("!") || body.startsWith("^");
+      const inner = negated ? body.slice(1) : body;
+      if (!inner) return null;
+      const safeInner = inner.replace(/[\\\]-]/g, (m) => (m === "-" ? "-" : `\\${m}`));
+      pattern += `[${negated ? "^" : ""}${safeInner}]`;
+      i = closeIdx;
+      continue;
+    }
+    pattern += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  pattern += "$";
+  try {
+    return new RegExp(pattern, "i");
+  } catch {
+    return null;
+  }
+}
+
+const SENSITIVE_GLOB_KEYWORDS = [
+  "credential",
+  "secret",
+  "id_rsa",
+  "id_ed25519",
+  "id_ecdsa",
+  "id_dsa",
+  "kubeconfig",
+  "git-credentials",
+  "authorized_keys",
+  "known_hosts",
+  ".pem",
+  ".p12",
+  ".pfx",
+  ".key",
+] as const;
+
+function parseGlobCharAtoms(segment: string): Array<RegExp | string | null> | null {
+  const atoms: Array<RegExp | string | null> = [];
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i]!;
+    if (ch === "*") {
+      atoms.push(null);
+      continue;
+    }
+    if (ch === "?") {
+      atoms.push(/^.$/);
+      continue;
+    }
+    if (ch === "[") {
+      let end = i + 1;
+      if (end < segment.length && (segment[end] === "!" || segment[end] === "^")) end += 1;
+      if (end < segment.length && segment[end] === "]") end += 1;
+      while (end < segment.length && segment[end] !== "]") end += 1;
+      if (end >= segment.length) {
+        return null;
+      }
+      let inner = segment.slice(i + 1, end);
+      if (inner.startsWith("!")) {
+        inner = `^${inner.slice(1)}`;
+      }
+      try {
+        atoms.push(new RegExp(`^[${inner}]$`, "i"));
+      } catch {
+        return null;
+      }
+      i = end;
+      continue;
+    }
+    atoms.push(ch.toLowerCase());
+  }
+  return atoms;
+}
+
+function globSegmentContainsKeyword(segment: string, keywords: ReadonlyArray<string>): boolean {
+  const atoms = parseGlobCharAtoms(segment);
+  if (atoms === null) return true;
+  for (const rawKeyword of keywords) {
+    const keyword = rawKeyword.toLowerCase();
+    if (keyword.length < 4 || keyword.length > atoms.length) continue;
+    for (let start = 0; start <= atoms.length - keyword.length; start += 1) {
+      let matched = true;
+      for (let k = 0; k < keyword.length; k += 1) {
+        const atom = atoms[start + k];
+        if (atom === undefined || atom === null) {
+          matched = false;
+          break;
+        }
+        if (typeof atom === "string") {
+          if (atom !== keyword[k]) {
+            matched = false;
+            break;
+          }
+        } else if (!atom.test(keyword[k]!)) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) return true;
+    }
+  }
+  return false;
+}
+
+function globSegmentMatchesSensitive(
+  segment: string,
+  extraLiterals: ReadonlyArray<string>,
 ): boolean {
+  if (!/[*?[\]]/.test(segment)) return false;
+  // Block any dotfile/dotdir glob probe (e.g. `.env*`, `.e*.qa`, `.en?`, `.[c]onfig`) while keeping normal globs like `*.ts` allowed.
+  if (segment.startsWith(".")) {
+    return true;
+  }
+  const regex = compileSingleSegmentGlob(segment);
+  if (regex === null) {
+    return true;
+  }
+  for (const literal of BASE_SENSITIVE_LITERALS) {
+    if (regex.test(literal)) return true;
+  }
+  for (const literal of extraLiterals) {
+    if (regex.test(literal)) return true;
+  }
+  // Also catch bracket/single-char wildcard smuggling on variable-suffix paths (e.g. `[c]redentials.yaml`, `[ij]d_rsa_prod`).
+  if (
+    /[?[\]]/.test(segment) &&
+    globSegmentContainsKeyword(segment, [...SENSITIVE_GLOB_KEYWORDS, ...extraLiterals])
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isSensitivePathCandidate(candidate: string, ctx: SensitivePathCheckContext): boolean {
+  if (!candidate) return false;
+  for (const pattern of BASE_SENSITIVE_PATH_PATTERNS) {
+    if (pattern.test(candidate)) return true;
+  }
+  for (const pattern of ctx.extraPatterns) {
+    if (pattern.test(candidate)) return true;
+  }
+  if (/[*?[\]]/.test(candidate)) {
+    for (const pattern of BASE_SENSITIVE_GLOB_PATTERNS) {
+      if (pattern.test(candidate)) return true;
+    }
+    const stripped = candidate.replace(/[*?]/g, "");
+    if (stripped) {
+      for (const pattern of ctx.extraPatterns) {
+        if (pattern.test(stripped)) return true;
+      }
+    }
+    for (const segment of candidate.split(/[/\\]+/)) {
+      if (segment && globSegmentMatchesSensitive(segment, ctx.extraLiterals)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasSensitivePathArg(args: ReadonlyArray<string>, ctx: SensitivePathCheckContext): boolean {
   for (const arg of args) {
     const trimmed = arg.trim();
     if (!trimmed) continue;
-    for (const pattern of BASE_SENSITIVE_PATH_PATTERNS) {
-      if (pattern.test(trimmed)) return true;
+    if (isSensitivePathCandidate(trimmed, ctx)) return true;
+    // Attached single or bundled short-flag value (e.g. `grep -f.env`, `rg -.f.env`, `rg -0f.config/foo.json`)
+    if (trimmed.startsWith("-") && !trimmed.startsWith("--") && trimmed.length > 2) {
+      for (let offset = 2; offset < trimmed.length; offset += 1) {
+        const prev = trimmed[offset - 1]!;
+        if (prev === "/" || prev === "\\" || prev === "=" || prev === ":") break;
+        if (isSensitivePathCandidate(trimmed.slice(offset), ctx)) {
+          return true;
+        }
+      }
     }
-    for (const pattern of extraPatterns) {
-      if (pattern.test(trimmed)) return true;
+    const firstEq = trimmed.indexOf("=");
+    if (firstEq !== -1) {
+      if (isSensitivePathCandidate(trimmed.slice(firstEq + 1), ctx)) {
+        return true;
+      }
+      const lastEq = trimmed.lastIndexOf("=");
+      if (lastEq > firstEq && isSensitivePathCandidate(trimmed.slice(lastEq + 1), ctx)) {
+        return true;
+      }
+    }
+    // Git object rev:path syntax (e.g. `git show HEAD:.env`, `HEAD:.config/secret`)
+    const firstColon = trimmed.indexOf(":");
+    if (firstColon !== -1) {
+      if (isSensitivePathCandidate(trimmed.slice(firstColon + 1), ctx)) {
+        return true;
+      }
+      const lastColon = trimmed.lastIndexOf(":");
+      if (lastColon > firstColon && isSensitivePathCandidate(trimmed.slice(lastColon + 1), ctx)) {
+        return true;
+      }
     }
   }
   return false;
@@ -234,61 +494,110 @@ function stripSafeSingleQuotedHeredocs(command: string): string | null {
   if (!command.includes("<<")) return command;
   const lines = command.split("\n");
   const outLines: Array<string> = [];
+  let inSingle = false;
+  let inDouble = false;
+  let hasToken = false;
+  let continuedLine = false;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? "";
+    const startedInQuote = inSingle || inDouble;
+    if ((startedInQuote || continuedLine) && line.includes("<<")) {
+      return null;
+    }
+    if (!continuedLine && !startedInQuote) {
+      hasToken = false;
+    }
     const pendingTags: Array<{ readonly tag: string; readonly stripTabs: boolean }> = [];
     let rebuilt = "";
-    let inSingle = false;
-    let inDouble = false;
+    let trailingEscape = false;
 
     for (let j = 0; j < line.length; j += 1) {
       const ch = line[j]!;
       if (inSingle) {
         rebuilt += ch;
+        hasToken = true;
         if (ch === "'") inSingle = false;
         continue;
       }
       if (inDouble) {
         rebuilt += ch;
-        if (ch === "\\" && j + 1 < line.length) {
-          rebuilt += line[j + 1]!;
-          j += 1;
+        hasToken = true;
+        if (ch === "\\") {
+          if (j + 1 < line.length) {
+            rebuilt += line[j + 1]!;
+            j += 1;
+          } else {
+            trailingEscape = true;
+          }
+        } else if (ch === "`" || ch === "$") {
+          return null;
         } else if (ch === '"') {
           inDouble = false;
         }
         continue;
       }
-      if (ch === "\\" && j + 1 < line.length) {
-        rebuilt += ch + line[j + 1]!;
-        j += 1;
+      if (ch === "\\") {
+        if (j + 1 < line.length) {
+          rebuilt += ch + line[j + 1]!;
+          hasToken = true;
+          j += 1;
+        } else {
+          trailingEscape = true;
+          rebuilt += ch;
+        }
         continue;
       }
       if (ch === "'") {
         inSingle = true;
+        hasToken = true;
         rebuilt += ch;
         continue;
       }
       if (ch === '"') {
         inDouble = true;
+        hasToken = true;
+        rebuilt += ch;
+        continue;
+      }
+      if (ch === "#" && !hasToken) {
+        rebuilt += line.slice(j);
+        break;
+      }
+      if (ch === "`" || ch === "$" || ch === "(" || ch === ")" || ch === "{" || ch === "}") {
+        return null;
+      }
+      if (ch === " " || ch === "\t" || ch === ";" || ch === "|" || ch === "&") {
+        hasToken = false;
         rebuilt += ch;
         continue;
       }
       if (ch === "<" && line[j + 1] === "<") {
-        // Reject here-strings (`<<<`) and any non-single-quoted heredoc (`<<EOF`, `<<"EOF"`).
+        if (j > 0 && /[0-9]/.test(line[j - 1]!)) {
+          return null;
+        }
+        // Reject here-strings (`<<<`), non-POSIX whitespace, trailing adjacent tokens (`<<'EOF'x`),
+        // and any non-single-quoted heredoc (`<<EOF`, `<<"EOF"`).
         const rest = line.slice(j);
-        const match = /^<<(-?)\s*'([A-Za-z0-9_-]+)'/.exec(rest);
+        const match = /^<<(-?)[ \t]*'([A-Za-z0-9_-]+)'(?=$|[ \t;|&])/.exec(rest);
         if (!match || !match[2]) {
           return null;
         }
         pendingTags.push({ tag: match[2], stripTabs: match[1] === "-" });
         rebuilt += " ";
+        hasToken = false;
         j += match[0].length - 1;
         continue;
       }
+      hasToken = true;
       rebuilt += ch;
     }
 
+    if (pendingTags.length > 0 && (inSingle || inDouble || trailingEscape)) {
+      return null;
+    }
+
+    continuedLine = trailingEscape;
     outLines.push(rebuilt);
 
     for (const pending of pendingTags) {
@@ -306,6 +615,7 @@ function stripSafeSingleQuotedHeredocs(command: string): string | null {
     }
   }
 
+  if (inSingle || inDouble) return null;
   return outLines.join("\n");
 }
 
@@ -315,8 +625,11 @@ function stripSafeSingleQuotedHeredocs(command: string): string | null {
  * unclosed quotes, and file redirections (other than literal `2>&1` and `2>/dev/null`).
  */
 function parseSafeShellSegments(rawCommand: string): ReadonlyArray<ReadonlyArray<string>> | null {
-  const normalized = rawCommand.replace(/\r\n/g, "\n").trim();
-  if (!normalized || normalized.includes("\r")) return null;
+  // Reject any CR (`\r`) BEFORE trimming/normalization so `\<CR><LF>` cannot be treated as a
+  // line continuation here while POSIX shells execute the second line as a separate command.
+  if (rawCommand.includes("\r")) return null;
+  const normalized = rawCommand.trim();
+  if (!normalized) return null;
 
   const withoutHeredocs = stripSafeSingleQuotedHeredocs(normalized);
   if (withoutHeredocs === null) return null;
@@ -360,13 +673,22 @@ function parseSafeShellSegments(rawCommand: string): ReadonlyArray<ReadonlyArray
 
     if (inDouble) {
       if (ch === "\\" && next !== undefined) {
-        // Keep escaped characters literal inside double quotes
-        currentToken += next;
+        if (next === "\n") {
+          // POSIX double-quoted line continuation removes both `\` and `\n`.
+          i += 1;
+          continue;
+        }
+        // POSIX double-quoted backslash escapes only `$`, `` ` ``, `"`, and `\`.
+        if (next === "$" || next === "`" || next === '"' || next === "\\") {
+          currentToken += next;
+        } else {
+          currentToken += ch + next;
+        }
         hasToken = true;
         i += 1;
         continue;
       }
-      if (ch === "`" || (ch === "$" && next === "(")) {
+      if (ch === "`" || ch === "$") {
         return null;
       }
       if (ch === '"') {
@@ -401,28 +723,36 @@ function parseSafeShellSegments(rawCommand: string): ReadonlyArray<ReadonlyArray
       continue;
     }
 
-    // Reject command/process substitution, subshells, brace groups
-    if (ch === "`" || ch === "(" || ch === ")" || ch === "{" || ch === "}") {
-      return null;
+    // Skip POSIX shell comments starting at word boundary so `# '` cannot swallow subsequent lines.
+    if (ch === "#" && !hasToken) {
+      while (i < withoutHeredocs.length && withoutHeredocs[i] !== "\n") {
+        i += 1;
+      }
+      if (i < withoutHeredocs.length && withoutHeredocs[i] === "\n") {
+        flushSegment();
+      }
+      continue;
     }
-    if (ch === "$" && next === "(") {
+
+    // Reject command/process substitution, ANSI-C quoting (`$'...'`), parameter expansion (`$VAR`),
+    // subshells, and brace groups.
+    if (ch === "`" || ch === "$" || ch === "(" || ch === ")" || ch === "{" || ch === "}") {
       return null;
     }
 
-    // Allow only exact safe stderr redirections (`2>&1`, `2>/dev/null`) as standalone tokens
+    // Allow only exact safe stderr redirections (`2>&1`, `2>/dev/null`) as unquoted standalone tokens.
+    // Skip them during lexing so quoted literal args like `'2>&1'` remain intact as real argv tokens.
     if (!hasToken && ch === "2" && next === ">") {
       if (withoutHeredocs.startsWith("2>&1", i)) {
         const after = withoutHeredocs[i + 4];
-        if (after === undefined || /[\s;|&]/.test(after)) {
-          currentSegment.push("2>&1");
+        if (after === undefined || /[ \t\n;|&]/.test(after)) {
           i += 3;
           continue;
         }
       }
       if (withoutHeredocs.startsWith("2>/dev/null", i)) {
         const after = withoutHeredocs[i + 11];
-        if (after === undefined || /[\s;|&]/.test(after)) {
-          currentSegment.push("2>/dev/null");
+        if (after === undefined || /[ \t\n;|&]/.test(after)) {
           i += 10;
           continue;
         }
@@ -471,39 +801,228 @@ function parseSafeShellSegments(rawCommand: string): ReadonlyArray<ReadonlyArray
   return segments.length > 0 ? segments : null;
 }
 
+const SAFE_SED_LONG_FLAGS = new Set(["--quiet", "--silent", "--regexp-extended", "--posix"]);
+
 function isSafeSedSegment(
   args: ReadonlyArray<string>,
-  extraSensitivePatterns: ReadonlyArray<RegExp>,
+  sensitiveCtx: SensitivePathCheckContext,
 ): boolean {
-  if (hasSensitivePathArg(args, extraSensitivePatterns)) return false;
+  if (hasSensitivePathArg(args, sensitiveCtx)) return false;
   let hasQuietPrintFlag = false;
-  for (const arg of args) {
-    if (
-      arg === "-i" ||
-      arg.startsWith("-i") ||
-      arg === "--in-place" ||
-      arg.startsWith("--in-place=")
-    ) {
+  let afterDoubleDash = false;
+  const expressions: string[] = [];
+  const positionalArgs: string[] = [];
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (!afterDoubleDash && arg === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && arg.startsWith("--")) {
+      if (arg === "--quiet" || arg === "--silent") {
+        hasQuietPrintFlag = true;
+        continue;
+      }
+      if (SAFE_SED_LONG_FLAGS.has(arg)) {
+        continue;
+      }
+      if (arg === "--expression") {
+        const expr = args[i + 1];
+        if (expr === undefined) return false;
+        expressions.push(expr);
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith("--expression=")) {
+        expressions.push(arg.slice("--expression=".length));
+        continue;
+      }
+      // Strict allowlist: reject unknown or abbreviated GNU sed long options (e.g. `--in-p`, `--exp=`, `--fi=`).
       return false;
     }
-    if (arg === "-f" || arg === "--file" || arg.startsWith("--file=")) {
+    if (!afterDoubleDash && arg.startsWith("-") && arg.length > 1) {
+      for (let k = 1; k < arg.length; k += 1) {
+        const ch = arg[k]!;
+        if (ch === "n") {
+          hasQuietPrintFlag = true;
+          continue;
+        }
+        if (ch === "E" || ch === "r") {
+          continue;
+        }
+        if (ch === "e") {
+          const attached = arg.slice(k + 1);
+          if (attached.length > 0) {
+            expressions.push(attached);
+          } else {
+            const expr = args[i + 1];
+            if (expr === undefined) return false;
+            expressions.push(expr);
+            i += 1;
+          }
+          break;
+        }
+        // Strict allowlist: reject BSD `-I`, `-i`, `-f`, and any unknown short flag.
+        return false;
+      }
+      continue;
+    }
+    positionalArgs.push(arg);
+  }
+
+  if (!hasQuietPrintFlag) return false;
+  if (expressions.length === 0) {
+    const firstPositional = positionalArgs[0];
+    if (firstPositional === undefined) return false;
+    expressions.push(firstPositional);
+  }
+  // Disallow sed write commands (`w` / `W`) or execute (`e`) in every expression.
+  return expressions.every((expr) => /^[0-9$,\s;p!=q]+$/.test(expr));
+}
+
+const SAFE_SORT_LONG_FLAGS = new Set([
+  "--reverse",
+  "--numeric-sort",
+  "--general-numeric-sort",
+  "--human-numeric-sort",
+  "--month-sort",
+  "--version-sort",
+  "--unique",
+  "--ignore-case",
+  "--ignore-leading-blanks",
+  "--dictionary-order",
+  "--ignore-nonprinting",
+  "--stable",
+  "--zero-terminated",
+  "--check",
+]);
+
+const SAFE_SORT_LONG_VALUE_FLAGS = new Set(["--key", "--field-separator"]);
+const SAFE_SORT_SHORT_FLAGS = new Set([
+  "b",
+  "c",
+  "C",
+  "d",
+  "f",
+  "g",
+  "h",
+  "i",
+  "M",
+  "n",
+  "r",
+  "R",
+  "s",
+  "u",
+  "V",
+  "z",
+]);
+
+function isSafeSortArgs(args: ReadonlyArray<string>): boolean {
+  let afterDoubleDash = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (!afterDoubleDash && arg === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && arg.startsWith("--")) {
+      if (SAFE_SORT_LONG_FLAGS.has(arg)) continue;
+      if (SAFE_SORT_LONG_VALUE_FLAGS.has(arg)) {
+        if (i + 1 >= args.length) return false;
+        i += 1;
+        continue;
+      }
+      const eqIdx = arg.indexOf("=");
+      if (eqIdx > 0 && SAFE_SORT_LONG_VALUE_FLAGS.has(arg.slice(0, eqIdx))) {
+        continue;
+      }
+      // Strict allowlist: blocks `--compress-program`, `--out*`, `--output*`, `--files0-from*`, etc.
       return false;
     }
-    if (arg === "-n" || arg === "--quiet" || arg === "--silent") {
-      hasQuietPrintFlag = true;
+    if (!afterDoubleDash && arg.startsWith("-") && arg.length > 1) {
+      for (let k = 1; k < arg.length; k += 1) {
+        const ch = arg[k]!;
+        if (SAFE_SORT_SHORT_FLAGS.has(ch)) continue;
+        if (ch === "k" || ch === "t") {
+          if (k + 1 < arg.length) {
+            break;
+          }
+          if (i + 1 >= args.length) return false;
+          i += 1;
+          break;
+        }
+        // Blocks `-o`, `-T`, `-S`, and any other unallowlisted short flag.
+        return false;
+      }
     }
   }
-  if (!hasQuietPrintFlag) return false;
-  // Disallow sed write commands (`w` / `W`) or execute (`e`) in expressions
-  const nonFlagArgs = args.filter((a) => !a.startsWith("-"));
-  if (nonFlagArgs.length === 0) return false;
-  const scriptExpr = nonFlagArgs[0] ?? "";
-  return /^[0-9$,\s;p!=q]+$/.test(scriptExpr);
+  return true;
+}
+
+const DISALLOWED_GIT_LONG_PREFIXES = [
+  "--ou",
+  "--op",
+  "--upload",
+  "--ext-",
+  "--textc",
+  "--exec",
+  "--receive-pack",
+  "--config",
+  "--git-dir",
+  "--work-tree",
+  "--filter",
+  "--stdin",
+] as const;
+
+function isSafeGitFetchArgs(rest: ReadonlyArray<string>): boolean {
+  for (let i = 0; i < rest.length; i += 1) {
+    const token = rest[i]!;
+    if (token.startsWith("--")) {
+      if (SAFE_GIT_FETCH_BOOL_FLAGS.has(token)) continue;
+      if (SAFE_GIT_FETCH_VALUE_FLAGS.has(token)) {
+        const val = rest[i + 1];
+        if (!val || !/^[1-9][0-9]*$/.test(val)) return false;
+        i += 1;
+        continue;
+      }
+      const eqIdx = token.indexOf("=");
+      if (
+        eqIdx > 0 &&
+        SAFE_GIT_FETCH_VALUE_FLAGS.has(token.slice(0, eqIdx)) &&
+        /^[1-9][0-9]*$/.test(token.slice(eqIdx + 1))
+      ) {
+        continue;
+      }
+      // Strict allowlist: blocks `--stdin`, `--upload-pack`, `--force`, `--prune*`, `--set-upstream`, `--refmap`, etc.
+      return false;
+    }
+    if (token.startsWith("-")) {
+      if (SAFE_GIT_FETCH_BOOL_FLAGS.has(token)) continue;
+      return false;
+    }
+    // Block `src:dst` refspecs and `ext::...` remote helper URLs.
+    if (token.includes(":")) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isSafeGitCatFileArgs(rest: ReadonlyArray<string>): boolean {
+  for (const token of rest) {
+    if (token.startsWith("-")) {
+      if (SAFE_GIT_CAT_FILE_FLAGS.has(token)) continue;
+      // Strict allowlist: blocks `--batch*`, `--filters`, `--textconv`, `--buffer`, etc.
+      return false;
+    }
+  }
+  return true;
 }
 
 function isSafeGitSegment(
   args: ReadonlyArray<string>,
-  extraSensitivePatterns: ReadonlyArray<RegExp>,
+  sensitiveCtx: SensitivePathCheckContext,
 ): boolean {
   if (args.length === 0) return false;
   let idx = 0;
@@ -512,7 +1031,7 @@ function isSafeGitSegment(
     const token = args[idx]!;
     if (token === "-C") {
       const dir = args[idx + 1];
-      if (!dir || dir.includes("..") || hasSensitivePathArg([dir], extraSensitivePatterns)) {
+      if (!dir || dir.includes("..") || hasSensitivePathArg([dir], sensitiveCtx)) {
         return false;
       }
       idx += 2;
@@ -530,29 +1049,75 @@ function isSafeGitSegment(
   const subcommand = args[idx];
   if (!subcommand) return false;
   const rest = args.slice(idx + 1);
-  if (hasSensitivePathArg(rest, extraSensitivePatterns)) return false;
+  if (hasSensitivePathArg(rest, sensitiveCtx)) return false;
 
   if (subcommand === "branch") {
     return rest.every((token) => SAFE_GIT_BRANCH_FLAGS.has(token));
   }
 
+  if (subcommand === "fetch") {
+    return isSafeGitFetchArgs(rest);
+  }
+
+  if (subcommand === "cat-file") {
+    return isSafeGitCatFileArgs(rest);
+  }
+
   if (!READ_ONLY_GIT_SUBCOMMANDS.has(subcommand)) return false;
 
-  // Guard against `git diff --output=...` or `git show --output=...` writing files
+  // Guard against file-writing, orderfile, pager, upload-pack, external diff/grep/textconv, and
+  // abbreviated git long options across ALL arguments (never stopping early at `--` in case a
+  // preceding value-taking option like `git grep -e` consumed `--`).
   for (const token of rest) {
-    if (token === "--output" || token.startsWith("--output=")) return false;
+    if (token.startsWith("--")) {
+      const eqIdx = token.indexOf("=");
+      const flagName = (eqIdx === -1 ? token : token.slice(0, eqIdx)).toLowerCase();
+      if (DISALLOWED_GIT_LONG_PREFIXES.some((prefix) => flagName.startsWith(prefix))) {
+        return false;
+      }
+      continue;
+    }
+    if (token.startsWith("-") && token.length > 1) {
+      const flags = token.slice(1);
+      if (flags.includes("O")) return false;
+    }
   }
   return true;
+}
+
+function hasDisallowedFlag(
+  rest: ReadonlyArray<string>,
+  disallowedFlags: ReadonlyArray<string>,
+): boolean {
+  if (disallowedFlags.length === 0) return false;
+  // Scan all arguments without stopping at `--` so a value-taking flag consuming `--`
+  // cannot smuggle a disallowed flag past the check.
+  for (const token of rest) {
+    if (!token.startsWith("-") || token === "-" || token === "--") continue;
+    const isLong = token.startsWith("--");
+    for (const flag of disallowedFlags) {
+      if (token === flag || token.startsWith(`${flag}=`)) {
+        return true;
+      }
+      if (!isLong && flag.length === 2 && flag.startsWith("-") && !flag.startsWith("--")) {
+        if (token.slice(1).includes(flag[1]!)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function matchesScriptRule(
   rule: CompiledReadOnlyScriptRule,
   normalizedScript: string,
   rest: ReadonlyArray<string>,
-  extraSensitivePatterns: ReadonlyArray<RegExp>,
+  sensitiveCtx: SensitivePathCheckContext,
 ): boolean {
   if (rule.path !== normalizedScript) return false;
-  if (hasSensitivePathArg(rest, extraSensitivePatterns)) return false;
+  if (hasSensitivePathArg(rest, sensitiveCtx)) return false;
+  if (hasDisallowedFlag(rest, rule.disallowedFlags)) return false;
 
   for (const seq of rule.exactArgSequences) {
     if (rest.length === seq.length && seq.every((token, index) => rest[index] === token)) {
@@ -591,14 +1156,14 @@ function matchesPolicyScriptSegment(
   runtime: CompiledReadOnlyScriptRule["runtime"],
   scriptArg: string,
   rest: ReadonlyArray<string>,
-  extraSensitivePatterns: ReadonlyArray<RegExp>,
+  sensitiveCtx: SensitivePathCheckContext,
 ): boolean {
   const normalizedScript = normalizeRelativeScriptPath(scriptArg);
   if (!normalizedScript) return false;
   for (const policy of policies) {
     for (const rule of policy.scripts) {
       if (rule.runtime !== runtime) continue;
-      if (matchesScriptRule(rule, normalizedScript, rest, extraSensitivePatterns)) {
+      if (matchesScriptRule(rule, normalizedScript, rest, sensitiveCtx)) {
         return true;
       }
     }
@@ -606,13 +1171,47 @@ function matchesPolicyScriptSegment(
   return false;
 }
 
+const DISALLOWED_JQ_LONG_PREFIXES = [
+  "--in-place",
+  "--library-path",
+  "--from-file",
+  "--rawfile",
+  "--slurpfile",
+  "--argfile",
+] as const;
+
+function isSafeJqArgs(args: ReadonlyArray<string>): boolean {
+  for (const arg of args) {
+    if (arg.startsWith("--")) {
+      const eqIdx = arg.indexOf("=");
+      const flagName = (eqIdx === -1 ? arg : arg.slice(0, eqIdx)).toLowerCase();
+      if (
+        DISALLOWED_JQ_LONG_PREFIXES.some(
+          (prefix) => flagName === prefix || flagName.startsWith(`${prefix}`),
+        )
+      ) {
+        return false;
+      }
+    } else if (arg.startsWith("-") && arg.length > 1) {
+      // Block `-i` (in-place), `-L` (library search path), and `-f` (filter file, e.g. `/dev/stdin`).
+      if (/[iLf]/.test(arg.slice(1))) {
+        return false;
+      }
+    }
+    // Block jq module imports (`import`/`include`) that load arbitrary `.json` files and `env`/`$ENV` process env dumps.
+    if (/(?<![.\w$])(?:import|include|env)\b/.test(arg) || /\$ENV\b/.test(arg)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isSafeReadOnlySegment(
-  rawTokens: ReadonlyArray<string>,
+  tokens: ReadonlyArray<string>,
   matchedPolicies: ReadonlyArray<CompiledReadOnlyPolicy>,
   allowBuiltInReadOnlyCommands: boolean,
-  extraSensitivePatterns: ReadonlyArray<RegExp>,
+  sensitiveCtx: SensitivePathCheckContext,
 ): boolean {
-  const tokens = rawTokens.filter((token) => !SAFE_STDERR_REDIRECT_TOKENS.has(token));
   if (tokens.length === 0) return false;
 
   const cmd = tokens[0]!;
@@ -628,7 +1227,7 @@ function isSafeReadOnlySegment(
       "node",
       scriptArg,
       args.slice(1),
-      extraSensitivePatterns,
+      sensitiveCtx,
     );
   }
 
@@ -640,7 +1239,7 @@ function isSafeReadOnlySegment(
       "python",
       scriptArg,
       args.slice(1),
-      extraSensitivePatterns,
+      sensitiveCtx,
     );
   }
 
@@ -652,13 +1251,14 @@ function isSafeReadOnlySegment(
       "shell",
       scriptArg,
       args.slice(1),
-      extraSensitivePatterns,
+      sensitiveCtx,
     );
   }
 
   if (
     !cmd.startsWith("-") &&
-    matchesPolicyScriptSegment(matchedPolicies, "shell", cmd, args, extraSensitivePatterns)
+    cmd.includes("/") &&
+    matchesPolicyScriptSegment(matchedPolicies, "shell", cmd, args, sensitiveCtx)
   ) {
     return true;
   }
@@ -668,16 +1268,64 @@ function isSafeReadOnlySegment(
   }
 
   if (cmd === "git") {
-    return isSafeGitSegment(args, extraSensitivePatterns);
+    return isSafeGitSegment(args, sensitiveCtx);
   }
 
   if (cmd === "sed") {
-    return isSafeSedSegment(args, extraSensitivePatterns);
+    return isSafeSedSegment(args, sensitiveCtx);
   }
 
   if (SIMPLE_READ_ONLY_BINARIES.has(cmd)) {
-    if (cmd === "jq" && args.some((a) => a === "-i" || a === "--in-place")) return false;
-    return !hasSensitivePathArg(args, extraSensitivePatterns);
+    if (hasSensitivePathArg(args, sensitiveCtx)) return false;
+    if (cmd === "printf") {
+      // Block bash builtin `printf -v VAR ...` which can overwrite exported env vars like PATH.
+      const firstArg = args[0];
+      if (firstArg && firstArg.startsWith("-") && firstArg !== "--") {
+        return false;
+      }
+    }
+    if (cmd === "jq") {
+      if (!isSafeJqArgs(args)) return false;
+    }
+    if (cmd === "rg") {
+      // Scan all args without stopping at `--` so value-taking flags like `-e --` cannot smuggle `--pre`.
+      for (const arg of args) {
+        if (arg === "--pre" || arg.startsWith("--pre=")) return false;
+      }
+    }
+    if (cmd === "sort") {
+      if (!isSafeSortArgs(args)) return false;
+    }
+    if (cmd === "uniq") {
+      let positionalCount = 0;
+      let afterDoubleDash = false;
+      for (let i = 0; i < args.length; i += 1) {
+        const arg = args[i]!;
+        // On macOS/BSD getopt, any argument after the first positional operand is an output file path,
+        // even if it starts with `-` (e.g. `uniq - -pwned.txt` writes `./-pwned.txt`).
+        if (positionalCount >= 1) {
+          return false;
+        }
+        if (!afterDoubleDash && arg === "--") {
+          afterDoubleDash = true;
+          continue;
+        }
+        if (!afterDoubleDash && arg.startsWith("-") && arg !== "-") {
+          if (
+            arg === "--skip-fields" ||
+            arg === "--skip-chars" ||
+            arg === "--check-chars" ||
+            (!arg.startsWith("--") && /^-[^-]*[fsw]$/.test(arg))
+          ) {
+            if (i + 1 >= args.length) return false;
+            i += 1;
+          }
+          continue;
+        }
+        positionalCount += 1;
+      }
+    }
+    return true;
   }
 
   return false;
@@ -702,15 +1350,10 @@ export function isSafeReadOnlyCommand(
   const allowBuiltInReadOnlyCommands = matchedPolicies.some(
     (policy) => policy.allowBuiltInReadOnlyCommands,
   );
-  const extraSensitivePatterns = collectExtraSensitivePathPatterns(matchedPolicies);
+  const sensitiveCtx = collectSensitivePathContext(matchedPolicies);
 
   return segments.every((segment) =>
-    isSafeReadOnlySegment(
-      segment,
-      matchedPolicies,
-      allowBuiltInReadOnlyCommands,
-      extraSensitivePatterns,
-    ),
+    isSafeReadOnlySegment(segment, matchedPolicies, allowBuiltInReadOnlyCommands, sensitiveCtx),
   );
 }
 
@@ -838,17 +1481,33 @@ function isSafeReadOnlyAcpMcpRequest(
   const rest = ANTIGRAVITY_DIRECT_MCP_TITLE.exec(title)?.groups?.rest;
   if (!rest) return false;
   const lowerRest = rest.toLowerCase();
-  for (const server of snapshot.knownMcpServers) {
+  const matchedPolicies = resolveMatchedPolicies(cwd, snapshot);
+  const candidateServerSet = new Set<string>(["t3-code"]);
+  for (const policy of matchedPolicies) {
+    for (const rule of policy.mcpTools) {
+      for (const server of rule.servers) {
+        candidateServerSet.add(server);
+      }
+    }
+  }
+  const candidateServers = [...candidateServerSet].toSorted(
+    (left, right) => right.length - left.length || left.localeCompare(right),
+  );
+  for (const server of candidateServers) {
     if (!lowerRest.startsWith(`${server}_`)) continue;
     const tool = rest.slice(server.length + 1);
     if (tool.length === 0 || !/^[A-Za-z0-9_]+$/.test(tool)) {
-      return false;
+      continue;
     }
-    return isSafeReadOnlyMcpTool(server, tool, {
-      cwd,
-      snapshot,
-      toolInput: rawInput,
-    });
+    if (
+      isSafeReadOnlyMcpTool(server, tool, {
+        cwd,
+        snapshot,
+        toolInput: rawInput,
+      })
+    ) {
+      return true;
+    }
   }
   return false;
 }

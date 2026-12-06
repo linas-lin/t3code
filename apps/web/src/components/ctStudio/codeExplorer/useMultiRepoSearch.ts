@@ -124,18 +124,18 @@ function collectMatchedPluginRoots(
   }> = [];
 
   for (const col of activeCollections) {
-    if (col.matchBoundWorkspace && col.boundWorkspaceRoot) {
+    if (col.matchBoundWorkspace && col.boundWorkspaceRoot && localEnvironmentId) {
       const matchedProject = projects.find(
-        (project) => normalizeRepoCwd(project.workspaceRoot) === col.boundWorkspaceRoot,
+        (project) =>
+          project.environmentId === localEnvironmentId &&
+          normalizeRepoCwd(project.workspaceRoot) === col.boundWorkspaceRoot,
       );
       const environmentId = matchedProject?.environmentId ?? localEnvironmentId;
-      if (environmentId) {
-        roots.push({
-          environmentId,
-          rootCwd: col.boundWorkspaceRoot,
-          collection: col,
-        });
-      }
+      roots.push({
+        environmentId,
+        rootCwd: col.boundWorkspaceRoot,
+        collection: col,
+      });
     }
 
     if (col.markers.length > 0) {
@@ -185,6 +185,7 @@ export function useAvailableRepoScopes(enabled: boolean): {
   const [discoveringCount, setDiscoveringCount] = useState(0);
   const completedRootsRef = useRef<Set<string>>(new Set());
   const completedSubdirsRef = useRef<Set<string>>(new Set());
+  const prevEnabledRef = useRef(enabled);
 
   const activeCollections = collectActivePluginCollections(plugins);
   const matchedRoots = collectMatchedPluginRoots(
@@ -196,7 +197,15 @@ export function useAvailableRepoScopes(enabled: boolean): {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- discovers plugin-configured repo collections only when enabled plugins declare repoCollections
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      prevEnabledRef.current = false;
+      return;
+    }
+    if (!prevEnabledRef.current) {
+      completedRootsRef.current.clear();
+      completedSubdirsRef.current.clear();
+    }
+    prevEnabledRef.current = true;
     const effectCollections = collectActivePluginCollections(plugins);
     if (effectCollections.length === 0) return;
     const needsMarkerChecks = effectCollections.some((col) => col.markers.length > 0);
@@ -265,12 +274,8 @@ export function useAvailableRepoScopes(enabled: boolean): {
         },
         { signal: controller.signal },
       );
-      if (controller.signal.aborted) return null;
-      completedRootsRef.current.add(rootKey);
-      const names =
-        result._tag === "Success"
-          ? result.value.entries.map((entry) => basenameOfPath(entry.path)).filter(Boolean)
-          : [];
+      if (controller.signal.aborted || result._tag !== "Success") return null;
+      const names = result.value.entries.map((entry) => basenameOfPath(entry.path)).filter(Boolean);
       return { rootKey, names };
     });
 
@@ -282,11 +287,7 @@ export function useAvailableRepoScopes(enabled: boolean): {
         },
         { signal: controller.signal },
       );
-      if (controller.signal.aborted) return null;
-      completedSubdirsRef.current.add(scan.scanKey);
-      if (result._tag !== "Success") {
-        return { scanKey: scan.scanKey, entries: [] as SubdirRepoEntry[] };
-      }
+      if (controller.signal.aborted || result._tag !== "Success") return null;
       const entries: SubdirRepoEntry[] = [];
       for (const entry of result.value.entries) {
         if (entry.kind !== "directory") continue;
@@ -308,6 +309,9 @@ export function useAvailableRepoScopes(enabled: boolean): {
           (item): item is NonNullable<typeof item> => item !== null,
         );
         if (validRoots.length > 0) {
+          for (const item of validRoots) {
+            completedRootsRef.current.add(item.rootKey);
+          }
           setTopLevelNamesByRoot((current) => {
             const next = { ...current };
             for (const item of validRoots) {
@@ -321,6 +325,9 @@ export function useAvailableRepoScopes(enabled: boolean): {
           (item): item is NonNullable<typeof item> => item !== null,
         );
         if (validSubdirs.length > 0) {
+          for (const item of validSubdirs) {
+            completedSubdirsRef.current.add(item.scanKey);
+          }
           setSubdirEntriesByKey((current) => {
             const next = { ...current };
             for (const item of validSubdirs) {

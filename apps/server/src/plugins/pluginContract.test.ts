@@ -285,18 +285,32 @@ describe("pluginContract", () => {
     });
   });
 
-  it("rejects invalid mcp callPath, empty/oversized/duplicate/illegal tools, and bad schemas", () => {
+  it("rejects invalid mcp callPath, empty/oversized/duplicate/illegal tools, missing backend, and bad schemas", () => {
     const base = {
       id: "demo-mcp",
       name: "Demo MCP",
       version: "1.0.0",
       apiVersion: 1,
+      backend: { command: ["node", "server.mjs"] },
     };
     const validTool = {
       name: "demo_tool",
       description: "Valid tool",
       inputSchema: { type: "object", properties: {} },
     };
+
+    const missingBackend = parsePluginManifest({
+      id: "demo-mcp",
+      name: "Demo MCP",
+      version: "1.0.0",
+      apiVersion: 1,
+      permissions: ["mcp"],
+      mcp: { callPath: "/api/mcp/call", tools: [validTool] },
+    });
+    expect(missingBackend.ok).toBe(false);
+    if (!missingBackend.ok) {
+      expect(missingBackend.error).toContain("backend");
+    }
 
     // Empty tools list
     expect(
@@ -897,6 +911,7 @@ describe("readOnlyPolicy, codeExplorer, capabilities.inbox, and declarative plug
               runtime: "node",
               path: ".agents/skills/query-data/scripts/cli.mjs",
               subcommands: ["profiles", "check", "profiles"],
+              disallowedFlags: ["--no-limit", "-x", "--no-limit"],
             },
             {
               runtime: "python",
@@ -957,6 +972,7 @@ describe("readOnlyPolicy, codeExplorer, capabilities.inbox, and declarative plug
           runtime: "node",
           path: ".agents/skills/query-data/scripts/cli.mjs",
           subcommands: ["profiles", "check"],
+          disallowedFlags: ["--no-limit", "-x"],
         },
         {
           runtime: "python",
@@ -1046,6 +1062,46 @@ describe("readOnlyPolicy, codeExplorer, capabilities.inbox, and declarative plug
           mcpTools: [{ servers: ["atlassian"] }],
         },
         "tools",
+      ],
+      [
+        {
+          workspace: { matchBoundWorkspace: true },
+          scripts: [
+            {
+              runtime: "node",
+              path: "scripts/cli.mjs",
+              disallowedFlags: ["not-a-flag"],
+            },
+          ],
+        },
+        "disallowedFlags[0]",
+      ],
+      [
+        {
+          workspace: { matchBoundWorkspace: true },
+          scripts: [
+            {
+              runtime: "node",
+              path: "scripts/cli.mjs",
+              disallowedFlags: Array.from({ length: 33 }, (_, idx) => `--flag-${idx}`),
+            },
+          ],
+        },
+        "disallowedFlags",
+      ],
+      [
+        {
+          workspace: { matchBoundWorkspace: true },
+          mcpTools: [{ servers: ["t3-code"], tools: ["read_something"] }],
+        },
+        "reserved host server",
+      ],
+      [
+        {
+          workspace: { matchBoundWorkspace: true },
+          mcpTools: [{ servers: ["T3-Code_extra"], tools: ["read_something"] }],
+        },
+        "reserved host server",
       ],
       [
         {

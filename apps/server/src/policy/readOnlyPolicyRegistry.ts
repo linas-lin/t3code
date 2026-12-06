@@ -1,8 +1,68 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { TOOL_CALL, TOOL_SEARCH } from "../mcp/McpToolExposure.ts";
 import type { CtPluginManifest, CtPluginReadOnlyScriptRuntime } from "../plugins/pluginContract.ts";
+
+const PERSONAL_BUILTIN_T3_TOOL_NAMES = [
+  "personal_memory_search",
+  "personal_memory_note",
+  "personal_lesson_update",
+  "personal_working_update",
+  "personal_thread_privacy",
+  "personal_reflect_now",
+  "personal_tasks_list",
+  "personal_task_upsert",
+  "personal_heartbeat_stats",
+  "personal_task_trigger",
+  "personal_feedback_summary",
+] as const;
+
+export const RESERVED_BUILTIN_T3_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...T3_MCP_TOOL_NAMES,
+  ...PERSONAL_BUILTIN_T3_TOOL_NAMES,
+  TOOL_CALL,
+  TOOL_SEARCH,
+  "t3_feedback",
+]);
+
+const runtimeReservedBuiltInT3ToolNames = new Set<string>();
+
+export function registerReservedBuiltInMcpTools(names: Iterable<string>): void {
+  let added = false;
+  for (const name of names) {
+    if (name.length > 0 && !runtimeReservedBuiltInT3ToolNames.has(name)) {
+      runtimeReservedBuiltInT3ToolNames.add(name);
+      added = true;
+    }
+  }
+  if (!added || currentSnapshot.pluginReadOnlyMcpTools.size === 0) {
+    return;
+  }
+  const hasOverlap = Array.from(currentSnapshot.pluginReadOnlyMcpTools).some((tool) =>
+    runtimeReservedBuiltInT3ToolNames.has(tool),
+  );
+  if (!hasOverlap) {
+    return;
+  }
+  const filteredTools = new Set(
+    Array.from(currentSnapshot.pluginReadOnlyMcpTools).filter(
+      (tool) => !isReservedBuiltInT3ToolName(tool),
+    ),
+  );
+  snapshotVersionSeq += 1;
+  currentSnapshot = {
+    version: snapshotVersionSeq,
+    policies: currentSnapshot.policies,
+    pluginReadOnlyMcpTools: filteredTools,
+  };
+}
+
+function isReservedBuiltInT3ToolName(name: string): boolean {
+  return RESERVED_BUILTIN_T3_TOOL_NAMES.has(name) || runtimeReservedBuiltInT3ToolNames.has(name);
+}
 
 export interface ReadOnlyPolicySourceRecord {
   readonly id: string;
@@ -16,6 +76,7 @@ export interface CompiledReadOnlyScriptRule {
   readonly path: string;
   readonly subcommands: ReadonlySet<string> | null;
   readonly leadingValueFlags: ReadonlySet<string>;
+  readonly disallowedFlags: ReadonlyArray<string>;
   readonly exactArgSequences: ReadonlyArray<ReadonlyArray<string>>;
 }
 
@@ -34,6 +95,7 @@ export interface CompiledReadOnlyPolicy {
   readonly allowBuiltInReadOnlyCommands: boolean;
   readonly scripts: ReadonlyArray<CompiledReadOnlyScriptRule>;
   readonly mcpTools: ReadonlyArray<CompiledReadOnlyMcpRule>;
+  readonly sensitivePathNames: ReadonlyArray<string>;
   readonly sensitivePathPatterns: ReadonlyArray<RegExp>;
 }
 
@@ -41,15 +103,12 @@ export interface ReadOnlyPolicySnapshot {
   readonly version: number;
   readonly policies: ReadonlyArray<CompiledReadOnlyPolicy>;
   readonly pluginReadOnlyMcpTools: ReadonlySet<string>;
-  /** Lowercased MCP server names sorted longest-first for unambiguous title prefix matching. */
-  readonly knownMcpServers: ReadonlyArray<string>;
 }
 
 export const EMPTY_READ_ONLY_POLICY_SNAPSHOT: ReadOnlyPolicySnapshot = {
   version: 0,
   policies: [],
   pluginReadOnlyMcpTools: new Set(),
-  knownMcpServers: ["t3-code"],
 };
 
 let snapshotVersionSeq = 0;
@@ -68,7 +127,10 @@ function compileToolPrefixRegex(prefixes: ReadonlyArray<string> | undefined): Re
   const sorted = [...new Set(prefixes)].toSorted(
     (left, right) => right.length - left.length || left.localeCompare(right),
   );
-  return new RegExp(`^(?:${sorted.map(escapeRegExp).join("|")})[A-Z_]`);
+  const branches = sorted.map((prefix) =>
+    prefix.endsWith("_") ? `${escapeRegExp(prefix)}[A-Za-z0-9]` : `${escapeRegExp(prefix)}[A-Z_]`,
+  );
+  return new RegExp(`^(?:${branches.join("|")})`);
 }
 
 export function compileReadOnlyPolicySnapshot(
@@ -78,15 +140,22 @@ export function compileReadOnlyPolicySnapshot(
   const version = snapshotVersionSeq;
   const policies: CompiledReadOnlyPolicy[] = [];
   const pluginReadOnlyMcpTools = new Set<string>();
-  const knownServerSet = new Set<string>(["t3-code"]);
+  const claimedMcpToolNames = new Set<string>();
 
   for (const record of records) {
     if (!record.enabled || !record.manifest) continue;
     const manifest = record.manifest;
     const permissions = manifest.permissions ?? [];
 
-    if (permissions.includes("mcp") && manifest.mcp) {
+    if (manifest.backend !== undefined && permissions.includes("mcp") && manifest.mcp) {
       for (const tool of manifest.mcp.tools) {
+        if (isReservedBuiltInT3ToolName(tool.name)) {
+          continue;
+        }
+        if (claimedMcpToolNames.has(tool.name)) {
+          continue;
+        }
+        claimedMcpToolNames.add(tool.name);
         if (tool.readOnly === true && tool.destructive !== true) {
           pluginReadOnlyMcpTools.add(tool.name);
         }
@@ -115,6 +184,7 @@ export function compileReadOnlyPolicySnapshot(
       path: rule.path,
       subcommands: rule.subcommands ? new Set(rule.subcommands) : null,
       leadingValueFlags: new Set(rule.leadingValueFlags ?? []),
+      disallowedFlags: [...(rule.disallowedFlags ?? [])],
       exactArgSequences: rule.exactArgSequences ?? [],
     }));
 
@@ -122,9 +192,8 @@ export function compileReadOnlyPolicySnapshot(
       const servers = new Set<string>();
       for (const rawServer of rule.servers) {
         const lower = rawServer.trim().toLowerCase();
-        if (lower.length > 0) {
+        if (lower.length > 0 && lower !== "t3-code" && !lower.startsWith("t3-code_")) {
           servers.add(lower);
-          knownServerSet.add(lower);
         }
       }
       return {
@@ -134,9 +203,8 @@ export function compileReadOnlyPolicySnapshot(
       };
     });
 
-    const sensitivePathPatterns = (rawPolicy.sensitivePathNames ?? []).map(
-      compileSensitivePathPattern,
-    );
+    const sensitivePathNames = [...(rawPolicy.sensitivePathNames ?? [])];
+    const sensitivePathPatterns = sensitivePathNames.map(compileSensitivePathPattern);
 
     policies.push({
       pluginId: record.id,
@@ -147,19 +215,15 @@ export function compileReadOnlyPolicySnapshot(
       allowBuiltInReadOnlyCommands: rawPolicy.allowBuiltInReadOnlyCommands === true,
       scripts,
       mcpTools,
+      sensitivePathNames,
       sensitivePathPatterns,
     });
   }
-
-  const knownMcpServers = [...knownServerSet].toSorted(
-    (left, right) => right.length - left.length || left.localeCompare(right),
-  );
 
   return {
     version,
     policies,
     pluginReadOnlyMcpTools,
-    knownMcpServers,
   };
 }
 

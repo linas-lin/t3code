@@ -580,6 +580,44 @@ export function createPersonalInboxBridge(
       ),
     );
 
+  const fetchItemsQueryWithTarget = Effect.fn("PersonalInboxBridge.fetchItemsQueryWithTarget")(
+    function* (
+      target: {
+        readonly pluginId: string;
+        readonly endpoint: { readonly host: string; readonly port: number; readonly token: string };
+        readonly basePath: string;
+      },
+      queryString: string,
+    ): Effect.fn.Return<InboxItemsFetchResult> {
+      const itemsPath = target.basePath || "/";
+      const res = yield* requestJson(target.endpoint, "GET", `${itemsPath}?${queryString}`).pipe(
+        Effect.result,
+      );
+      if (res._tag === "Failure") {
+        return { available: false, items: [], error: res.failure };
+      }
+      if (!res.success.ok) {
+        return {
+          available: true,
+          items: [],
+          error: `inbox plugin GET ${itemsPath} returned HTTP ${res.success.status}`,
+        };
+      }
+      const rawItems =
+        isRecord(res.success.body) && Array.isArray(res.success.body.items)
+          ? res.success.body.items
+          : [];
+      const items: Array<InboxItemView> = [];
+      for (const entry of rawItems) {
+        const parsed = parseInboxItemView(entry);
+        if (parsed !== null) {
+          items.push(parsed);
+        }
+      }
+      return { available: true, items };
+    },
+  );
+
   const fetchItemsQuery = Effect.fn("PersonalInboxBridge.fetchItemsQuery")(function* (
     queryString: string,
   ): Effect.fn.Return<InboxItemsFetchResult> {
@@ -587,37 +625,10 @@ export function createPersonalInboxBridge(
     if (target === null) {
       return { available: false, items: [] };
     }
-    const itemsPath = target.basePath || "/";
-    const res = yield* requestJson(target.endpoint, "GET", `${itemsPath}?${queryString}`).pipe(
-      Effect.result,
-    );
-    if (res._tag === "Failure") {
-      return { available: false, items: [], error: res.failure };
-    }
-    if (!res.success.ok) {
-      return {
-        available: true,
-        items: [],
-        error: `inbox plugin GET ${itemsPath} returned HTTP ${res.success.status}`,
-      };
-    }
-    const rawItems =
-      isRecord(res.success.body) && Array.isArray(res.success.body.items)
-        ? res.success.body.items
-        : [];
-    const items: Array<InboxItemView> = [];
-    for (const entry of rawItems) {
-      const parsed = parseInboxItemView(entry);
-      if (parsed !== null) {
-        items.push(parsed);
-      }
-    }
-    return { available: true, items };
+    return yield* fetchItemsQueryWithTarget(target, queryString);
   });
 
-  const fetchExternalOpenDelta = (
-    updatedAfter?: string | null,
-  ): Effect.Effect<InboxItemsFetchResult> => {
+  const buildExternalOpenDeltaQuery = (updatedAfter?: string | null): string => {
     const params = new URLSearchParams({
       excludeAgentPolicy: "ignore",
       status: "open",
@@ -625,15 +636,22 @@ export function createPersonalInboxBridge(
     if (updatedAfter && updatedAfter.trim().length > 0) {
       params.set("updatedAfter", updatedAfter.trim());
     }
-    return fetchItemsQuery(params.toString()).pipe(
-      Effect.map((result) => ({
-        ...result,
-        items: result.items.filter(
-          (item) => item.agentPolicy !== "ignore" && item.source !== PERSONAL_AGENT_INBOX_SOURCE,
-        ),
-      })),
-    );
+    return params.toString();
   };
+
+  const filterExternalOpenDelta = (result: InboxItemsFetchResult): InboxItemsFetchResult => ({
+    ...result,
+    items: result.items.filter(
+      (item) => item.agentPolicy !== "ignore" && item.source !== PERSONAL_AGENT_INBOX_SOURCE,
+    ),
+  });
+
+  const fetchExternalOpenDelta = (
+    updatedAfter?: string | null,
+  ): Effect.Effect<InboxItemsFetchResult> =>
+    fetchItemsQuery(buildExternalOpenDeltaQuery(updatedAfter)).pipe(
+      Effect.map(filterExternalOpenDelta),
+    );
 
   const fetchAgentItems = (): Effect.Effect<InboxItemsFetchResult> => {
     const params = new URLSearchParams({
@@ -657,7 +675,9 @@ export function createPersonalInboxBridge(
     if (preloadedOpenItems !== undefined) {
       candidateItems = preloadedOpenItems;
     } else {
-      const fetched = yield* fetchExternalOpenDelta(updatedAfter);
+      const fetched = filterExternalOpenDelta(
+        yield* fetchItemsQueryWithTarget(target, buildExternalOpenDeltaQuery(updatedAfter)),
+      );
       if (!fetched.available) {
         return { available: false, feedback: [], error: fetched.error };
       }

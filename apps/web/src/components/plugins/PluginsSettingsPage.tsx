@@ -535,11 +535,21 @@ function PluginCollectionPicker({
                 ) : null}
                 {permissions.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                    {permissions.map((permission) => (
-                      <Badge key={permission} variant="outline" size="sm">
-                        <span className="font-mono">{permissionLabel(permission)}</span>
-                      </Badge>
-                    ))}
+                    {permissions.map((permission) => {
+                      const hint = permissionHint(permission, gt);
+                      const badge = (
+                        <Badge key={permission} variant="outline" size="sm">
+                          <span className="font-mono">{permissionLabel(permission)}</span>
+                        </Badge>
+                      );
+                      if (!hint) return badge;
+                      return (
+                        <Tooltip key={permission}>
+                          <TooltipTrigger render={badge} />
+                          <TooltipPopup side="top">{hint}</TooltipPopup>
+                        </Tooltip>
+                      );
+                    })}
                   </div>
                 ) : null}
                 {manifestSlots.length > 0 ? (

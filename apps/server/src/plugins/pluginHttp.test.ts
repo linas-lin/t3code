@@ -1761,4 +1761,94 @@ describe("pluginHttp", () => {
         }),
       ).pipe(Effect.provide(testUtilLayer)),
   );
+
+  it.live(
+    "resolveCapabilityBackend falls back to the next candidate when an earlier inbox backend fails",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const pathApi = yield* Path.Path;
+          const temp = yield* fs.makeTempDirectoryScoped({ prefix: "plugin-inbox-fallback-" });
+          const brokenDir = pathApi.join(temp, "broken-inbox");
+          const workingDir = pathApi.join(temp, "working-inbox");
+          const serverBaseDir = pathApi.join(temp, "server-state");
+          yield* fs.makeDirectory(brokenDir, { recursive: true });
+          yield* fs.makeDirectory(workingDir, { recursive: true });
+
+          yield* fs.writeFileString(pathApi.join(brokenDir, "server.mjs"), "process.exit(1);\n");
+          yield* fs.writeFileString(
+            pathApi.join(brokenDir, "ct-plugin.json"),
+            JSON.stringify({
+              id: "a-broken-inbox",
+              name: "Broken Inbox",
+              version: "1.0.0",
+              apiVersion: 1,
+              permissions: ["backend"],
+              backend: {
+                activation: "lazy",
+                command: [process.execPath, "server.mjs"],
+                healthcheck: "/api/health",
+              },
+              capabilities: { inbox: { apiVersion: 1, basePath: "/broken" } },
+            }),
+          );
+
+          yield* fs.writeFileString(
+            pathApi.join(workingDir, "server.mjs"),
+            [
+              'import http from "node:http";',
+              "const server = http.createServer((req, res) => {",
+              '  if (req.url === "/api/health") { res.writeHead(200); res.end("ok"); return; }',
+              "  res.writeHead(404); res.end();",
+              "});",
+              'server.listen(Number(process.env.CT_PLUGIN_PORT), process.env.CT_PLUGIN_HOST || "127.0.0.1");',
+            ].join("\n"),
+          );
+          yield* fs.writeFileString(
+            pathApi.join(workingDir, "ct-plugin.json"),
+            JSON.stringify({
+              id: "b-working-inbox",
+              name: "Working Inbox",
+              version: "1.0.0",
+              apiVersion: 1,
+              permissions: ["backend"],
+              backend: {
+                activation: "lazy",
+                command: [process.execPath, "server.mjs"],
+                healthcheck: "/api/health",
+              },
+              capabilities: { inbox: { apiVersion: 1, basePath: "/working" } },
+            }),
+          );
+
+          const baseLayer = Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            NetService.layer,
+            FetchHttpClient.layer,
+            ProcessRunner.layer.pipe(Layer.provide(NodeServices.layer)),
+          );
+          const serverConfigLayer = ServerConfig.layerTest(process.cwd(), serverBaseDir).pipe(
+            Layer.provide(NodeServices.layer),
+          );
+          const pluginServiceLayer = PluginService.PluginService.layerWithOptions({
+            startupTimeoutMs: 5_000,
+            pollIntervalMs: 30,
+            workspaceSearchRoots: [pathApi.join(temp, "no-auto-scan")],
+          }).pipe(Layer.provide(serverConfigLayer), Layer.provide(baseLayer));
+
+          yield* Effect.gen(function* () {
+            const pluginService = yield* PluginService.PluginService;
+            yield* pluginService.install({ source: "local", path: brokenDir });
+            yield* pluginService.install({ source: "local", path: workingDir });
+
+            const resolved = yield* pluginService.resolveCapabilityBackend("inbox");
+            expect(resolved).not.toBeNull();
+            expect(resolved?.pluginId).toBe("b-working-inbox");
+            expect(resolved?.basePath).toBe("/working");
+          }).pipe(Effect.provide(Layer.mergeAll(baseLayer, serverConfigLayer, pluginServiceLayer)));
+        }),
+      ).pipe(Effect.provide(testUtilLayer)),
+  );
 });

@@ -94,6 +94,7 @@ export interface CtPluginReadOnlyScriptRule {
   readonly path: string;
   readonly subcommands?: ReadonlyArray<string> | undefined;
   readonly leadingValueFlags?: ReadonlyArray<string> | undefined;
+  readonly disallowedFlags?: ReadonlyArray<string> | undefined;
   readonly exactArgSequences?: ReadonlyArray<ReadonlyArray<string>> | undefined;
 }
 

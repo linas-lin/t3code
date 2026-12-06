@@ -413,6 +413,28 @@ describe("personalInboxBridge", () => {
         });
         expect(reopen.feedback[0]?.item.id).toBe(201);
         expect(requestedUrls.some((url) => url.includes("/api/items/299/events"))).toBe(false);
+
+        // Without preloadedOpenItems, resolveCapabilityBackend is called only once (not twice).
+        let resolveCount = 0;
+        const countedBridge = createPersonalInboxBridge({
+          pluginService: Option.some({
+            resolveCapabilityBackend: () => {
+              resolveCount += 1;
+              return Effect.succeed({
+                pluginId: "ct-inbox",
+                endpoint: { host: "127.0.0.1", port: 4999, token: "t" },
+                basePath: "/api/items",
+              });
+            },
+          }),
+          fetch: mockFetch,
+        });
+        const unpreloaded = yield* countedBridge.fetchRecentlyReopenedFeedback(
+          "2026-04-20T10:00:00.000Z",
+        );
+        expect(unpreloaded.available).toBe(true);
+        expect(unpreloaded.feedback).toHaveLength(1);
+        expect(resolveCount).toBe(1);
       }),
   );
 

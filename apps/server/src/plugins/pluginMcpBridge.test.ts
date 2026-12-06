@@ -29,6 +29,7 @@ function makeManifest(overrides: Partial<CtPluginManifest> & { id: string }): Ct
     name: overrides.id,
     version: "1.0.0",
     apiVersion: 1,
+    backend: { activation: "lazy", command: ["node", "server.mjs"], healthcheck: "/api/health" },
     permissions: ["backend", "mcp"],
     ...overrides,
   };
@@ -631,6 +632,127 @@ describe("pluginMcpBridge", () => {
             });
             expect(foundWhileDisabled).toEqual([]);
           }).pipe(Effect.provide(toolSearchRegistration));
+        }),
+      ).pipe(Effect.provide(McpServer.McpServer.layer)),
+  );
+
+  it.live(
+    "sanitizes plugin names, avoids double-period truncation on long summaries, preserves own properties across spreads, and skips redundant addTool calls on unrelated updates",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fake = makeFakePluginService([]);
+          const baseDescription = "Find T3 Code tools.";
+          const baseServer = yield* McpServer.McpServer;
+
+          let addToolCalls = 0;
+          let listCalls = 0;
+          const countingService: PluginService.PluginServiceShape = {
+            ...fake.service,
+            listEnabledMcpPlugins: () =>
+              Effect.sync(() => {
+                listCalls += 1;
+              }).pipe(Effect.andThen(fake.service.listEnabledMcpPlugins())),
+          };
+          const instrumentedServer: McpServer.McpServer["Service"] = Object.defineProperties(
+            {},
+            {
+              ...Object.getOwnPropertyDescriptors(baseServer),
+              addTool: {
+                value: (options: Parameters<McpServer.McpServer["Service"]["addTool"]>[0]) => {
+                  addToolCalls += 1;
+                  // oxlint-disable-next-line t3code/no-raw-mcp-registration -- test wrapper forwards baseServer.addTool calls to count invocations.
+                  return baseServer.addTool(options);
+                },
+                enumerable: true,
+                configurable: true,
+                writable: true,
+              },
+            },
+          ) as McpServer.McpServer["Service"];
+
+          const wrapped = PluginMcpBridge.wrapMcpServerForToolSearchCapture(instrumentedServer);
+          // Descriptor-preserving wrapper retains own getters (`tools`) and internal symbol state across object spread.
+          const spreadCopy = { ...wrapped };
+          expect(Array.isArray(spreadCopy.tools)).toBe(true);
+          expect(Object.getOwnPropertySymbols(spreadCopy).length).toBeGreaterThan(0);
+
+          // Register tool_search through the wrapped server.
+          // oxlint-disable-next-line t3code/no-raw-mcp-registration -- test fixture simulates built-in tool_search registration.
+          yield* wrapped.addTool({
+            tool: new McpSchema.Tool({
+              name: McpToolExposure.TOOL_SEARCH,
+              description: baseDescription,
+              inputSchema: { type: "object", properties: { query: { type: "string" } } },
+            }),
+            annotations: Context.empty(),
+            handle: () =>
+              Effect.succeed(
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: "ok" }],
+                }),
+              ),
+          });
+
+          yield* PluginMcpBridge.attach.pipe(
+            Effect.provideService(McpServer.McpServer, wrapped),
+            Effect.provideService(PluginService.PluginService, countingService),
+          );
+
+          const longPlugins = Array.from({ length: 8 }, (_, idx) => {
+            const manifest = makeManifest({
+              id: `plugin-${idx}`,
+              name: `Plugin\n#${idx}\r\tName`,
+              mcp: {
+                callPath: "/api/mcp/call",
+                hint: `Tool hint number ${idx} with enough text to force truncation at 600 chars`,
+                tools: [
+                  {
+                    name: `p${idx}_tool`,
+                    description: `Tool ${idx}`,
+                    inputSchema: { type: "object" },
+                  },
+                ],
+              },
+            });
+            return { pluginId: manifest.id, manifest, mcp: manifest.mcp! };
+          });
+
+          const beforeEnableCalls = addToolCalls;
+          fake.setEnabledPlugins(longPlugins);
+
+          yield* Effect.promise(() =>
+            expect
+              .poll(
+                () =>
+                  baseServer.tools.find(({ tool }) => tool.name === McpToolExposure.TOOL_SEARCH)
+                    ?.tool.description,
+                { timeout: 2_000, interval: 20 },
+              )
+              .toContain("Installed plugin tools:"),
+          );
+
+          const updatedDesc =
+            baseServer.tools.find(({ tool }) => tool.name === McpToolExposure.TOOL_SEARCH)?.tool
+              .description ?? "";
+          expect(updatedDesc).not.toContain("\n");
+          expect(updatedDesc).not.toContain("\r");
+          expect(updatedDesc).toContain("Plugin #0 Name");
+          expect(updatedDesc.endsWith("...")).toBe(true);
+          expect(updatedDesc.endsWith("....")).toBe(false);
+
+          // Unrelated plugin lifecycle notification with identical MCP plugins must NOT re-add tools.
+          const afterEnableCalls = addToolCalls;
+          const listCallsBefore = listCalls;
+          expect(afterEnableCalls).toBeGreaterThan(beforeEnableCalls);
+          fake.setEnabledPlugins([...longPlugins]);
+          yield* Effect.promise(() =>
+            expect
+              .poll(() => listCalls, { timeout: 2_000, interval: 10 })
+              .toBeGreaterThan(listCallsBefore),
+          );
+          expect(addToolCalls).toBe(afterEnableCalls);
         }),
       ).pipe(Effect.provide(McpServer.McpServer.layer)),
   );

@@ -36,7 +36,8 @@ describe("antigravityPermissionDisposition with plugin read-only registry (CT)",
       name: "Chat Bridge",
       version: "1.0.0",
       apiVersion: 1,
-      permissions: ["mcp"],
+      backend: { command: ["node", "server.mjs"] },
+      permissions: ["backend", "mcp"],
       mcp: {
         callPath: "/mcp/call",
         tools: [

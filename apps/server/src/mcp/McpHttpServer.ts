@@ -1495,17 +1495,25 @@ const provideRegistrationServices = <Services>() =>
 export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, RX>(
   toolkit: Toolkit.Toolkit<Tools>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
-) =>
-  Layer.effectDiscard(
-    withToolAnalytics(
-      withToolResultCapture(
-        withToolSpans(
-          withClientInput(
-            withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
-          ),
+) => {
+  const registration = withToolAnalytics(
+    withToolResultCapture(
+      withToolSpans(
+        withClientInput(
+          withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
         ),
       ),
     ),
+  );
+  return Layer.effectDiscard(
+    McpToolExposure.TOOL_SEARCH in toolkit.tools
+      ? registration.pipe(
+          Effect.provideServiceEffect(
+            McpServer.McpServer,
+            Effect.map(McpServer.McpServer, PluginMcpBridge.wrapMcpServerForToolSearchCapture),
+          ),
+        )
+      : registration,
   ).pipe(
     Layer.provide(
       provideRegistrationServices<
@@ -1515,6 +1523,7 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
     Layer.provide(McpServer.McpServer.layer),
     Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
   );
+};
 
 const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, EX, RX>(
   register: Effect.Effect<A, E, R>,

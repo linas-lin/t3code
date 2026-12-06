@@ -84,6 +84,7 @@ export interface CtPluginReadOnlyScriptRule {
   readonly path: string;
   readonly subcommands?: ReadonlyArray<string> | undefined;
   readonly leadingValueFlags?: ReadonlyArray<string> | undefined;
+  readonly disallowedFlags?: ReadonlyArray<string> | undefined;
   readonly exactArgSequences?: ReadonlyArray<ReadonlyArray<string>> | undefined;
 }
 
@@ -1172,7 +1173,7 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
 
   let mcp: CtPluginMcpConfig | undefined;
   if (raw.mcp !== undefined) {
-    const mcpResult = parsePluginMcpConfig(raw.mcp);
+    const mcpResult = parsePluginMcpConfig(raw.mcp, backend !== undefined);
     if (!mcpResult.ok) {
       return { ok: false, error: mcpResult.error };
     }
@@ -1217,6 +1218,7 @@ const READ_ONLY_POLICY_MAX_MARKERS = 16;
 const READ_ONLY_POLICY_MAX_SCRIPTS = 64;
 const READ_ONLY_POLICY_MAX_SUBCOMMANDS = 64;
 const READ_ONLY_POLICY_MAX_LEADING_FLAGS = 16;
+const READ_ONLY_POLICY_MAX_DISALLOWED_FLAGS = 32;
 const READ_ONLY_POLICY_MAX_ARG_SEQUENCES = 32;
 const READ_ONLY_POLICY_MAX_ARG_SEQ_LENGTH = 16;
 const READ_ONLY_POLICY_MAX_MCP_RULES = 32;
@@ -1407,6 +1409,34 @@ function parseReadOnlyPolicyConfig(
         leadingValueFlags = [...deduped];
       }
 
+      let disallowedFlags: ReadonlyArray<string> | undefined;
+      if (item.disallowedFlags !== undefined) {
+        if (!Array.isArray(item.disallowedFlags)) {
+          return {
+            ok: false,
+            error: `Manifest field '${prefix}.disallowedFlags' must be an array.`,
+          };
+        }
+        if (item.disallowedFlags.length > READ_ONLY_POLICY_MAX_DISALLOWED_FLAGS) {
+          return {
+            ok: false,
+            error: `Manifest field '${prefix}.disallowedFlags' accepts at most ${READ_ONLY_POLICY_MAX_DISALLOWED_FLAGS} entries.`,
+          };
+        }
+        const deduped = new Set<string>();
+        for (let j = 0; j < item.disallowedFlags.length; j += 1) {
+          const flag = item.disallowedFlags[j];
+          if (typeof flag !== "string" || !READ_ONLY_FLAG_PATTERN.test(flag)) {
+            return {
+              ok: false,
+              error: `Manifest field '${prefix}.disallowedFlags[${j}]' must be a valid CLI flag (e.g. "--no-limit").`,
+            };
+          }
+          deduped.add(flag);
+        }
+        disallowedFlags = [...deduped];
+      }
+
       let exactArgSequences: ReadonlyArray<ReadonlyArray<string>> | undefined;
       if (item.exactArgSequences !== undefined) {
         if (!Array.isArray(item.exactArgSequences) || item.exactArgSequences.length === 0) {
@@ -1460,6 +1490,7 @@ function parseReadOnlyPolicyConfig(
         path: pathCheck.normalized,
         ...(subcommands !== undefined ? { subcommands } : {}),
         ...(leadingValueFlags !== undefined ? { leadingValueFlags } : {}),
+        ...(disallowedFlags !== undefined ? { disallowedFlags } : {}),
         ...(exactArgSequences !== undefined ? { exactArgSequences } : {}),
       });
     }
@@ -1506,6 +1537,13 @@ function parseReadOnlyPolicyConfig(
           return {
             ok: false,
             error: `Manifest field '${prefix}.servers[${j}]' must match ${READ_ONLY_MCP_SERVER_PATTERN.source}.`,
+          };
+        }
+        const lowerServer = server.toLowerCase();
+        if (lowerServer === "t3-code" || lowerServer.startsWith("t3-code_")) {
+          return {
+            ok: false,
+            error: `Manifest field '${prefix}.servers[${j}]' cannot declare reserved host server "${server}".`,
           };
         }
         dedupedServers.add(server);
@@ -1856,9 +1894,16 @@ function validateHttpRelativePath(
 
 function parsePluginMcpConfig(
   raw: unknown,
+  hasBackend: boolean,
 ):
   | { readonly ok: true; readonly mcp: CtPluginMcpConfig }
   | { readonly ok: false; readonly error: string } {
+  if (!hasBackend) {
+    return {
+      ok: false,
+      error: "Manifest field 'mcp' requires 'backend' to be declared.",
+    };
+  }
   if (!isRecord(raw)) {
     return { ok: false, error: "Manifest field 'mcp' must be an object." };
   }
