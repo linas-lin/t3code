@@ -103,7 +103,9 @@ function makeManager(input?: { serverSettings?: Parameters<typeof ServerSettings
     Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
       runForThread: () => Effect.succeed({ status: "no-script" as const }),
     }),
-    Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({}),
+    Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+      resolveLink: () => undefined,
+    }),
     layerServerSettings,
   ).pipe(
     Layer.provideMerge(layerVcsDriver),

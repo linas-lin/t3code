@@ -1,15 +1,15 @@
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { toSortableTimestamp } from "@t3tools/client-runtime/state/thread-sort";
+import {
+  hasUnseenCompletion,
+  resolveThreadListRowStatus,
+  type ThreadListStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 import { useState, useSyncExternalStore } from "react";
 
 import { useUiStateStore } from "../../uiStateStore";
-import {
-  hasUnseenCompletion,
-  resolveSidebarRowStatus,
-  resolveThreadLastVisitedAt,
-  type SidebarThreadStatus,
-} from "../Sidebar.logic";
+import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
 
 const SIDEBAR_FOCUS_TOP_STORAGE_KEY = "t3code:ct-studio:sidebar-focus-top";
 const SIDEBAR_FOCUS_EXPANDED_STORAGE_KEY = "t3code:ct-studio:sidebar-focus-expanded";
@@ -103,7 +103,7 @@ export function useSidebarFocusExpanded(): readonly [boolean, () => void] {
   return [expanded, toggle] as const;
 }
 
-function focusBucketForStatus(status: SidebarThreadStatus): SidebarFocusBucket | null {
+function focusBucketForStatus(status: ThreadListStatus): SidebarFocusBucket | null {
   switch (status) {
     case "approval":
     case "input":
@@ -129,7 +129,7 @@ export function classifySidebarFocusBucket(
 ): SidebarFocusBucket | null {
   const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
   const threadWithVisit = { ...thread, lastVisitedAt };
-  const status = resolveSidebarRowStatus(threadWithVisit);
+  const status = resolveThreadListRowStatus(threadWithVisit);
   const statusBucket = focusBucketForStatus(status);
   if (statusBucket !== null) return statusBucket;
   return hasUnseenCompletion(threadWithVisit) ? "unread" : null;
