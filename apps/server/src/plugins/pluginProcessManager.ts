@@ -178,7 +178,6 @@ export const makePluginProcessManager = Effect.fn("plugins.makePluginProcessMana
     const req = HttpClientRequest.get(url).pipe(
       HttpClientRequest.setHeaders({
         "x-ct-plugin-token": token,
-        "x-ct-studio-token": token,
       }),
     );
     const result = yield* httpClient.execute(req).pipe(

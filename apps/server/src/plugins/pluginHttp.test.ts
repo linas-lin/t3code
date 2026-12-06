@@ -205,7 +205,6 @@ describe("pluginHttp", () => {
               query: Record<string, string>;
               tokens: {
                 hasPluginToken: boolean;
-                hasStudioToken: boolean;
                 hasAuthorization: boolean;
               };
             };
@@ -214,7 +213,6 @@ describe("pluginHttp", () => {
             expect(pingBody.query).toEqual({ a: "1", b: "two" });
             expect(pingBody.tokens).toEqual({
               hasPluginToken: true,
-              hasStudioToken: true,
               hasAuthorization: false,
             });
 

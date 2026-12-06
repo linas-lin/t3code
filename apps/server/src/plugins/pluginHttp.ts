@@ -52,7 +52,6 @@ const DROPPED_REQUEST_HEADERS = new Set([
   "referer",
   "x-forwarded-proto",
   "x-ct-plugin-token",
-  "x-ct-studio-token",
 ]);
 
 const DROPPED_RESPONSE_HEADERS = new Set([
@@ -368,7 +367,6 @@ function buildForwardRequestHeaders(
     headers[name] = value;
   }
   headers["x-ct-plugin-token"] = token;
-  headers["x-ct-studio-token"] = token;
   headers["x-ct-plugin-id"] = pluginId;
   return headers;
 }

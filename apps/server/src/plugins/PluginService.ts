@@ -2453,7 +2453,6 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
     const request = HttpClientRequest.post(url).pipe(
       HttpClientRequest.setHeaders({
         "x-ct-plugin-token": endpoint.token,
-        "x-ct-studio-token": endpoint.token,
         "x-ct-plugin-id": pluginId,
       }),
       HttpClientRequest.bodyJsonUnsafe({

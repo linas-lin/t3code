@@ -10,9 +10,7 @@ const workspaceRoot = process.env.CT_PLUGIN_WORKSPACE_ROOT ?? null;
 
 function isAuthorized(req) {
   if (!expectedToken) return true;
-  const pluginToken = req.headers["x-ct-plugin-token"];
-  const studioToken = req.headers["x-ct-studio-token"];
-  return pluginToken === expectedToken || studioToken === expectedToken;
+  return req.headers["x-ct-plugin-token"] === expectedToken;
 }
 
 function readBody(req) {
@@ -60,7 +58,6 @@ const server = NodeHttp.createServer(async (req, res) => {
       query: Object.fromEntries(url.searchParams.entries()),
       tokens: {
         hasPluginToken: req.headers["x-ct-plugin-token"] === expectedToken,
-        hasStudioToken: req.headers["x-ct-studio-token"] === expectedToken,
         hasAuthorization: req.headers.authorization !== undefined,
       },
       dataDir,

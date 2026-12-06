@@ -68,7 +68,6 @@ describe("pluginProcessManager", () => {
             HttpClientRequest.get(`http://${first.host}:${first.port}/api/ping?hello=world`).pipe(
               HttpClientRequest.setHeaders({
                 "x-ct-plugin-token": first.token,
-                "x-ct-studio-token": first.token,
               }),
             ),
           );
@@ -78,14 +77,13 @@ describe("pluginProcessManager", () => {
             pluginId: string;
             dataDir: string;
             rootDir: string;
-            tokens: { hasPluginToken: boolean; hasStudioToken: boolean };
+            tokens: { hasPluginToken: boolean };
           };
           expect(pingJson.pong).toBe(true);
           expect(pingJson.pluginId).toBe("demo-plugin");
           expect(pingJson.dataDir).toBe(dataDir);
           expect(pingJson.rootDir).toBe(yield* fs.realPath(demoRoot));
           expect(pingJson.tokens.hasPluginToken).toBe(true);
-          expect(pingJson.tokens.hasStudioToken).toBe(true);
 
           const unauthResponse = yield* httpClient.execute(
             HttpClientRequest.get(`http://${first.host}:${first.port}/api/ping`),
