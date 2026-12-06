@@ -95,17 +95,23 @@ try {
   );
 
   if (checkOnly) {
-    const expectedEnText = serializeCatalog(ctEn);
-    const currentEnText = NodeFS.existsSync(ctEnPath) ? NodeFS.readFileSync(ctEnPath, "utf8") : "";
+    const currentEn = NodeFS.existsSync(ctEnPath) ? readJson(ctEnPath) : {};
     const currentZh = NodeFS.existsSync(ctZhPath) ? readJson(ctZhPath) : {};
     const expectedKeys = Object.keys(ctEn);
+    const currentEnKeys = Object.keys(currentEn).sort();
     const currentZhKeys = Object.keys(currentZh).sort();
 
+    const enMismatch =
+      currentEnKeys.length !== expectedKeys.length ||
+      expectedKeys.some(
+        (k) =>
+          !Object.prototype.hasOwnProperty.call(currentEn, k) ||
+          JSON.stringify(currentEn[k]) !== JSON.stringify(ctEn[k]),
+      );
     const missingInZh = expectedKeys.filter(
       (k) => !Object.prototype.hasOwnProperty.call(currentZh, k),
     );
     const extraInZh = currentZhKeys.filter((k) => !Object.prototype.hasOwnProperty.call(ctEn, k));
-    const enMismatch = currentEnText !== expectedEnText;
 
     if (enMismatch || missingInZh.length > 0 || extraInZh.length > 0) {
       if (enMismatch) {
@@ -117,7 +123,7 @@ try {
       if (extraInZh.length > 0) {
         console.error(`ct-translations/zh.json has ${extraInZh.length} extra key(s).`);
       }
-      console.error("Run `node scripts/ct-i18n-sync.ts` to update CT catalogs.");
+      console.error("Run `pnpm i18n:ct:sync` to update CT catalogs.");
       process.exit(1);
     }
     console.log(`CT i18n catalogs are up to date (${expectedKeys.length} keys).`);
@@ -125,6 +131,10 @@ try {
     NodeFS.mkdirSync(ctDir, { recursive: true });
     NodeFS.writeFileSync(ctEnPath, serializeCatalog(ctEn), "utf8");
     NodeFS.writeFileSync(ctZhPath, serializeCatalog(ctZh), "utf8");
+    NodeChildProcess.spawnSync("pnpm", ["exec", "vp", "fmt", "--", ctEnPath, ctZhPath], {
+      cwd: root,
+      encoding: "utf8",
+    });
     const addedCount = Object.keys(ctEn).filter(
       (k) => !Object.prototype.hasOwnProperty.call(existingZh, k),
     ).length;
