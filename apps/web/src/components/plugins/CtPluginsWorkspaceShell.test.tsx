@@ -833,4 +833,94 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
       usePluginStore.setState({ reloadPlugins: originalReloadPlugins });
     }
   });
+
+  it("syncs CtPluginsSettingsPanel section and passes search prop from workspaceSettingsTarget, clearing search on manual nav change", async () => {
+    const receivedSearches: Array<Readonly<Record<string, string>> | undefined> = [];
+    const OpsSettingsComp = ({
+      search,
+    }: {
+      readonly search?: Readonly<Record<string, string>> | undefined;
+    }) => {
+      receivedSearches.push(search);
+      return createElement("div", { "data-ops-tab": search?.tab ?? "default" }, search?.tab ?? "");
+    };
+    const OtherSettingsComp = ({
+      search,
+    }: {
+      readonly search?: Readonly<Record<string, string>> | undefined;
+    }) => createElement("div", { "data-other-search": JSON.stringify(search ?? null) });
+
+    await seedPlugins([
+      {
+        record: makePlugin("ct-ops", "CT Ops", { hasTab: false }),
+        registration: { settings: { Component: OpsSettingsComp } },
+      },
+      {
+        record: makePlugin("ct-tasks", "Tasks"),
+        registration: {
+          mainView: { Component: () => null },
+          settings: { Component: OtherSettingsComp },
+        },
+      },
+    ]);
+
+    const onClose = vi.fn();
+    const renderPanel = () =>
+      hookRuntime.withInstance("settings-target-panel", () =>
+        CtPluginsSettingsPanel({ canClose: true, onClose }),
+      );
+
+    // 1. Targeting enabled ct-ops with search opens its section and passes search prop
+    usePluginStore.getState().openWorkspaceSettings({
+      section: "plugin",
+      pluginId: "ct-ops",
+      search: { tab: "vpn" },
+    });
+    let tree = renderPanel();
+    const opsSection = findElements(
+      tree,
+      (el) => el.props["data-slot"] === "ct-plugins-settings-plugin",
+    )[0];
+    expect(opsSection?.props["data-plugin-id"]).toBe("ct-ops");
+    const opsCompEl = findElements(tree, (el) => el.type === OpsSettingsComp)[0];
+    expect(opsCompEl?.props.search).toEqual({ tab: "vpn" });
+
+    // 2. Clicking another plugin in the left nav overrides target and clears search
+    const tasksNavBtn = findElements(
+      tree,
+      (el) => el.props["data-settings-nav"] === "plugin:ct-tasks",
+    )[0]!;
+    (tasksNavBtn.props.onClick as () => void)();
+    tree = renderPanel();
+    const tasksSection = findElements(
+      tree,
+      (el) => el.props["data-slot"] === "ct-plugins-settings-plugin",
+    )[0];
+    expect(tasksSection?.props["data-plugin-id"]).toBe("ct-tasks");
+    const otherCompEl = findElements(tree, (el) => el.type === OtherSettingsComp)[0];
+    expect(otherCompEl?.props.search).toBeUndefined();
+
+    // 3. Re-opening settings with a new nonce switches back to ct-ops with new search
+    usePluginStore.getState().openWorkspaceSettings({
+      section: "plugin",
+      pluginId: "ct-ops",
+      search: { tab: "logs" },
+    });
+    tree = renderPanel();
+    const opsCompEl2 = findElements(tree, (el) => el.type === OpsSettingsComp)[0];
+    expect(opsCompEl2?.props.search).toEqual({ tab: "logs" });
+
+    // 4. Targeting an unavailable plugin opens Manage plugins section
+    usePluginStore.getState().openWorkspaceSettings({
+      section: "manage",
+      search: { targetPluginId: "not-installed" },
+    });
+    tree = renderPanel();
+    const manageSection = findElements(
+      tree,
+      (el) => el.props["data-slot"] === "ct-plugins-settings-manage",
+    )[0];
+    expect(manageSection).toBeDefined();
+    expect(receivedSearches).toHaveLength(0);
+  });
 });

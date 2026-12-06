@@ -35,10 +35,17 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PersonalMemoryService from "../personal/PersonalMemoryService.ts";
 import { parsePersonalFeedbackRequestBody } from "../personal/personalTypes.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { PluginError, pluginErrorHttpStatus, type PluginPermission } from "./pluginContract.ts";
+import {
+  PLUGIN_CAPABILITY_NAMES,
+  PluginError,
+  pluginErrorHttpStatus,
+  type PluginCapabilityName,
+  type PluginPermission,
+} from "./pluginContract.ts";
 import * as PluginService from "./PluginService.ts";
 
 const ROUTE_PREFIX = "/api/plugins/_host";
@@ -46,6 +53,63 @@ const MAX_WAIT_TIMEOUT_MS = 15 * 60 * 1000;
 const DEFAULT_WAIT_TIMEOUT_MS = MAX_WAIT_TIMEOUT_MS;
 const WAIT_POLL_INTERVAL_MS = 100;
 const MAX_ATTACHMENTS_PER_MESSAGE = 10;
+const CAPABILITY_FORWARD_TIMEOUT_MS = 60_000;
+const PLUGIN_CAPABILITY_NAME_SET = new Set<string>(PLUGIN_CAPABILITY_NAMES);
+
+function isPluginCapabilityName(value: string): value is PluginCapabilityName {
+  return PLUGIN_CAPABILITY_NAME_SET.has(value);
+}
+
+function extractRawPathnameAndQuery(request: HttpServerRequest.HttpServerRequest): {
+  readonly pathname: string;
+  readonly queryString: string;
+} {
+  const rawUrl = request.originalUrl || request.url;
+  const queryIndex = rawUrl.indexOf("?");
+  const beforeQuery = queryIndex === -1 ? rawUrl : rawUrl.slice(0, queryIndex);
+  const queryString = queryIndex === -1 ? "" : rawUrl.slice(queryIndex);
+  let pathname = beforeQuery;
+  if (/^https?:\/\//i.test(beforeQuery)) {
+    const schemeEnd = beforeQuery.indexOf("://");
+    const pathStart = beforeQuery.indexOf("/", schemeEnd + 3);
+    pathname = pathStart === -1 ? "/" : beforeQuery.slice(pathStart);
+  }
+  return { pathname, queryString };
+}
+
+function extractCapabilitySubpath(
+  request: HttpServerRequest.HttpServerRequest,
+  capability: PluginCapabilityName,
+):
+  | { readonly ok: true; readonly subpath: string; readonly queryString: string }
+  | { readonly ok: false; readonly error: string } {
+  const { pathname, queryString } = extractRawPathnameAndQuery(request);
+  const prefix = `${ROUTE_PREFIX}/capabilities/${capability}/`;
+  if (!pathname.startsWith(prefix)) {
+    return { ok: false, error: "Capability subpath must not be empty." };
+  }
+  const subpath = pathname.slice(prefix.length);
+  if (subpath.length === 0 || subpath.startsWith("/")) {
+    return { ok: false, error: "Capability subpath must not be empty." };
+  }
+  if (subpath.includes("\0") || /[\r\n\\]/.test(subpath) || /%00/i.test(subpath)) {
+    return { ok: false, error: "Capability subpath contains invalid characters." };
+  }
+  if (/%2e|%2f|%5c/i.test(subpath)) {
+    return {
+      ok: false,
+      error: "Capability subpath must not contain encoded path traversal sequences.",
+    };
+  }
+  const segments = subpath.split("/");
+  if (segments.some((segment) => segment === "." || segment === "..")) {
+    return {
+      ok: false,
+      error: "Capability subpath must not contain path traversal segments ('.' or '..').",
+    };
+  }
+  return { ok: true, subpath, queryString };
+}
 
 const TERMINAL_RUN_STATUSES = new Set<OrchestrationV2Run["status"]>([
   "completed",
@@ -450,6 +514,7 @@ export const layer = Layer.unwrap(
     const serverConfig = yield* ServerConfig.ServerConfig;
     const fs = yield* FileSystem.FileSystem;
     const personalMemory = yield* Effect.serviceOption(PersonalMemoryService.PersonalMemoryService);
+    const managedFolders = yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders);
 
     const authenticateHostCallback = Effect.fn("PluginHostCallbackHttp.authenticate")(function* (
       requiredPermission?: PluginPermission,
@@ -552,7 +617,16 @@ export const layer = Layer.unwrap(
             400,
           );
         }
-        if (typeof body.projectId !== "string" || body.projectId.trim().length === 0) {
+        if (
+          body.projectId !== undefined &&
+          (typeof body.projectId !== "string" || body.projectId.trim().length === 0)
+        ) {
+          return jsonNoStore(
+            { error: "Field 'projectId' must be a non-empty string.", code: "invalid_request" },
+            400,
+          );
+        }
+        if (body.projectId === undefined && Option.isNone(managedFolders)) {
           return jsonNoStore(
             { error: "Field 'projectId' must be a non-empty string.", code: "invalid_request" },
             400,
@@ -630,7 +704,31 @@ export const layer = Layer.unwrap(
           return jsonNoStore({ error: parsedAttachments.error, code: "invalid_request" }, 400);
         }
 
-        const projectId = ProjectId.make(body.projectId.trim());
+        let projectId: ProjectId;
+        if (typeof body.projectId === "string") {
+          projectId = ProjectId.make(body.projectId.trim());
+        } else {
+          if (Option.isNone(managedFolders)) {
+            return jsonNoStore(
+              { error: "Field 'projectId' must be a non-empty string.", code: "invalid_request" },
+              400,
+            );
+          }
+          const scratchResult = yield* managedFolders.value.ensureScratchProject.pipe(
+            Effect.result,
+          );
+          if (scratchResult._tag === "Failure") {
+            const isUnavailable = scratchResult.failure._tag === "ScratchUnavailableError";
+            return jsonNoStore(
+              {
+                error: `Failed to resolve scratch project: ${scratchResult.failure.message}`,
+                code: isUnavailable ? "invalid_request" : "internal_error",
+              },
+              isUnavailable ? 400 : 500,
+            );
+          }
+          projectId = scratchResult.success.projectId;
+        }
         const projectOptResult = yield* projectService.getById(projectId).pipe(Effect.result);
         if (projectOptResult._tag === "Failure") {
           return jsonNoStore(
@@ -1210,9 +1308,162 @@ export const layer = Layer.unwrap(
       }),
     );
 
+    const capabilityProbeRoute = HttpRouter.add(
+      "GET",
+      `${ROUTE_PREFIX}/capabilities/:capability`,
+      Effect.gen(function* () {
+        const auth = yield* authenticateHostCallback().pipe(Effect.result);
+        if (auth._tag === "Failure") {
+          return pluginErrorResponse(auth.failure);
+        }
+
+        const params = yield* HttpRouter.params;
+        const rawCapability = params.capability?.trim() ?? "";
+        if (!isPluginCapabilityName(rawCapability)) {
+          return jsonNoStore(
+            { error: `Unsupported capability "${rawCapability}".`, code: "invalid_request" },
+            400,
+          );
+        }
+
+        const resolved = yield* pluginService.resolveCapabilityBackend(rawCapability);
+        if (resolved === null) {
+          return jsonNoStore({ available: false, pluginId: null });
+        }
+        return jsonNoStore({
+          available: true,
+          pluginId: resolved.pluginId,
+          basePath: resolved.basePath,
+        });
+      }),
+    );
+
+    const capabilityForwardHandler = Effect.gen(function* () {
+      const auth = yield* authenticateHostCallback().pipe(Effect.result);
+      if (auth._tag === "Failure") {
+        return pluginErrorResponse(auth.failure);
+      }
+      const callerPluginId = auth.success;
+
+      const params = yield* HttpRouter.params;
+      const rawCapability = params.capability?.trim() ?? "";
+      if (!isPluginCapabilityName(rawCapability)) {
+        return jsonNoStore(
+          { error: `Unsupported capability "${rawCapability}".`, code: "invalid_request" },
+          400,
+        );
+      }
+
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const extracted = extractCapabilitySubpath(request, rawCapability);
+      if (!extracted.ok) {
+        return jsonNoStore({ error: extracted.error, code: "invalid_request" }, 400);
+      }
+
+      const resolved = yield* pluginService.resolveCapabilityBackend(rawCapability);
+      if (resolved === null) {
+        return jsonNoStore(
+          {
+            error: `Capability "${rawCapability}" is not available.`,
+            code: "capability_unavailable",
+          },
+          404,
+        );
+      }
+
+      if (resolved.pluginId === callerPluginId) {
+        return jsonNoStore(
+          {
+            error: "Plugin cannot invoke its own capability via host callback.",
+            code: "invalid_request",
+          },
+          400,
+        );
+      }
+
+      const basePath = resolved.basePath === "/" ? "" : resolved.basePath;
+      const targetUrl = `http://${resolved.endpoint.host}:${resolved.endpoint.port}${basePath}/${extracted.subpath}${extracted.queryString}`;
+
+      const forwardHeaders: Record<string, string> = {
+        "x-ct-plugin-id": resolved.pluginId,
+        "x-ct-plugin-token": resolved.endpoint.token,
+        "x-ct-caller-plugin-id": callerPluginId,
+      };
+      const contentType = request.headers["content-type"];
+      if (typeof contentType === "string" && contentType.trim().length > 0) {
+        forwardHeaders["content-type"] = contentType;
+      }
+      const accept = request.headers["accept"];
+      if (typeof accept === "string" && accept.trim().length > 0) {
+        forwardHeaders["accept"] = accept;
+      }
+
+      let forwardBody: Uint8Array | undefined;
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        const bodyBuffer = yield* request.arrayBuffer.pipe(Effect.orElseSucceed(() => null));
+        if (bodyBuffer !== null && bodyBuffer.byteLength > 0) {
+          forwardBody = new Uint8Array(bodyBuffer);
+        }
+      }
+
+      const fetchResult = yield* Effect.tryPromise({
+        try: async () => {
+          // @effect-diagnostics-next-line globalFetchInEffect:off -- loopback plugin capability proxy keeps PluginHostCallbackHttp free of an extra HttpClient layer requirement.
+          const upstream = await globalThis.fetch(targetUrl, {
+            method: request.method,
+            headers: forwardHeaders,
+            ...(forwardBody !== undefined ? { body: forwardBody } : {}),
+            signal: AbortSignal.timeout(CAPABILITY_FORWARD_TIMEOUT_MS),
+          });
+          const bytes = new Uint8Array(await upstream.arrayBuffer());
+          return {
+            status: upstream.status,
+            contentType: upstream.headers.get("content-type"),
+            bytes,
+          };
+        },
+        catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+      }).pipe(Effect.result);
+
+      if (fetchResult._tag === "Failure") {
+        return jsonNoStore(
+          {
+            error: `Failed to forward capability "${rawCapability}" request: ${fetchResult.failure}`,
+            code: "backend_error",
+          },
+          502,
+        );
+      }
+
+      const { status, contentType: upstreamContentType, bytes } = fetchResult.success;
+      const responseHeaders = {
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      };
+      if (status === 204 || status === 304) {
+        return HttpServerResponse.empty({ status, headers: responseHeaders });
+      }
+      return HttpServerResponse.uint8Array(bytes, {
+        status,
+        ...(upstreamContentType ? { contentType: upstreamContentType } : {}),
+        headers: responseHeaders,
+      });
+    });
+
+    const capabilityForwardMethods = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
+    const capabilityForwardRoutes = capabilityForwardMethods.map((method) =>
+      HttpRouter.add(
+        method,
+        `${ROUTE_PREFIX}/capabilities/:capability/*`,
+        capabilityForwardHandler,
+      ),
+    );
+
     return Layer.mergeAll(
       projectsRoute,
       providersRoute,
+      capabilityProbeRoute,
+      ...capabilityForwardRoutes,
       personalPreferencesRoute,
       personalFeedbackRoute,
       createThreadRoute,

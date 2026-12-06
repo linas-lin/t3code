@@ -153,6 +153,9 @@ function resolvePluginCapabilityBadges(
   if (manifest.capabilities?.inbox) {
     badges.push({ id: "inbox", label: gt`Inbox provider` });
   }
+  if (manifest.capabilities?.ops) {
+    badges.push({ id: "ops", label: gt`Ops provider` });
+  }
   return badges;
 }
 
@@ -1928,7 +1931,7 @@ export function PluginManagementSections({
                 </div>
               </div>
             </DialogHeader>
-            <div className="max-h-[75vh] overflow-y-auto border-t border-border/60 px-6 py-4">
+            <div className="h-[75vh] overflow-y-auto [scrollbar-gutter:stable] border-t border-border/60 px-6 py-4">
               {configureTarget.Section && configureTarget.host ? (
                 <PluginErrorBoundary
                   pluginId={configureTarget.plugin.id}

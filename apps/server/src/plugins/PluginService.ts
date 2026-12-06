@@ -22,6 +22,7 @@ import {
   type CtPluginManifest,
   type CtPluginMcpConfig,
   type CtPluginRepoManifest,
+  defaultCapabilityBasePath,
   isPathWithinRoot,
   isValidPluginId,
   parsePluginManifestJson,
@@ -30,6 +31,7 @@ import {
   PLUGIN_REPO_MANIFEST_FILENAME,
   type PluginAssetPayload,
   type PluginBackendEndpoint,
+  type PluginCapabilityName,
   PluginError,
   type PluginInspectItem,
   type PluginInspectRequest,
@@ -135,7 +137,7 @@ export interface PluginServiceShape {
   readonly ensureBackendReady: (
     pluginId: string,
   ) => Effect.Effect<PluginBackendEndpoint, PluginError>;
-  readonly resolveCapabilityBackend: (capability: "inbox") => Effect.Effect<{
+  readonly resolveCapabilityBackend: (capability: PluginCapabilityName) => Effect.Effect<{
     readonly pluginId: string;
     readonly endpoint: PluginBackendEndpoint;
     readonly basePath: string;
@@ -2293,7 +2295,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
       if (!cap || !manifest?.backend) continue;
       candidates.push({
         record,
-        basePath: cap.basePath ?? "/api/items",
+        basePath: cap.basePath ?? defaultCapabilityBasePath(capability),
       });
     }
     if (candidates.length === 0) {

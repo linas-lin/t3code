@@ -118,13 +118,32 @@ export interface CtPluginCodeExplorerConfig {
   readonly repoCollections?: ReadonlyArray<CtPluginCodeExplorerRepoCollection> | undefined;
 }
 
-export interface CtPluginInboxCapability {
+export const PLUGIN_CAPABILITY_NAMES = ["inbox", "ops"] as const;
+export type PluginCapabilityName = (typeof PLUGIN_CAPABILITY_NAMES)[number];
+
+export const DEFAULT_INBOX_CAPABILITY_BASE_PATH = "/api/items";
+export const DEFAULT_OPS_CAPABILITY_BASE_PATH = "/api/capabilities/ops";
+
+export function defaultCapabilityBasePath(capability: PluginCapabilityName): string {
+  switch (capability) {
+    case "inbox":
+      return DEFAULT_INBOX_CAPABILITY_BASE_PATH;
+    case "ops":
+      return DEFAULT_OPS_CAPABILITY_BASE_PATH;
+  }
+}
+
+export interface CtPluginCapabilityDeclaration {
   readonly apiVersion: 1;
   readonly basePath?: string | undefined;
 }
 
+export type CtPluginInboxCapability = CtPluginCapabilityDeclaration;
+export type CtPluginOpsCapability = CtPluginCapabilityDeclaration;
+
 export interface CtPluginCapabilities {
   readonly inbox?: CtPluginInboxCapability | undefined;
+  readonly ops?: CtPluginOpsCapability | undefined;
 }
 
 export interface CtPluginContributes {
@@ -1236,7 +1255,6 @@ const CODE_EXPLORER_MAX_MARKERS = 16;
 const CODE_EXPLORER_MARKER_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 const CODE_EXPLORER_MAX_ORIGIN_LABEL = 40;
 const CODE_EXPLORER_MAX_ROOT_WARNING = 200;
-const DEFAULT_INBOX_CAPABILITY_BASE_PATH = "/api/items";
 const PLUGIN_MCP_MAX_HINT_LENGTH = 160;
 
 function parseReadOnlyPolicyConfig(
@@ -1804,6 +1822,53 @@ function parseCodeExplorerConfig(
   };
 }
 
+function parseCapabilityDeclaration(
+  raw: unknown,
+  capability: PluginCapabilityName,
+  hasBackend: boolean,
+):
+  | { readonly ok: true; readonly declaration: CtPluginCapabilityDeclaration }
+  | { readonly ok: false; readonly error: string } {
+  const field = `capabilities.${capability}`;
+  if (!hasBackend) {
+    return {
+      ok: false,
+      error: `Manifest field '${field}' requires 'backend' to be declared.`,
+    };
+  }
+  if (!isRecord(raw)) {
+    return { ok: false, error: `Manifest field '${field}' must be an object.` };
+  }
+  if (
+    typeof raw.apiVersion !== "number" ||
+    !Number.isInteger(raw.apiVersion) ||
+    raw.apiVersion !== 1
+  ) {
+    return {
+      ok: false,
+      error: `Manifest field '${field}.apiVersion' must be 1.`,
+    };
+  }
+  let basePath = defaultCapabilityBasePath(capability);
+  if (raw.basePath !== undefined) {
+    const pathCheck = validateHttpRelativePath(raw.basePath, `${field}.basePath`);
+    if (!pathCheck.ok) {
+      return { ok: false, error: pathCheck.error };
+    }
+    basePath =
+      pathCheck.path.length > 1 && pathCheck.path.endsWith("/")
+        ? pathCheck.path.slice(0, -1)
+        : pathCheck.path;
+  }
+  return {
+    ok: true,
+    declaration: {
+      apiVersion: 1,
+      basePath,
+    },
+  };
+}
+
 function parsePluginCapabilities(
   raw: unknown,
   hasBackend: boolean,
@@ -1816,45 +1881,24 @@ function parsePluginCapabilities(
 
   let inbox: CtPluginInboxCapability | undefined;
   if (raw.inbox !== undefined) {
-    if (!hasBackend) {
-      return {
-        ok: false,
-        error: "Manifest field 'capabilities.inbox' requires 'backend' to be declared.",
-      };
-    }
-    if (!isRecord(raw.inbox)) {
-      return { ok: false, error: "Manifest field 'capabilities.inbox' must be an object." };
-    }
-    if (
-      typeof raw.inbox.apiVersion !== "number" ||
-      !Number.isInteger(raw.inbox.apiVersion) ||
-      raw.inbox.apiVersion !== 1
-    ) {
-      return {
-        ok: false,
-        error: "Manifest field 'capabilities.inbox.apiVersion' must be 1.",
-      };
-    }
-    let basePath = DEFAULT_INBOX_CAPABILITY_BASE_PATH;
-    if (raw.inbox.basePath !== undefined) {
-      const pathCheck = validateHttpRelativePath(raw.inbox.basePath, "capabilities.inbox.basePath");
-      if (!pathCheck.ok) {
-        return { ok: false, error: pathCheck.error };
-      }
-      basePath =
-        pathCheck.path.length > 1 && pathCheck.path.endsWith("/")
-          ? pathCheck.path.slice(0, -1)
-          : pathCheck.path;
-    }
-    inbox = {
-      apiVersion: 1,
-      basePath,
-    };
+    const parsed = parseCapabilityDeclaration(raw.inbox, "inbox", hasBackend);
+    if (!parsed.ok) return parsed;
+    inbox = parsed.declaration;
+  }
+
+  let ops: CtPluginOpsCapability | undefined;
+  if (raw.ops !== undefined) {
+    const parsed = parseCapabilityDeclaration(raw.ops, "ops", hasBackend);
+    if (!parsed.ok) return parsed;
+    ops = parsed.declaration;
   }
 
   return {
     ok: true,
-    capabilities: inbox !== undefined ? { inbox } : {},
+    capabilities: {
+      ...(inbox !== undefined ? { inbox } : {}),
+      ...(ops !== undefined ? { ops } : {}),
+    },
   };
 }
 

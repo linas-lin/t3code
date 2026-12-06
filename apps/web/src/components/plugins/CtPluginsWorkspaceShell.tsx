@@ -115,7 +115,9 @@ export function CtPluginsWorkspaceShell({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resolves /plugins landing route to the configured default or last-active plugin tab
   useEffect(() => {
-    if (!isWorkspaceRoute || activePluginId !== null || !initialized) return;
+    if (!isWorkspaceRoute || activePluginId !== null || !initialized || workspaceSettingsOpen) {
+      return;
+    }
     if (defaultLandingPluginId !== null) {
       closeWorkspaceSettings();
       void navigate({
@@ -128,6 +130,7 @@ export function CtPluginsWorkspaceShell({
     isWorkspaceRoute,
     activePluginId,
     initialized,
+    workspaceSettingsOpen,
     defaultLandingPluginId,
     navigate,
     closeWorkspaceSettings,
@@ -363,7 +366,7 @@ export function CtPluginsWorkspaceShell({
                   <RefreshCwIcon className="size-3.5" aria-hidden />
                   <span>{gt`Reload plugin`}</span>
                 </Button>
-                <Button size="sm" variant="outline" onClick={openWorkspaceSettings}>
+                <Button size="sm" variant="outline" onClick={() => openWorkspaceSettings()}>
                   <SettingsIcon className="size-3.5" aria-hidden />
                   <span>{gt`Plugin settings`}</span>
                 </Button>
@@ -395,7 +398,7 @@ export function CtPluginsWorkspaceShell({
                   <PowerIcon className="size-3.5" aria-hidden />
                   <span>{gt`Enable plugin`}</span>
                 </Button>
-                <Button size="sm" variant="outline" onClick={openWorkspaceSettings}>
+                <Button size="sm" variant="outline" onClick={() => openWorkspaceSettings()}>
                   <SettingsIcon className="size-3.5" aria-hidden />
                   <span>{gt`Plugin settings`}</span>
                 </Button>
@@ -425,7 +428,7 @@ export function CtPluginsWorkspaceShell({
             </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
-            <Button size="sm" variant="outline" onClick={openWorkspaceSettings}>
+            <Button size="sm" variant="outline" onClick={() => openWorkspaceSettings()}>
               <SettingsIcon className="size-3.5" aria-hidden />
               <span>{gt`Plugin settings`}</span>
             </Button>
@@ -455,7 +458,7 @@ export function CtPluginsWorkspaceShell({
           reloadingAll={isReloadingAll}
           onReloadAll={() => void reloadAllPluginsWithToast()}
           onSelectPlugin={handleSelectPlugin}
-          onOpenSettings={openWorkspaceSettings}
+          onOpenSettings={() => openWorkspaceSettings()}
           onToggleSettings={() => {
             if (showSettingsOverlay && !canCloseSettings) return;
             toggleWorkspaceSettings();

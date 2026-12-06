@@ -9,6 +9,7 @@ import {
   collectActivePluginRootThreadIds,
   createPluginHostSdk,
   resolveCrossPluginNavigationTarget,
+  resolvePluginSettingsTarget,
   resolveStartThreadTargetProject,
   startHostThread,
   syncPluginAvailabilitySnapshot,
@@ -210,6 +211,7 @@ describe("createPluginHostSdk", () => {
   it("wires host.plugins and host.bus and automatically tears down listeners on dispose", async () => {
     const intercom = new PluginIntercomHub();
     const navigateSpy = vi.fn(() => true);
+    const openSettingsSpy = vi.fn(() => true);
 
     syncPluginAvailabilitySnapshot([
       {
@@ -226,6 +228,7 @@ describe("createPluginHostSdk", () => {
       subscribeNavigate: () => () => {},
       intercom,
       navigateToTargetPlugin: navigateSpy,
+      openPluginSettings: openSettingsSpy,
       resolveTargetPlugin: (id) =>
         id === "ct-tasks" ? { state: "loaded" } : { state: "not_installed" },
     });
@@ -255,6 +258,9 @@ describe("createPluginHostSdk", () => {
 
     expect(callerHost.plugins.navigate("ct-tasks", "ticket", { key: "BLUE-1" })).toBe(true);
     expect(navigateSpy).toHaveBeenCalledWith("ct-tasks", "ticket", { key: "BLUE-1" });
+
+    expect(callerHost.plugins.openSettings("ct-ops", { tab: "vpn" })).toBe(true);
+    expect(openSettingsSpy).toHaveBeenCalledWith("ct-ops", { tab: "vpn" });
 
     const invoked = await callerHost.plugins.invoke("ct-tasks", "tickets.summary", {
       ticketKey: "BLUE-1",
@@ -364,6 +370,22 @@ describe("createPluginHostSdk", () => {
     expect(resolveCrossPluginNavigationTarget(baseState, "missing")).toEqual({
       kind: "none",
     });
+
+    // resolvePluginSettingsTarget routes enabled plugins to their settings section and disabled/missing ones to manage
+    expect(resolvePluginSettingsTarget(baseState, "main-only", { tab: "vpn" })).toEqual({
+      section: "plugin",
+      pluginId: "main-only",
+      search: { tab: "vpn" },
+    });
+    expect(resolvePluginSettingsTarget(baseState, "disabled-plugin", { tab: "vpn" })).toEqual({
+      section: "manage",
+      search: { tab: "vpn", targetPluginId: "disabled-plugin" },
+    });
+    expect(resolvePluginSettingsTarget(baseState, "missing")).toEqual({
+      section: "manage",
+      search: { targetPluginId: "missing" },
+    });
+    expect(resolvePluginSettingsTarget(baseState, "   ")).toBeNull();
   });
 });
 

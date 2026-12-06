@@ -41,6 +41,7 @@ import {
   resolvePluginTabMeta,
   usePluginStore,
   type CtPluginsLandingMode,
+  type PluginWorkspaceSettingsTarget,
 } from "./pluginStore";
 import { PLUGIN_UI_KIT } from "./pluginUiKit";
 
@@ -50,6 +51,20 @@ export type CtPluginsSettingsSection =
   | { readonly kind: "plugin"; readonly pluginId: string };
 
 const FIRST_AVAILABLE_VALUE = "__first_available__";
+
+function resolveSectionFromTarget(
+  target: PluginWorkspaceSettingsTarget,
+  enabledPlugins: ReadonlyArray<{ readonly id: string }>,
+): CtPluginsSettingsSection {
+  if (target.section === "manage") return { kind: "manage" };
+  if (target.section === "general") return { kind: "general" };
+  if (target.pluginId) {
+    return enabledPlugins.some((plugin) => plugin.id === target.pluginId)
+      ? { kind: "plugin", pluginId: target.pluginId }
+      : { kind: "manage" };
+  }
+  return { kind: "general" };
+}
 
 export interface CtPluginsSettingsPanelProps {
   readonly canClose: boolean;
@@ -70,6 +85,7 @@ export function CtPluginsSettingsPanel({
   const runtimeById = usePluginStore((state) => state.runtimeById);
   const layoutPreferencesById = usePluginStore((state) => state.layoutPreferencesById);
   const workspacePreferences = usePluginStore((state) => state.workspacePreferences);
+  const workspaceSettingsTarget = usePluginStore((state) => state.workspaceSettingsTarget);
   const moveTabPlugin = usePluginStore((state) => state.moveTabPlugin);
   const setTabHidden = usePluginStore((state) => state.setTabHidden);
   const setLandingMode = usePluginStore((state) => state.setLandingMode);
@@ -83,19 +99,45 @@ export function CtPluginsSettingsPanel({
   );
   const reloadPlugin = usePluginStore((state) => state.reloadPlugin);
 
-  const [section, setSection] = useState<CtPluginsSettingsSection>(
-    () => initialSection ?? { kind: "general" },
-  );
+  const [localSelection, setLocalSelection] = useState<{
+    readonly section: CtPluginsSettingsSection;
+    readonly overriddenNonce: number | null;
+  }>(() => ({
+    section: initialSection ?? { kind: "general" },
+    overriddenNonce: null,
+  }));
+
+  const selectSection = (next: CtPluginsSettingsSection) => {
+    setLocalSelection({
+      section: next,
+      overriddenNonce: workspaceSettingsTarget?.nonce ?? null,
+    });
+  };
 
   const orderedTabPlugins = resolveOrderedTabPlugins(plugins, runtimeById, workspacePreferences);
   const enabledPlugins = plugins.filter((plugin) => plugin.enabled);
   const hiddenSet = new Set(workspacePreferences.hiddenTabIds);
   const mutedSet = new Set(workspacePreferences.mutedNotificationIds);
 
+  const isTargetActive =
+    workspaceSettingsTarget !== null &&
+    workspaceSettingsTarget.nonce !== localSelection.overriddenNonce;
+  const activeSection: CtPluginsSettingsSection = isTargetActive
+    ? resolveSectionFromTarget(workspaceSettingsTarget, enabledPlugins)
+    : localSelection.section;
+
   const effectiveSection: CtPluginsSettingsSection =
-    section.kind === "plugin" && !enabledPlugins.some((plugin) => plugin.id === section.pluginId)
+    activeSection.kind === "plugin" &&
+    !enabledPlugins.some((plugin) => plugin.id === activeSection.pluginId)
       ? { kind: "general" }
-      : section;
+      : activeSection;
+
+  const activePluginSearch =
+    isTargetActive &&
+    effectiveSection.kind === "plugin" &&
+    workspaceSettingsTarget.pluginId === effectiveSection.pluginId
+      ? workspaceSettingsTarget.search
+      : undefined;
 
   const hasCustomWorkspacePrefs =
     workspacePreferences.tabOrder.length > 0 ||
@@ -163,7 +205,7 @@ export function CtPluginsSettingsPanel({
             type="button"
             data-settings-nav="general"
             data-active={effectiveSection.kind === "general" ? "true" : "false"}
-            onClick={() => setSection({ kind: "general" })}
+            onClick={() => selectSection({ kind: "general" })}
             className={cn(
               "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium transition-colors",
               effectiveSection.kind === "general"
@@ -178,7 +220,7 @@ export function CtPluginsSettingsPanel({
             type="button"
             data-settings-nav="manage"
             data-active={effectiveSection.kind === "manage" ? "true" : "false"}
-            onClick={() => setSection({ kind: "manage" })}
+            onClick={() => selectSection({ kind: "manage" })}
             className={cn(
               "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium transition-colors",
               effectiveSection.kind === "manage"
@@ -214,7 +256,7 @@ export function CtPluginsSettingsPanel({
                   type="button"
                   data-settings-nav={`plugin:${plugin.id}`}
                   data-active={isSelected ? "true" : "false"}
-                  onClick={() => setSection({ kind: "plugin", pluginId: plugin.id })}
+                  onClick={() => selectSection({ kind: "plugin", pluginId: plugin.id })}
                   className={cn(
                     "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium transition-colors",
                     isSelected
@@ -491,7 +533,7 @@ export function CtPluginsSettingsPanel({
           ) : effectiveSection.kind === "manage" ? (
             <div data-slot="ct-plugins-settings-manage" className="mx-auto max-w-5xl space-y-6">
               <PluginManagementSections
-                onOpenPluginConfigure={(pluginId) => setSection({ kind: "plugin", pluginId })}
+                onOpenPluginConfigure={(pluginId) => selectSection({ kind: "plugin", pluginId })}
                 onPluginOpened={onClose}
               />
             </div>
@@ -527,7 +569,7 @@ export function CtPluginsSettingsPanel({
                             size="xs"
                             variant="ghost-muted"
                             data-slot="plugin-workspace-header-chip"
-                            onClick={() => setSection({ kind: "manage" })}
+                            onClick={() => selectSection({ kind: "manage" })}
                           >
                             <FolderGit2Icon className="size-3" aria-hidden />
                             <span className="max-w-44 truncate">{selectedBinding.label}</span>
@@ -565,7 +607,7 @@ export function CtPluginsSettingsPanel({
                   key={selectedBinding.scopeKey}
                   plugin={selectedPlugin}
                   binding={selectedBinding}
-                  onManageInPlugins={() => setSection({ kind: "manage" })}
+                  onManageInPlugins={() => selectSection({ kind: "manage" })}
                 />
               ) : null}
 
@@ -586,6 +628,7 @@ export function CtPluginsSettingsPanel({
                         plugin={selectedPlugin}
                         host={selectedPluginRuntime.host}
                         uiKit={PLUGIN_UI_KIT}
+                        search={activePluginSearch}
                       />
                     </PluginErrorBoundary>
                   );

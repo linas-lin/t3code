@@ -1851,4 +1851,75 @@ describe("pluginHttp", () => {
         }),
       ).pipe(Effect.provide(testUtilLayer)),
   );
+
+  it.live(
+    "resolveCapabilityBackend resolves lazy ops capability plugins with default basePath without matching inbox",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const pathApi = yield* Path.Path;
+          const temp = yield* fs.makeTempDirectoryScoped({ prefix: "plugin-ops-cap-" });
+          const opsDir = pathApi.join(temp, "ct-ops-demo");
+          const serverBaseDir = pathApi.join(temp, "server-state");
+          yield* fs.makeDirectory(opsDir, { recursive: true });
+
+          yield* fs.writeFileString(
+            pathApi.join(opsDir, "server.mjs"),
+            [
+              'import http from "node:http";',
+              "const server = http.createServer((req, res) => {",
+              '  if (req.url === "/api/health") { res.writeHead(200); res.end("ok"); return; }',
+              "  res.writeHead(404); res.end();",
+              "});",
+              'server.listen(Number(process.env.CT_PLUGIN_PORT), process.env.CT_PLUGIN_HOST || "127.0.0.1");',
+            ].join("\n"),
+          );
+          yield* fs.writeFileString(
+            pathApi.join(opsDir, "ct-plugin.json"),
+            JSON.stringify({
+              id: "ct-ops-demo",
+              name: "CT Ops Demo",
+              version: "1.0.0",
+              apiVersion: 1,
+              permissions: ["backend"],
+              backend: {
+                activation: "lazy",
+                command: [process.execPath, "server.mjs"],
+                healthcheck: "/api/health",
+              },
+              capabilities: { ops: { apiVersion: 1 } },
+            }),
+          );
+
+          const baseLayer = Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            NetService.layer,
+            FetchHttpClient.layer,
+            ProcessRunner.layer.pipe(Layer.provide(NodeServices.layer)),
+          );
+          const serverConfigLayer = ServerConfig.layerTest(process.cwd(), serverBaseDir).pipe(
+            Layer.provide(NodeServices.layer),
+          );
+          const pluginServiceLayer = PluginService.PluginService.layerWithOptions({
+            startupTimeoutMs: 5_000,
+            pollIntervalMs: 30,
+            workspaceSearchRoots: [pathApi.join(temp, "no-auto-scan")],
+          }).pipe(Layer.provide(serverConfigLayer), Layer.provide(baseLayer));
+
+          yield* Effect.gen(function* () {
+            const pluginService = yield* PluginService.PluginService;
+            yield* pluginService.install({ source: "local", path: opsDir });
+
+            expect(yield* pluginService.resolveCapabilityBackend("inbox")).toBeNull();
+            const resolvedOps = yield* pluginService.resolveCapabilityBackend("ops");
+            expect(resolvedOps).not.toBeNull();
+            expect(resolvedOps?.pluginId).toBe("ct-ops-demo");
+            expect(resolvedOps?.basePath).toBe("/api/capabilities/ops");
+            expect(resolvedOps?.endpoint.port).toBeGreaterThan(0);
+          }).pipe(Effect.provide(Layer.mergeAll(baseLayer, serverConfigLayer, pluginServiceLayer)));
+        }),
+      ).pipe(Effect.provide(testUtilLayer)),
+  );
 });

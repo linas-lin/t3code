@@ -18,7 +18,7 @@ import {
   type RuntimeMode,
   type ServerProvider,
 } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import { msg, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef } from "react";
 
@@ -47,6 +47,7 @@ import {
   resolvePluginAvailableContainers,
   resolvePluginSlotVisibility,
   usePluginStore,
+  type OpenWorkspaceSettingsInput,
   type PluginStoreState,
 } from "./pluginStore";
 import {
@@ -504,6 +505,7 @@ interface HostBridgeActions {
     subpath?: string,
     search?: Record<string, string>,
   ) => boolean;
+  openPluginSettings: (pluginId: string, search?: Record<string, string>) => boolean;
   openPluginModal: (pluginId: string, subpath?: string, search?: Record<string, string>) => void;
   closePluginModal: () => void;
   openRightDrawer: (pluginId: string, subpath?: string, search?: Record<string, string>) => void;
@@ -576,6 +578,36 @@ export function resolveCrossPluginNavigationTarget(
   return { kind: "none" };
 }
 
+export function resolvePluginSettingsTarget(
+  state: Pick<PluginStoreState, "plugins">,
+  rawPluginId: string,
+  search?: Record<string, string>,
+): OpenWorkspaceSettingsInput | null {
+  const targetId = typeof rawPluginId === "string" ? rawPluginId.trim() : "";
+  if (!targetId) return null;
+  const sanitizedSearch: Record<string, string> = {};
+  if (search && typeof search === "object") {
+    for (const [key, value] of Object.entries(search)) {
+      if (typeof value === "string") {
+        sanitizedSearch[key] = value;
+      }
+    }
+  }
+  const hasSearch = Object.keys(sanitizedSearch).length > 0;
+  const plugin = state.plugins.find((item) => item.id === targetId);
+  if (plugin?.enabled) {
+    return {
+      section: "plugin",
+      pluginId: targetId,
+      ...(hasSearch ? { search: sanitizedSearch } : {}),
+    };
+  }
+  return {
+    section: "manage",
+    search: { ...sanitizedSearch, targetPluginId: targetId },
+  };
+}
+
 export function buildPluginNavigateHref(
   pluginId: string,
   subpath?: string,
@@ -614,6 +646,15 @@ const DEFAULT_ACTIONS: HostBridgeActions = {
   openInEditor: async () => ({ ok: false, error: m(HOST_BRIDGE_NOT_READY_MESSAGE) }),
   navigateToPlugin: () => {},
   navigateToTargetPlugin: () => false,
+  openPluginSettings: (pluginId, search) => {
+    const state = usePluginStore.getState();
+    const target = resolvePluginSettingsTarget(state, pluginId, search);
+    if (!target) return false;
+    state.closePluginModal();
+    state.closeRightDrawer();
+    state.openWorkspaceSettings(target);
+    return true;
+  },
   openPluginModal: (pluginId, subpath, search) => {
     if (!canOpenPluginInModal(pluginId)) return;
     usePluginStore.getState().openPluginModal(pluginId, buildNavPayload(subpath, search));
@@ -798,6 +839,7 @@ export interface CreatePluginHostSdkHooks {
     subpath?: string,
     search?: Record<string, string>,
   ) => boolean;
+  readonly openPluginSettings?: (pluginId: string, search?: Record<string, string>) => boolean;
   readonly startThread?: (
     req: PluginStartThreadRequest,
     options?: PluginStartThreadOptions,
@@ -970,6 +1012,10 @@ export function createPluginHostSdk(
         const nav = hooks.navigateToTargetPlugin ?? pluginHostBridge.actions.navigateToTargetPlugin;
         return nav(targetPluginId, subpath, search);
       },
+      openSettings: (targetPluginId, search) => {
+        const open = hooks.openPluginSettings ?? pluginHostBridge.actions.openPluginSettings;
+        return open(targetPluginId, search);
+      },
       invoke: (targetPluginId, serviceName, payload, options) =>
         intercom.invoke({
           fromPluginId: pluginId,
@@ -1036,6 +1082,7 @@ export function useSyncPluginHostBridge(options: {
   } = options;
   const gt = useGT();
   const navigate = useNavigate();
+  const pathname = useLocation({ select: (location) => location.pathname });
   const navigateToMainApp = useNavigateToMainApp();
   const { resolvedTheme } = useTheme();
   const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
@@ -1565,6 +1612,21 @@ export function useSyncPluginHostBridge(options: {
     },
   );
 
+  const handleOpenPluginSettings = useEffectEvent(
+    (targetPluginId: string, search?: Record<string, string>): boolean => {
+      const storeState = usePluginStore.getState();
+      const target = resolvePluginSettingsTarget(storeState, targetPluginId, search);
+      if (!target) return false;
+      handleClosePluginModal();
+      handleCloseRightDrawer();
+      storeState.openWorkspaceSettings(target);
+      if (pathname !== "/plugins" && !pathname.startsWith("/plugins/")) {
+        void navigate({ to: "/plugins" });
+      }
+      return true;
+    },
+  );
+
   const handleToggleRightDrawer = useEffectEvent(
     (pluginId: string, subpath?: string, search?: Record<string, string>) => {
       if (onToggleRightDrawer) {
@@ -1599,6 +1661,7 @@ export function useSyncPluginHostBridge(options: {
       openInEditor: handleOpenInEditor,
       navigateToPlugin: handleNavigateToPlugin,
       navigateToTargetPlugin: handleNavigateToTargetPlugin,
+      openPluginSettings: handleOpenPluginSettings,
       openPluginModal: handleOpenPluginModal,
       closePluginModal: handleClosePluginModal,
       openRightDrawer: handleOpenRightDrawer,

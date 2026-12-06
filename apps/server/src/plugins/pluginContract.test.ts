@@ -6,6 +6,8 @@ import * as Path from "effect/Path";
 import { describe, expect } from "vite-plus/test";
 
 import {
+  DEFAULT_INBOX_CAPABILITY_BASE_PATH,
+  DEFAULT_OPS_CAPABILITY_BASE_PATH,
   isPathWithinRoot,
   isValidPluginId,
   matchGitRepoIdentity,
@@ -15,6 +17,7 @@ import {
   parsePluginRepoManifest,
   parsePluginRepoManifestJson,
   parseWorkspaceBindingDeclaration,
+  PLUGIN_CAPABILITY_NAMES,
   PLUGIN_MCP_MAX_TOOLS,
   resolveSafePluginSubpath,
   validatePluginRelativePath,
@@ -1217,6 +1220,87 @@ describe("readOnlyPolicy, codeExplorer, capabilities.inbox, and declarative plug
       backend: { command: ["node", "server.mjs"] },
       capabilities: {
         inbox: { apiVersion: 1, basePath: "/api/../secret" },
+      },
+    });
+    expect(badBasePath.ok).toBe(false);
+  });
+
+  it("parses capabilities.ops alongside inbox with default and custom basePath and requires backend", () => {
+    expect(PLUGIN_CAPABILITY_NAMES).toEqual(["inbox", "ops"]);
+    expect(DEFAULT_INBOX_CAPABILITY_BASE_PATH).toBe("/api/items");
+    expect(DEFAULT_OPS_CAPABILITY_BASE_PATH).toBe("/api/capabilities/ops");
+
+    const withDefault = parsePluginManifest({
+      id: "ct-ops",
+      name: "CT Ops",
+      version: "1.0.0",
+      apiVersion: 1,
+      backend: { command: ["node", "server.mjs"] },
+      capabilities: {
+        ops: { apiVersion: 1 },
+      },
+    });
+    expect(withDefault.ok).toBe(true);
+    if (withDefault.ok) {
+      expect(withDefault.manifest.capabilities).toEqual({
+        ops: {
+          apiVersion: 1,
+          basePath: "/api/capabilities/ops",
+        },
+      });
+    }
+
+    const withCustomAndInbox = parsePluginManifest({
+      id: "ct-ops",
+      name: "CT Ops",
+      version: "1.0.0",
+      apiVersion: 1,
+      backend: { command: ["node", "server.mjs"] },
+      capabilities: {
+        inbox: { apiVersion: 1 },
+        ops: { apiVersion: 1, basePath: "/v2/ops/" },
+      },
+    });
+    expect(withCustomAndInbox.ok).toBe(true);
+    if (withCustomAndInbox.ok) {
+      expect(withCustomAndInbox.manifest.capabilities).toEqual({
+        inbox: { apiVersion: 1, basePath: "/api/items" },
+        ops: { apiVersion: 1, basePath: "/v2/ops" },
+      });
+    }
+
+    const noBackend = parsePluginManifest({
+      id: "ct-ops",
+      name: "CT Ops",
+      version: "1.0.0",
+      apiVersion: 1,
+      capabilities: {
+        ops: { apiVersion: 1 },
+      },
+    });
+    expect(noBackend.ok).toBe(false);
+    if (!noBackend.ok) expect(noBackend.error).toContain("capabilities.ops");
+
+    const badVersion = parsePluginManifest({
+      id: "ct-ops",
+      name: "CT Ops",
+      version: "1.0.0",
+      apiVersion: 1,
+      backend: { command: ["node", "server.mjs"] },
+      capabilities: {
+        ops: { apiVersion: 2 },
+      },
+    });
+    expect(badVersion.ok).toBe(false);
+
+    const badBasePath = parsePluginManifest({
+      id: "ct-ops",
+      name: "CT Ops",
+      version: "1.0.0",
+      apiVersion: 1,
+      backend: { command: ["node", "server.mjs"] },
+      capabilities: {
+        ops: { apiVersion: 1, basePath: "/ops/../secret" },
       },
     });
     expect(badBasePath.ok).toBe(false);

@@ -971,4 +971,47 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
     expect(text).not.toContain("UI not built");
     expect(text).not.toContain("Backend:");
   });
+
+  it("renders Ops provider capability badge and stabilizes the Configure dialog scroll height", () => {
+    const opsPlugin = makePlugin("ct-ops", {
+      name: "CT Ops",
+      backend: { activation: "lazy", command: ["node", "server.mjs"] },
+      capabilities: { ops: { apiVersion: 1, basePath: "/api/capabilities/ops" } },
+      contributes: { slots: ["settings"] },
+    });
+
+    usePluginStore.setState({
+      initialized: true,
+      plugins: [opsPlugin],
+      runtimeById: {
+        "ct-ops": makeRuntime({
+          settings: { Component: CustomSettingsSection },
+        }),
+      },
+    });
+
+    let tree = renderPage();
+    const card = findFirstElement(tree, (el) => el.props["data-plugin-card"] === "ct-ops");
+    expect(card).toBeDefined();
+    expect(extractText(card)).toContain("Ops provider");
+
+    // Open Configure dialog and verify stable height + scrollbar-gutter classes
+    const configureBtn = findFirstElement(
+      card,
+      (el) => el.props["data-plugin-configure-button"] === "ct-ops",
+    );
+    expect(configureBtn).toBeDefined();
+    (configureBtn?.props.onClick as (() => void) | undefined)?.();
+
+    tree = renderPage();
+    const scrollContainer = findFirstElement(
+      tree,
+      (el) =>
+        el.type === "div" &&
+        typeof el.props.className === "string" &&
+        el.props.className.includes("h-[75vh]") &&
+        el.props.className.includes("[scrollbar-gutter:stable]"),
+    );
+    expect(scrollContainer).toBeDefined();
+  });
 });

@@ -943,12 +943,43 @@ describe("pluginStore", () => {
       ),
     ).toBeNull();
 
-    // Workspace settings open/close/toggle.
+    // Workspace settings open/close/toggle and target nonce handling.
     expect(usePluginStore.getState().workspaceSettingsOpen).toBe(false);
+    expect(usePluginStore.getState().workspaceSettingsTarget).toBeNull();
     usePluginStore.getState().openWorkspaceSettings();
     expect(usePluginStore.getState().workspaceSettingsOpen).toBe(true);
+    expect(usePluginStore.getState().workspaceSettingsTarget).toBeNull();
+
+    // Opening with target sets workspaceSettingsTarget and increments nonce on repeat calls.
+    usePluginStore.getState().openWorkspaceSettings({
+      section: "plugin",
+      pluginId: "alpha",
+      search: { tab: "vpn" },
+    });
+    const firstTarget = usePluginStore.getState().workspaceSettingsTarget;
+    expect(firstTarget).toMatchObject({
+      section: "plugin",
+      pluginId: "alpha",
+      search: { tab: "vpn" },
+    });
+    expect(firstTarget?.nonce).toBeGreaterThan(0);
+
+    usePluginStore.getState().openWorkspaceSettings({
+      section: "plugin",
+      pluginId: "alpha",
+      search: { tab: "vpn" },
+    });
+    const secondTarget = usePluginStore.getState().workspaceSettingsTarget;
+    expect(secondTarget?.nonce).toBe((firstTarget?.nonce ?? 0) + 1);
+
+    // Non-target objects (e.g. a DOM MouseEvent from onClick={openWorkspaceSettings}) are ignored.
+    usePluginStore.getState().openWorkspaceSettings({ type: "click" } as never);
+    expect(usePluginStore.getState().workspaceSettingsTarget).toEqual(secondTarget);
+
+    // Closing / toggling off resets workspaceSettingsTarget to null.
     usePluginStore.getState().toggleWorkspaceSettings();
     expect(usePluginStore.getState().workspaceSettingsOpen).toBe(false);
+    expect(usePluginStore.getState().workspaceSettingsTarget).toBeNull();
 
     // Hidden tabs and uninstall cleanup.
     usePluginStore.getState().setTabHidden("beta", true);

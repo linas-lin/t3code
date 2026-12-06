@@ -1,3 +1,5 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - spins up a real loopback HTTP server to verify capability forwarding.
+import * as NodeHttp from "node:http";
 import { it } from "@effect/vitest";
 import {
   DEFAULT_RUNTIME_MODE,
@@ -32,6 +34,7 @@ import * as PersonalMemoryService from "../personal/PersonalMemoryService.ts";
 import { derivePersonalPaths } from "../personal/personalPaths.ts";
 import { REDACTED_VALUE } from "../personal/personalSanitizer.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -72,6 +75,13 @@ const PROJECT_DELETED: Project = {
   title: "Deleted Project",
   workspaceRoot: "/tmp/deleted",
   deletedAt: NOW_ISO_STRING,
+};
+
+const PROJECT_SCRATCH: Project = {
+  ...PROJECT_1,
+  id: ProjectId.make("proj-scratch"),
+  title: "No project",
+  workspaceRoot: "/tmp/scratch",
 };
 
 const PROVIDER_1: ServerProvider = {
@@ -180,6 +190,8 @@ function createHarness(options?: {
   readonly providePersonalMemory?: boolean;
   readonly baseDir?: string;
   readonly personalMemory?: PersonalMemoryService.PersonalMemoryServiceShape;
+  readonly resolveCapabilityBackend?: PluginService.PluginServiceShape["resolveCapabilityBackend"];
+  readonly managedFoldersLayer?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
 }) {
   const state: MockState = {
     tokens: new Map([
@@ -230,7 +242,7 @@ function createHarness(options?: {
     uninstall: () => Effect.die("unused"),
     readAsset: () => Effect.die("unused"),
     ensureBackendReady: () => Effect.die("unused"),
-    resolveCapabilityBackend: () => Effect.succeed(null),
+    resolveCapabilityBackend: options?.resolveCapabilityBackend ?? (() => Effect.succeed(null)),
     detectWorkspace: () => Effect.die("unused"),
     bindWorkspace: () => Effect.die("unused"),
     unbindWorkspace: () => Effect.die("unused"),
@@ -287,7 +299,13 @@ function createHarness(options?: {
       updatedAt: NOW_ISO_STRING,
     }),
     getById: (projectId) =>
-      Effect.succeed(projectId === PROJECT_1.id ? Option.some(PROJECT_1) : Option.none()),
+      Effect.succeed(
+        projectId === PROJECT_1.id
+          ? Option.some(PROJECT_1)
+          : projectId === PROJECT_SCRATCH.id
+            ? Option.some(PROJECT_SCRATCH)
+            : Option.none(),
+      ),
   });
 
   const mockProviderRegistry = Layer.mock(ProviderRegistry.ProviderRegistry)({
@@ -398,6 +416,8 @@ function createHarness(options?: {
           )
         : Layer.empty;
 
+  const optionalManagedFoldersLayer = options?.managedFoldersLayer ?? Layer.empty;
+
   const appLayer = PluginHostCallbackHttp.layer.pipe(
     Layer.provide(Layer.succeed(PluginService.PluginService, mockPluginService)),
     Layer.provide(mockProjectService),
@@ -406,6 +426,7 @@ function createHarness(options?: {
     Layer.provide(mockThreadManagement),
     Layer.provide(mockServerSettings),
     Layer.provide(optionalPersonalMemoryLayer),
+    Layer.provide(optionalManagedFoldersLayer),
     Layer.provide(configLayer),
     Layer.provide(baseLayer),
   );
@@ -1573,6 +1594,326 @@ describe("pluginHostCallbackHttp", () => {
               }),
             );
             expect(badRes.status).toBe(400);
+          });
+        }),
+      ),
+  );
+
+  it.live(
+    "probes and forwards cross-plugin capability requests with auth, header isolation, and guards",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const receivedRequests: Array<{
+            method: string | undefined;
+            url: string | undefined;
+            headers: NodeHttp.IncomingHttpHeaders;
+            body: string;
+          }> = [];
+
+          const upstreamServer = yield* Effect.acquireRelease(
+            Effect.promise(
+              () =>
+                new Promise<{ server: NodeHttp.Server; port: number }>((resolve, reject) => {
+                  const server = NodeHttp.createServer((req, res) => {
+                    const chunks: Buffer[] = [];
+                    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+                    req.on("end", () => {
+                      const bodyText = Buffer.concat(chunks).toString("utf8");
+                      receivedRequests.push({
+                        method: req.method,
+                        url: req.url,
+                        headers: req.headers,
+                        body: bodyText,
+                      });
+                      if (req.url?.startsWith("/api/capabilities/ops/empty")) {
+                        res.writeHead(204);
+                        res.end();
+                        return;
+                      }
+                      if (req.url?.startsWith("/api/capabilities/ops/fail")) {
+                        res.writeHead(422, { "content-type": "application/json" });
+                        res.end(JSON.stringify({ ok: false, reason: "bad_profile" }));
+                        return;
+                      }
+                      res.writeHead(201, { "content-type": "application/json; charset=utf-8" });
+                      res.end(
+                        JSON.stringify({
+                          ok: true,
+                          method: req.method,
+                          url: req.url,
+                          echo: bodyText ? JSON.parse(bodyText) : null,
+                        }),
+                      );
+                    });
+                  });
+                  server.on("error", reject);
+                  server.listen(0, "127.0.0.1", () => {
+                    const addr = server.address();
+                    if (!addr || typeof addr === "string") {
+                      reject(new Error("Expected TCP address"));
+                      return;
+                    }
+                    resolve({ server, port: addr.port });
+                  });
+                }),
+            ),
+            ({ server }) =>
+              Effect.promise(
+                () =>
+                  new Promise<void>((resolve) => {
+                    server.close(() => resolve());
+                  }),
+              ),
+          );
+
+          let opsPort = upstreamServer.port;
+          const harness = createHarness({
+            resolveCapabilityBackend: (capability) => {
+              if (capability === "ops") {
+                return Effect.succeed({
+                  pluginId: "ct-ops",
+                  endpoint: {
+                    host: "127.0.0.1",
+                    port: opsPort,
+                    token: "ops-backend-secret-token",
+                  },
+                  basePath: "/api/capabilities/ops",
+                });
+              }
+              return Effect.succeed(null);
+            },
+          });
+          harness.state.tokens.set("ct-ops", {
+            token: "ops-caller-token",
+            enabled: true,
+            permissions: ["backend", "host-callback"],
+          });
+
+          const { handler } = yield* harness.acquire();
+
+          yield* Effect.promise(async () => {
+            const authHeaders = {
+              "x-ct-plugin-id": "ct-slack-relay",
+              "x-ct-plugin-token": "valid-secret-token",
+            };
+
+            // Unauthenticated probe -> 401
+            const unauth = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/capabilities/ops"),
+            );
+            expect(unauth.status).toBe(401);
+
+            // Invalid capability -> 400
+            const invalidProbe = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/capabilities/unknown", {
+                headers: authHeaders,
+              }),
+            );
+            expect(invalidProbe.status).toBe(400);
+
+            // Available ops capability probe -> 200
+            const opsProbe = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/capabilities/ops", {
+                headers: authHeaders,
+              }),
+            );
+            expect(opsProbe.status).toBe(200);
+            expect(await opsProbe.json()).toEqual({
+              available: true,
+              pluginId: "ct-ops",
+              basePath: "/api/capabilities/ops",
+            });
+
+            // Unavailable inbox capability probe -> 200 { available: false, pluginId: null }
+            const inboxProbe = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/capabilities/inbox", {
+                headers: authHeaders,
+              }),
+            );
+            expect(inboxProbe.status).toBe(200);
+            expect(await inboxProbe.json()).toEqual({
+              available: false,
+              pluginId: null,
+            });
+
+            // Forwarding to unavailable capability -> 404 capability_unavailable
+            const unavailForward = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/capabilities/inbox/list", {
+                headers: authHeaders,
+              }),
+            );
+            expect(unavailForward.status).toBe(404);
+            expect(await unavailForward.json()).toMatchObject({
+              code: "capability_unavailable",
+            });
+
+            // Path traversal, encoded traversal, null bytes, and double-slash subpaths rejected with 400
+            for (const badPath of [
+              "http://127.0.0.1:3773/api/plugins/_host/capabilities/ops/../secret",
+              "http://127.0.0.1:3773/api/plugins/_host/capabilities/ops/%2e%2e/secret",
+              "http://127.0.0.1:3773/api/plugins/_host/capabilities/ops/vpn/%00/status",
+              "http://127.0.0.1:3773/api/plugins/_host/capabilities/ops//status",
+            ]) {
+              const badRes = await handler(new Request(badPath, { headers: authHeaders }));
+              expect(badRes.status).toBe(400);
+            }
+
+            // Self-forwarding rejected with 400
+            const selfCall = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/capabilities/ops/vpn/status", {
+                headers: {
+                  "x-ct-plugin-id": "ct-ops",
+                  "x-ct-plugin-token": "ops-caller-token",
+                },
+              }),
+            );
+            expect(selfCall.status).toBe(400);
+            expect(await selfCall.json()).toMatchObject({
+              code: "invalid_request",
+            });
+
+            // POST forwarding relays method, query, body, safe headers, and strips cookie/caller token
+            const forwardRes = await handler(
+              new Request(
+                "http://127.0.0.1:3773/api/plugins/_host/capabilities/ops/vpn/start?profile=qa",
+                {
+                  method: "POST",
+                  headers: {
+                    ...authHeaders,
+                    "content-type": "application/json",
+                    accept: "application/json",
+                    cookie: "session=secret-cookie",
+                  },
+                  body: JSON.stringify({ env: "qa" }),
+                },
+              ),
+            );
+            expect(forwardRes.status).toBe(201);
+            expect(forwardRes.headers.get("cache-control")).toBe("no-store");
+            expect(forwardRes.headers.get("x-content-type-options")).toBe("nosniff");
+            expect(forwardRes.headers.get("content-type")).toContain("application/json");
+            expect(await forwardRes.json()).toEqual({
+              ok: true,
+              method: "POST",
+              url: "/api/capabilities/ops/vpn/start?profile=qa",
+              echo: { env: "qa" },
+            });
+
+            expect(receivedRequests).toHaveLength(1);
+            expect(receivedRequests[0]?.headers["x-ct-plugin-id"]).toBe("ct-ops");
+            expect(receivedRequests[0]?.headers["x-ct-plugin-token"]).toBe(
+              "ops-backend-secret-token",
+            );
+            expect(receivedRequests[0]?.headers["x-ct-caller-plugin-id"]).toBe("ct-slack-relay");
+            expect(receivedRequests[0]?.headers["cookie"]).toBeUndefined();
+            expect(receivedRequests[0]?.headers["accept"]).toBe("application/json");
+
+            // Upstream 422 status and body relayed cleanly
+            const errForward = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/capabilities/ops/fail", {
+                method: "DELETE",
+                headers: authHeaders,
+              }),
+            );
+            expect(errForward.status).toBe(422);
+            expect(await errForward.json()).toEqual({ ok: false, reason: "bad_profile" });
+
+            // Upstream 204 empty response relayed cleanly
+            const emptyForward = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/capabilities/ops/empty", {
+                method: "PUT",
+                headers: authHeaders,
+              }),
+            );
+            expect(emptyForward.status).toBe(204);
+
+            // Network error returns 502 backend_error
+            opsPort = 1;
+            const networkErr = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/capabilities/ops/vpn/status", {
+                headers: authHeaders,
+              }),
+            );
+            expect(networkErr.status).toBe(502);
+            expect(await networkErr.json()).toMatchObject({ code: "backend_error" });
+          });
+        }),
+      ),
+  );
+
+  it.live(
+    "falls back to scratch project when projectId is omitted and ManagedProjectFolders is provided",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          let scratchCalls = 0;
+          let failScratch = false;
+          const harness = createHarness({
+            managedFoldersLayer: Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/tmp/projects",
+              ensureScratchProject: Effect.suspend(() => {
+                scratchCalls += 1;
+                if (failScratch) {
+                  return Effect.fail(
+                    new ManagedProjectFolders.ScratchUnavailableError({ baseDir: "/tmp/home" }),
+                  );
+                }
+                return Effect.succeed({ projectId: PROJECT_SCRATCH.id });
+              }),
+            }),
+          });
+          const { handler } = yield* harness.acquire();
+
+          yield* Effect.promise(async () => {
+            const headers = {
+              "content-type": "application/json",
+              "x-ct-plugin-id": "ct-slack-relay",
+              "x-ct-plugin-token": "valid-secret-token",
+            };
+
+            // Omitting projectId resolves scratch project
+            const res = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  prompt: "Run ops analysis without an explicit project",
+                  title: "Scratch thread",
+                }),
+              }),
+            );
+            expect(res.status).toBe(200);
+            expect(scratchCalls).toBe(1);
+            expect(harness.state.launchedInputs[0]?.projectId).toBe(PROJECT_SCRATCH.id);
+
+            // Explicit empty projectId is still rejected with 400
+            const emptyProjectRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "   ",
+                  prompt: "Should fail",
+                }),
+              }),
+            );
+            expect(emptyProjectRes.status).toBe(400);
+            expect(scratchCalls).toBe(1);
+
+            // ScratchUnavailableError returns 400
+            failScratch = true;
+            const unavailableRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  prompt: "Scratch unavailable",
+                }),
+              }),
+            );
+            expect(unavailableRes.status).toBe(400);
+            expect(scratchCalls).toBe(2);
           });
         }),
       ),

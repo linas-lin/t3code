@@ -619,6 +619,55 @@ export interface PluginNavigationRecord {
   readonly nonce: number;
 }
 
+export type PluginWorkspaceSettingsSectionKind = "general" | "manage" | "plugin";
+
+export interface PluginWorkspaceSettingsTarget {
+  readonly section?: PluginWorkspaceSettingsSectionKind | undefined;
+  readonly pluginId?: string | undefined;
+  readonly search?: Readonly<Record<string, string>> | undefined;
+  readonly nonce: number;
+}
+
+export interface OpenWorkspaceSettingsInput {
+  readonly section?: PluginWorkspaceSettingsSectionKind | undefined;
+  readonly pluginId?: string | undefined;
+  readonly search?: Readonly<Record<string, string>> | undefined;
+}
+
+function sanitizeWorkspaceSettingsTargetInput(raw: unknown): OpenWorkspaceSettingsInput | null {
+  if (!isPlainRecord(raw)) return null;
+  const section: PluginWorkspaceSettingsSectionKind | undefined =
+    raw.section === "general" || raw.section === "manage" || raw.section === "plugin"
+      ? raw.section
+      : undefined;
+  const pluginId =
+    typeof raw.pluginId === "string" && raw.pluginId.trim().length > 0
+      ? raw.pluginId.trim()
+      : undefined;
+  let search: Record<string, string> | undefined;
+  if (isPlainRecord(raw.search)) {
+    const entries: Record<string, string> = {};
+    let hasEntries = false;
+    for (const [key, value] of Object.entries(raw.search)) {
+      if (typeof value === "string") {
+        entries[key] = value;
+        hasEntries = true;
+      }
+    }
+    if (hasEntries) {
+      search = entries;
+    }
+  }
+  if (section === undefined && pluginId === undefined && search === undefined) {
+    return null;
+  }
+  return {
+    ...(section !== undefined ? { section } : {}),
+    ...(pluginId !== undefined ? { pluginId } : {}),
+    ...(search !== undefined ? { search } : {}),
+  };
+}
+
 export interface PluginStoreDeps {
   readonly listPlugins: typeof listPluginsApi;
   readonly inspectPluginSource: typeof inspectPluginSourceApi;
@@ -656,6 +705,7 @@ const loadGenerationById = new Map<string, number>();
 const navigateListenersById = new Map<string, Set<(nav: PluginNavigationEvent) => void>>();
 const pendingNavigationById = new Map<string, PluginNavigationEvent>();
 let navSequence = 0;
+let settingsTargetSequence = 0;
 
 function nextLoadGeneration(pluginId: string): number {
   const next = (loadGenerationById.get(pluginId) ?? 0) + 1;
@@ -706,6 +756,7 @@ export interface PluginStoreState {
   readonly layoutPreferencesById: Readonly<Record<string, PluginUserLayoutPreferences>>;
   readonly workspacePreferences: CtPluginsWorkspacePreferences;
   readonly workspaceSettingsOpen: boolean;
+  readonly workspaceSettingsTarget: PluginWorkspaceSettingsTarget | null;
   /** Latest detection candidates per workspace binding scope. */
   readonly workspaceCandidatesByScope: Readonly<
     Record<string, ReadonlyArray<PluginWorkspaceCandidate>>
@@ -738,7 +789,7 @@ export interface PluginStoreState {
     pluginId: string,
     summary: PluginNotificationSummary | null,
   ) => void;
-  readonly openWorkspaceSettings: () => void;
+  readonly openWorkspaceSettings: (target?: OpenWorkspaceSettingsInput) => void;
   readonly closeWorkspaceSettings: () => void;
   readonly toggleWorkspaceSettings: () => void;
   readonly setTabOrder: (tabOrder: ReadonlyArray<string>) => void;
@@ -1193,6 +1244,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     layoutPreferencesById: initialLayout.layoutPreferencesById,
     workspacePreferences: initialWorkspacePreferences,
     workspaceSettingsOpen: false,
+    workspaceSettingsTarget: null,
     workspaceCandidatesByScope: {},
 
     refreshPlugins: async () => {
@@ -1603,16 +1655,36 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
       });
     },
 
-    openWorkspaceSettings: () => {
+    openWorkspaceSettings: (target) => {
+      const sanitized = sanitizeWorkspaceSettingsTargetInput(target);
+      if (sanitized !== null) {
+        const nextTarget: PluginWorkspaceSettingsTarget = {
+          ...sanitized,
+          nonce: ++settingsTargetSequence,
+        };
+        set({
+          workspaceSettingsOpen: true,
+          workspaceSettingsTarget: nextTarget,
+        });
+        return;
+      }
       set((state) => (state.workspaceSettingsOpen ? state : { workspaceSettingsOpen: true }));
     },
 
     closeWorkspaceSettings: () => {
-      set((state) => (!state.workspaceSettingsOpen ? state : { workspaceSettingsOpen: false }));
+      set((state) =>
+        !state.workspaceSettingsOpen && state.workspaceSettingsTarget === null
+          ? state
+          : { workspaceSettingsOpen: false, workspaceSettingsTarget: null },
+      );
     },
 
     toggleWorkspaceSettings: () => {
-      set((state) => ({ workspaceSettingsOpen: !state.workspaceSettingsOpen }));
+      set((state) =>
+        state.workspaceSettingsOpen
+          ? { workspaceSettingsOpen: false, workspaceSettingsTarget: null }
+          : { workspaceSettingsOpen: true },
+      );
     },
 
     setTabOrder: (tabOrder) => {
@@ -1996,6 +2068,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
       autoDetectedWorkspaceScopes.clear();
       syncPluginAvailabilitySnapshot([]);
       navSequence = 0;
+      settingsTargetSequence = 0;
       clearPersistedPluginLayout();
       clearPersistedWorkspacePreferences();
       set({
@@ -2013,6 +2086,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
         layoutPreferencesById: {},
         workspacePreferences: DEFAULT_WORKSPACE_PREFERENCES,
         workspaceSettingsOpen: false,
+        workspaceSettingsTarget: null,
         workspaceCandidatesByScope: {},
       });
     },

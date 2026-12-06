@@ -128,13 +128,17 @@ export interface CtPluginCodeExplorerConfig {
   readonly repoCollections?: ReadonlyArray<CtPluginCodeExplorerRepoCollection> | undefined;
 }
 
-export interface CtPluginInboxCapability {
+export interface CtPluginCapabilityDeclaration {
   readonly apiVersion: 1;
   readonly basePath?: string | undefined;
 }
 
+export type CtPluginInboxCapability = CtPluginCapabilityDeclaration;
+export type CtPluginOpsCapability = CtPluginCapabilityDeclaration;
+
 export interface CtPluginCapabilities {
   readonly inbox?: CtPluginInboxCapability | undefined;
+  readonly ops?: CtPluginOpsCapability | undefined;
 }
 
 export interface CtPluginManifest {
@@ -650,6 +654,7 @@ export interface CtPluginHostSdk {
     listAvailable(): ReadonlyArray<PluginAvailabilityInfo>;
     subscribeAvailability(listener: () => void): () => void;
     navigate(pluginId: string, subpath?: string, search?: Record<string, string>): boolean;
+    openSettings(pluginId: string, search?: Record<string, string>): boolean;
     invoke<T = unknown>(
       pluginId: string,
       serviceName: string,
@@ -752,6 +757,7 @@ export interface PluginSettingsSectionProps {
   readonly plugin: PluginRecordView;
   readonly host: CtPluginHostSdk;
   readonly uiKit: CtPluginUiKit;
+  readonly search?: Readonly<Record<string, string>> | undefined;
 }
 
 export interface PluginSettingsRegistration {
