@@ -161,6 +161,7 @@ export interface CtPluginManifest {
   readonly name: string;
   readonly version: string;
   readonly description?: string | undefined;
+  readonly icon?: string | undefined;
   readonly apiVersion: number;
   readonly ui?:
     | {

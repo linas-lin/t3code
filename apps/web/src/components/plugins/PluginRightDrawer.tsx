@@ -117,7 +117,8 @@ export function resolveRightDrawerEntries(input: {
       registration.rightDrawer?.icon ??
       plugin.manifest?.contributes?.rightDrawer?.icon ??
       registration.tab?.icon ??
-      plugin.manifest?.contributes?.tab?.icon;
+      plugin.manifest?.contributes?.tab?.icon ??
+      plugin.manifest?.icon;
 
     entries.push({
       plugin,

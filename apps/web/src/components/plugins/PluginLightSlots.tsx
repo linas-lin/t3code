@@ -225,6 +225,7 @@ export const PluginSidebarUtilitySlots = memo(function PluginSidebarUtilitySlots
         regUtility?.icon ??
         manifestUtility?.icon ??
         plugin.manifest?.contributes?.tab?.icon ??
+        plugin.manifest?.icon ??
         "puzzle";
       const order = regUtility?.order ?? manifestUtility?.defaultOrder ?? 100;
       const badgeStyle: PluginSidebarUtilityBadgeStyle = regUtility?.badgeStyle ?? "dot";

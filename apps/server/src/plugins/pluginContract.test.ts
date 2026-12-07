@@ -1571,4 +1571,30 @@ describe("readOnlyPolicy, codeExplorer, capabilities.inbox, and declarative plug
       expect(bad.ok, `expected timeoutMs ${String(badTimeout)} to fail`).toBe(false);
     }
   });
+
+  it("parses optional top-level manifest icon and rejects empty or non-string values", () => {
+    const ok = parsePluginManifest({
+      id: "ba-lab",
+      name: "BA Lab",
+      version: "0.1.0",
+      icon: "  flask-conical  ",
+      apiVersion: 1,
+      contributes: { slots: ["settings"] },
+    });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.manifest.icon).toBe("flask-conical");
+    }
+
+    for (const badIcon of ["", "   ", 123, null, {}]) {
+      const bad = parsePluginManifest({
+        id: "ba-lab",
+        name: "BA Lab",
+        version: "0.1.0",
+        icon: badIcon,
+        apiVersion: 1,
+      });
+      expect(bad.ok).toBe(false);
+    }
+  });
 });

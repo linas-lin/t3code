@@ -858,7 +858,8 @@ function PluginRowCard({
                 runtime?.registration?.tab?.icon ??
                 manifest?.contributes?.tab?.icon ??
                 manifest?.contributes?.rightDrawer?.icon ??
-                runtime?.registration?.rightDrawer?.icon
+                runtime?.registration?.rightDrawer?.icon ??
+                manifest?.icon
               }
               className="size-4"
             />
@@ -1921,7 +1922,8 @@ export function PluginManagementSections({
                       configureTarget.runtime?.registration?.tab?.icon ??
                       configureTarget.plugin.manifest?.contributes?.tab?.icon ??
                       configureTarget.plugin.manifest?.contributes?.rightDrawer?.icon ??
-                      configureTarget.runtime?.registration?.rightDrawer?.icon
+                      configureTarget.runtime?.registration?.rightDrawer?.icon ??
+                      configureTarget.plugin.manifest?.icon
                     }
                     className="size-4"
                   />

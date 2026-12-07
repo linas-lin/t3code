@@ -31,7 +31,9 @@ export function usePluginCommandItems(iconClassName: string): PluginCommandPalet
     if (!commands?.length) continue;
     const pluginName = plugin.manifest?.name ?? plugin.id;
     const defaultIconName =
-      runtime?.registration?.tab?.icon ?? plugin.manifest?.contributes?.tab?.icon;
+      runtime?.registration?.tab?.icon ??
+      plugin.manifest?.contributes?.tab?.icon ??
+      plugin.manifest?.icon;
     for (const command of commands) {
       items.push({
         kind: "action",

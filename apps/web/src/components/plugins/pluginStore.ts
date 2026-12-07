@@ -358,7 +358,8 @@ export function resolvePluginTabMeta(
     runtime?.registration?.tab?.icon ??
     plugin.manifest?.contributes?.tab?.icon ??
     runtime?.registration?.rightDrawer?.icon ??
-    plugin.manifest?.contributes?.rightDrawer?.icon;
+    plugin.manifest?.contributes?.rightDrawer?.icon ??
+    plugin.manifest?.icon;
   const badgeStyle: PluginTabBadgeStyle = runtime?.registration?.tab?.badgeStyle ?? "count";
   const hasError =
     Boolean(plugin.manifestError) ||

@@ -211,6 +211,7 @@ export interface CtPluginManifest {
   readonly name: string;
   readonly version: string;
   readonly description?: string | undefined;
+  readonly icon?: string | undefined;
   readonly apiVersion: 1;
   readonly ui?: CtPluginUiConfig | undefined;
   readonly backend?: CtPluginBackendConfig | undefined;
@@ -901,6 +902,14 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
     description = raw.description;
   }
 
+  let icon: string | undefined;
+  if (raw.icon !== undefined) {
+    if (typeof raw.icon !== "string" || raw.icon.trim().length === 0) {
+      return { ok: false, error: "Manifest field 'icon' must be a non-empty string." };
+    }
+    icon = raw.icon.trim();
+  }
+
   let ui: CtPluginUiConfig | undefined;
   if (raw.ui !== undefined) {
     if (!isRecord(raw.ui)) {
@@ -1312,6 +1321,7 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
       name: raw.name.trim(),
       version: raw.version.trim(),
       ...(description !== undefined ? { description } : {}),
+      ...(icon !== undefined ? { icon } : {}),
       apiVersion: PLUGIN_API_VERSION,
       ...(ui !== undefined ? { ui } : {}),
       ...(backend !== undefined ? { backend } : {}),
