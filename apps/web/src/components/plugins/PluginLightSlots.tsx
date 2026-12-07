@@ -3,9 +3,18 @@ import { PuzzleIcon } from "lucide-react";
 import { memo } from "react";
 
 import { cn } from "~/lib/utils";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
+import {
+  formatNotificationCount,
+  notificationBadgeToneClass,
+  notificationDotToneClass,
+} from "./pluginNotificationBadge";
+import { PluginIcon } from "./pluginRuntime";
 import { resolvePluginSlotVisibility, usePluginStore } from "./pluginStore";
+import type { PluginNotificationSummary, PluginSidebarUtilityBadgeStyle } from "./pluginTypes";
 import { PLUGIN_UI_KIT } from "./pluginUiKit";
 
 export interface PluginHeaderActionSlotsProps {
@@ -159,6 +168,166 @@ export const PluginSidebarFooterSlots = memo(function PluginSidebarFooterSlots()
         </PluginErrorBoundary>
       ))}
     </div>
+  );
+});
+
+export interface PluginSidebarUtilitySlotsProps {
+  readonly onOpenPlugin?: ((pluginId: string) => void) | undefined;
+  readonly onAction?: (() => void) | undefined;
+}
+
+function formatSidebarUtilityTooltip(
+  label: string,
+  notification: PluginNotificationSummary | null | undefined,
+  badgeStyle: PluginSidebarUtilityBadgeStyle,
+): string {
+  if (!notification || badgeStyle === "none") return label;
+  const summary = notification.summary?.trim();
+  if (summary) {
+    return `${label} · ${summary}`;
+  }
+  const count = Math.max(0, Math.floor(notification.count ?? 0));
+  if (count > 0) {
+    return `${label} (${formatNotificationCount(count)})`;
+  }
+  return label;
+}
+
+export const PluginSidebarUtilitySlots = memo(function PluginSidebarUtilitySlots({
+  onOpenPlugin,
+  onAction,
+}: PluginSidebarUtilitySlotsProps) {
+  const plugins = usePluginStore((state) => state.plugins);
+  const runtimeById = usePluginStore((state) => state.runtimeById);
+  const layoutPreferencesById = usePluginStore((state) => state.layoutPreferencesById);
+
+  const items = plugins
+    .flatMap((plugin) => {
+      if (!plugin.enabled) return [];
+      if (!resolvePluginSlotVisibility(layoutPreferencesById[plugin.id], "sidebarUtility")) {
+        return [];
+      }
+      const runtime = runtimeById[plugin.id];
+      const regUtility =
+        runtime?.status === "loaded" ? runtime.registration?.sidebarUtility : undefined;
+      const manifestUtility = plugin.manifest?.contributes?.sidebarUtility;
+      const declaredSlots = plugin.manifest?.contributes?.slots ?? [];
+      if (!regUtility && !manifestUtility && !declaredSlots.includes("sidebarUtility")) {
+        return [];
+      }
+
+      const label =
+        regUtility?.label?.trim() ||
+        manifestUtility?.label?.trim() ||
+        plugin.manifest?.name?.trim() ||
+        plugin.id;
+      const icon =
+        regUtility?.icon ??
+        manifestUtility?.icon ??
+        plugin.manifest?.contributes?.tab?.icon ??
+        "puzzle";
+      const order = regUtility?.order ?? manifestUtility?.defaultOrder ?? 100;
+      const badgeStyle: PluginSidebarUtilityBadgeStyle = regUtility?.badgeStyle ?? "dot";
+      const notification = runtime?.notification ?? null;
+
+      return [
+        {
+          plugin,
+          runtime,
+          label,
+          icon,
+          order,
+          badgeStyle,
+          notification,
+          onClick: regUtility?.onClick,
+        },
+      ];
+    })
+    .sort((a, b) => {
+      if (a.order !== b.order) return a.order - b.order;
+      const labelCompare = a.label.localeCompare(b.label);
+      return labelCompare !== 0 ? labelCompare : a.plugin.id.localeCompare(b.plugin.id);
+    });
+
+  if (items.length === 0) {
+    return null;
+  }
+
+  return (
+    <>
+      {items.map(({ plugin, runtime, label, icon, badgeStyle, notification, onClick }) => {
+        const tooltipLabel = formatSidebarUtilityTooltip(label, notification, badgeStyle);
+        const count = Math.max(0, Math.floor(notification?.count ?? 0));
+        const hasNotification =
+          badgeStyle !== "none" &&
+          notification !== null &&
+          (count > 0 || notification.dot === true);
+        const showCountBadge = hasNotification && badgeStyle === "count" && count > 0;
+        const tone = notification?.tone ?? "neutral";
+
+        const handleClick = () => {
+          onAction?.();
+          if (onClick) {
+            try {
+              void Promise.resolve(onClick()).catch(() => {});
+            } catch {
+              // Isolate plugin click errors from sidebar navigation chrome.
+            }
+            return;
+          }
+          if (onOpenPlugin) {
+            onOpenPlugin(plugin.id);
+            return;
+          }
+          runtime?.host?.ui?.navigateToPlugin();
+        };
+
+        return (
+          <SidebarMenuItem key={plugin.id} className="shrink-0">
+            <SharedTooltipTrigger
+              render={
+                <SidebarMenuButton
+                  aria-label={tooltipLabel}
+                  data-slot="plugin-sidebar-utility-button"
+                  data-plugin-id={plugin.id}
+                  onClick={handleClick}
+                  size="icon"
+                  className="relative"
+                >
+                  <PluginIcon name={icon} />
+                  {showCountBadge ? (
+                    <span
+                      data-slot="plugin-sidebar-utility-badge"
+                      data-tone={tone}
+                      data-count={count}
+                      aria-hidden
+                      className={cn(
+                        "pointer-events-none absolute -top-0.5 -right-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full border px-1 text-3xs leading-none font-medium tabular-nums",
+                        notificationBadgeToneClass(tone),
+                      )}
+                    >
+                      {formatNotificationCount(count)}
+                    </span>
+                  ) : hasNotification ? (
+                    <span
+                      data-slot="plugin-sidebar-utility-badge"
+                      data-tone={tone}
+                      data-dot="true"
+                      aria-hidden
+                      className={cn(
+                        "pointer-events-none absolute top-1.5 right-1.5 size-1.5 rounded-full ring-1 ring-sidebar",
+                        notificationDotToneClass(tone),
+                      )}
+                    />
+                  ) : null}
+                </SidebarMenuButton>
+              }
+              label={tooltipLabel}
+            />
+          </SidebarMenuItem>
+        );
+      })}
+    </>
   );
 });
 

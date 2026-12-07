@@ -476,9 +476,15 @@ describe("pluginContract", () => {
           "rightDrawer",
           "headerAction",
           "sidebarFooter",
+          "sidebarUtility",
           "composerAction",
           "rightDrawer",
         ],
+        sidebarUtility: {
+          label: "  Quick Brain  ",
+          icon: "brain",
+          defaultOrder: 10,
+        },
       },
     });
 
@@ -492,6 +498,11 @@ describe("pluginContract", () => {
         defaultWidth: 420,
         shortcut: "Mod+Shift+A",
       },
+      sidebarUtility: {
+        label: "Quick Brain",
+        icon: "brain",
+        defaultOrder: 10,
+      },
       slots: [
         "tab",
         "mainView",
@@ -503,9 +514,31 @@ describe("pluginContract", () => {
         "rightDrawer",
         "headerAction",
         "sidebarFooter",
+        "sidebarUtility",
         "composerAction",
       ],
     });
+
+    for (const badUtility of [
+      null,
+      "brain",
+      [],
+      { label: "   " },
+      { label: 123 },
+      { icon: 123 },
+      { defaultOrder: "10" },
+      { defaultOrder: Number.NaN },
+    ]) {
+      expect(
+        parsePluginManifest({
+          id: "bad-utility",
+          name: "Bad Utility",
+          version: "1.0.0",
+          apiVersion: 1,
+          contributes: { sidebarUtility: badUtility },
+        }).ok,
+      ).toBe(false);
+    }
 
     // Boundary widths (280 and 720) and empty rightDrawer object are valid.
     for (const rightDrawer of [{}, { defaultWidth: 280 }, { defaultWidth: 720 }]) {

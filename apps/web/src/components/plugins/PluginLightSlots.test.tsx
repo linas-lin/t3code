@@ -64,6 +64,17 @@ vi.mock("../ui/tooltip", async (importOriginal) => ({
   TooltipPopup: () => null,
 }));
 
+vi.mock("../ui/sidebar", () => ({
+  SidebarMenuItem: ({ children, ...props }: { children?: ReactNode } & Record<string, unknown>) =>
+    createElement("li", props, children),
+  SidebarMenuButton: ({
+    children,
+    size: _size,
+    ...props
+  }: { children?: ReactNode; size?: string } & Record<string, unknown>) =>
+    createElement("button", { type: "button", ...props }, children),
+}));
+
 // Wrap PluginErrorBoundary so SSR tests can verify boundary metadata AND runtime crash isolation
 // (React SSR does not invoke getDerivedStateFromError during renderToStaticMarkup).
 vi.mock("./PluginErrorBoundary", async (importOriginal) => {
@@ -106,6 +117,7 @@ import {
   PluginComposerActionSlots,
   PluginHeaderActionSlots,
   PluginSidebarFooterSlots,
+  PluginSidebarUtilitySlots,
 } from "./PluginLightSlots";
 import type { ActivatePluginOptions, LoadedPluginInstance } from "./pluginRuntime";
 import { __setPluginStoreDepsForTests, usePluginStore } from "./pluginStore";
@@ -198,9 +210,10 @@ describe("PluginLightSlots", () => {
     await usePluginStore.getState().resetForTests();
   });
 
-  it("returns null (zero DOM) across all 3 light slots when no eligible plugins exist", () => {
+  it("returns null (zero DOM) across all light slots when no eligible plugins exist", () => {
     expect(renderToStaticMarkup(createElement(PluginHeaderActionSlots))).toBe("");
     expect(renderToStaticMarkup(createElement(PluginSidebarFooterSlots))).toBe("");
+    expect(renderToStaticMarkup(createElement(PluginSidebarUtilitySlots))).toBe("");
     expect(renderToStaticMarkup(createElement(PluginComposerActionSlots))).toBe("");
   });
 
@@ -306,6 +319,94 @@ describe("PluginLightSlots", () => {
       slot: "sidebarFooter",
       compact: true,
     });
+  });
+
+  it("renders PluginSidebarUtilitySlots in order with notifications, visibility filtering, and click handling", async () => {
+    const onOpenPlugin = vi.fn();
+    const onAction = vi.fn();
+    const customClick = vi.fn();
+
+    await seedPlugins([
+      {
+        record: makePlugin("utility-second", {
+          manifest: {
+            id: "utility-second",
+            name: "Second Utility",
+            version: "1.0.0",
+            apiVersion: 1,
+            ui: { entry: "ui.mjs" },
+            contributes: {
+              sidebarUtility: { label: "Second", icon: "inbox", defaultOrder: 20 },
+            },
+          },
+        }),
+        registration: {
+          sidebarUtility: {
+            onClick: customClick,
+          },
+        },
+      },
+      {
+        record: makePlugin("utility-first", {
+          manifest: {
+            id: "utility-first",
+            name: "Personal Agent",
+            version: "1.0.0",
+            apiVersion: 1,
+            ui: { entry: "ui.mjs" },
+            contributes: {
+              sidebarUtility: { label: "Personal Agent", icon: "brain", defaultOrder: 10 },
+            },
+          },
+        }),
+        badgeCount: 3,
+        registration: {},
+      },
+      {
+        record: makePlugin("utility-hidden", {
+          manifest: {
+            id: "utility-hidden",
+            name: "Hidden Utility",
+            version: "1.0.0",
+            apiVersion: 1,
+            ui: { entry: "ui.mjs" },
+            contributes: {
+              sidebarUtility: { label: "Hidden", icon: "bell", defaultOrder: 5 },
+            },
+          },
+        }),
+        registration: {},
+      },
+    ]);
+
+    usePluginStore.getState().setPluginSlotVisibility("utility-hidden", "sidebarUtility", false);
+
+    const html = renderToStaticMarkup(
+      createElement(PluginSidebarUtilitySlots, { onOpenPlugin, onAction }),
+    );
+    expect(html).toContain('data-plugin-id="utility-first"');
+    expect(html).toContain('data-plugin-id="utility-second"');
+    expect(html).not.toContain('data-plugin-id="utility-hidden"');
+    expect(html.indexOf('data-plugin-id="utility-first"')).toBeLessThan(
+      html.indexOf('data-plugin-id="utility-second"'),
+    );
+    expect(html).toContain('data-slot="plugin-sidebar-utility-badge"');
+    expect(html).toContain('data-tone="warning"');
+
+    const buttons = testState.capturedTooltipTriggers.filter(
+      (el) => el.props["data-slot"] === "plugin-sidebar-utility-button",
+    );
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]?.props["aria-label"]).toBe("Personal Agent (3)");
+    expect(buttons[1]?.props["aria-label"]).toBe("Second");
+
+    buttons[0]?.props.onClick?.();
+    expect(onAction).toHaveBeenCalledTimes(1);
+    expect(onOpenPlugin).toHaveBeenCalledWith("utility-first");
+
+    buttons[1]?.props.onClick?.();
+    expect(onAction).toHaveBeenCalledTimes(2);
+    expect(customClick).toHaveBeenCalledTimes(1);
   });
 
   it("renders PluginComposerActionSlots, forwards context + insertText callback, and respects composerAction visibility", async () => {

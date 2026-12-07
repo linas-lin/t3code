@@ -44,6 +44,7 @@ import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
+import { PluginSidebarUtilitySlots } from "../plugins/PluginLightSlots";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
@@ -310,6 +311,12 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleUsageClick}
             />
           ) : null}
+          <PluginSidebarUtilitySlots
+            onAction={closeMobileSidebar}
+            onOpenPlugin={(pluginId) => {
+              void navigate({ to: "/plugins/$pluginId", params: { pluginId } });
+            }}
+          />
         </>
       )}
       <SidebarThreadUndoNotice />

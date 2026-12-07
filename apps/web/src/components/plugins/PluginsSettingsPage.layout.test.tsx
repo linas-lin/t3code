@@ -351,10 +351,11 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
     expect(installPlugin).toHaveBeenCalledWith({ source: "local", path, runBuild: false });
   });
 
-  it("renders human-readable labels for the 4 new slots on plugin cards", () => {
+  it("renders human-readable labels for the new slots on plugin cards", () => {
     const plugin = makePlugin("multi-slot", {
       contributes: {
-        slots: ["rightDrawer", "headerAction", "sidebarFooter", "composerAction"],
+        slots: ["rightDrawer", "headerAction", "sidebarFooter", "sidebarUtility", "composerAction"],
+        sidebarUtility: { label: "Quick Access", icon: "brain" },
       },
     });
     usePluginStore.setState({
@@ -365,13 +366,14 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
           rightDrawer: { Component: DummyComponent },
           headerAction: DummyComponent,
           sidebarFooter: DummyComponent,
+          sidebarUtility: { label: "Quick Access", icon: "brain" },
           composerAction: DummyComponent,
         }),
       },
     });
 
     expect(resolvePluginSlots(plugin, usePluginStore.getState().runtimeById["multi-slot"])).toEqual(
-      ["rightDrawer", "headerAction", "sidebarFooter", "composerAction"],
+      ["rightDrawer", "headerAction", "sidebarFooter", "sidebarUtility", "composerAction"],
     );
 
     const tree = renderPage();
@@ -387,8 +389,14 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
       rightDrawer: "Right drawer",
       headerAction: "Header action",
       sidebarFooter: "Sidebar footer",
+      sidebarUtility: "Sidebar utility",
       composerAction: "Composer action",
     });
+
+    expect(
+      resolvePluginLayoutCapabilities(plugin, usePluginStore.getState().runtimeById["multi-slot"])
+        .visibilitySlots,
+    ).toContain("sidebarUtility");
   });
 
   it("opens the layout dialog for UI-only plugins without settings and hides button for commands-only plugins", () => {

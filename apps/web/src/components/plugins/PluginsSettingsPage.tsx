@@ -82,6 +82,7 @@ const ALL_PLUGIN_SLOTS: ReadonlyArray<CtPluginSlotName> = [
   "rightDrawer",
   "headerAction",
   "sidebarFooter",
+  "sidebarUtility",
   "composerAction",
   "threadPanel",
   "threadBanner",
@@ -175,6 +176,8 @@ function slotLabel(slot: CtPluginSlotName, gt: ReturnType<typeof useGT>): string
       return gt`Header action`;
     case "sidebarFooter":
       return gt`Sidebar footer`;
+    case "sidebarUtility":
+      return gt`Sidebar utility`;
     case "composerAction":
       return gt`Composer action`;
     case "threadPanel":
@@ -222,6 +225,11 @@ function visibilitySlotCopy(
         label: gt`Sidebar footer`,
         description: gt`Show this plugin's status widget in the sidebar footer.`,
       };
+    case "sidebarUtility":
+      return {
+        label: gt`Sidebar utility icon`,
+        description: gt`Show this plugin's icon button in the bottom-left sidebar utility bar.`,
+      };
     case "composerAction":
       return {
         label: gt`Composer action`,
@@ -251,6 +259,9 @@ function resolveManifestSlots(
   if (manifest.contributes?.rightDrawer) {
     collected.add("rightDrawer");
   }
+  if (manifest.contributes?.sidebarUtility) {
+    collected.add("sidebarUtility");
+  }
   return ALL_PLUGIN_SLOTS.filter((slot) => collected.has(slot));
 }
 
@@ -268,6 +279,7 @@ export function resolvePluginSlots(
     if (registration.rightDrawer) collected.add("rightDrawer");
     if (registration.headerAction) collected.add("headerAction");
     if (registration.sidebarFooter) collected.add("sidebarFooter");
+    if (registration.sidebarUtility) collected.add("sidebarUtility");
     if (registration.composerAction) collected.add("composerAction");
     if (registration.threadPanel?.Card || registration.threadPanel?.PopoverRow) {
       collected.add("threadPanel");
@@ -343,6 +355,13 @@ export function resolvePluginLayoutCapabilities(
   }
   if (Boolean(registration?.sidebarFooter) || declaredSlots.has("sidebarFooter")) {
     visibilitySlots.push("sidebarFooter");
+  }
+  if (
+    Boolean(registration?.sidebarUtility) ||
+    Boolean(manifest?.contributes?.sidebarUtility) ||
+    declaredSlots.has("sidebarUtility")
+  ) {
+    visibilitySlots.push("sidebarUtility");
   }
   if (Boolean(registration?.composerAction) || declaredSlots.has("composerAction")) {
     visibilitySlots.push("composerAction");

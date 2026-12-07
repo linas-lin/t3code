@@ -66,6 +66,7 @@ const VALID_PREFERRED_CONTAINERS = new Set<string>(["auto", "mainView", "rightDr
 const VALID_VISIBILITY_SLOTS: ReadonlyArray<PluginVisibilitySlot> = [
   "headerAction",
   "sidebarFooter",
+  "sidebarUtility",
   "composerAction",
   "rightDrawer",
   "threadPanel",

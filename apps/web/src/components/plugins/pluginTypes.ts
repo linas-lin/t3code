@@ -31,6 +31,7 @@ export type CtPluginSlotName =
   | "rightDrawer"
   | "headerAction"
   | "sidebarFooter"
+  | "sidebarUtility"
   | "composerAction";
 
 export type PluginViewContainer = "mainView" | "rightDrawer" | "modal";
@@ -40,6 +41,7 @@ export type PluginPreferredContainer = "auto" | PluginViewContainer;
 export type PluginVisibilitySlot =
   | "headerAction"
   | "sidebarFooter"
+  | "sidebarUtility"
   | "composerAction"
   | "rightDrawer"
   | "threadPanel"
@@ -68,6 +70,12 @@ export interface CtPluginTabConfig {
   readonly label: string;
   readonly icon?: string | undefined;
   readonly shortcut?: string | undefined;
+  readonly defaultOrder?: number | undefined;
+}
+
+export interface CtPluginSidebarUtilityConfig {
+  readonly label?: string | undefined;
+  readonly icon?: string | undefined;
   readonly defaultOrder?: number | undefined;
 }
 
@@ -185,6 +193,7 @@ export interface CtPluginManifest {
               readonly shortcut?: string | undefined;
             }
           | undefined;
+        readonly sidebarUtility?: CtPluginSidebarUtilityConfig | undefined;
         readonly slots?: ReadonlyArray<CtPluginSlotName> | undefined;
         readonly supportedContainers?: ReadonlyArray<PluginViewContainer> | undefined;
         readonly readOnlyPolicy?: CtPluginReadOnlyPolicyConfig | undefined;
@@ -831,6 +840,16 @@ export interface PluginCommandDefinition {
   readonly run: () => void | Promise<void>;
 }
 
+export type PluginSidebarUtilityBadgeStyle = "count" | "dot" | "none";
+
+export interface PluginSidebarUtilityRegistration {
+  readonly label?: string | undefined;
+  readonly icon?: string | undefined;
+  readonly order?: number | undefined;
+  readonly badgeStyle?: PluginSidebarUtilityBadgeStyle | undefined;
+  readonly onClick?: (() => void | Promise<void>) | undefined;
+}
+
 export interface CtPluginRegistration {
   readonly tab?: PluginTabRegistration | undefined;
   readonly mainView?:
@@ -852,6 +871,7 @@ export interface CtPluginRegistration {
     | undefined;
   readonly headerAction?: ComponentType<PluginHeaderActionProps> | undefined;
   readonly sidebarFooter?: ComponentType<PluginSidebarFooterProps> | undefined;
+  readonly sidebarUtility?: PluginSidebarUtilityRegistration | undefined;
   readonly composerAction?: ComponentType<PluginComposerActionProps> | undefined;
   readonly threadPanel?:
     | {

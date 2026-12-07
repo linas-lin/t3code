@@ -32,6 +32,7 @@ const PLUGIN_SLOTS = [
   "rightDrawer",
   "headerAction",
   "sidebarFooter",
+  "sidebarUtility",
   "composerAction",
 ] as const;
 export type PluginSlot = (typeof PLUGIN_SLOTS)[number];
@@ -75,6 +76,12 @@ export interface CtPluginRightDrawerConfig {
   readonly icon?: string | undefined;
   readonly defaultWidth?: number | undefined;
   readonly shortcut?: string | undefined;
+}
+
+export interface CtPluginSidebarUtilityConfig {
+  readonly label?: string | undefined;
+  readonly icon?: string | undefined;
+  readonly defaultOrder?: number | undefined;
 }
 
 export type CtPluginReadOnlyScriptRuntime = "node" | "python" | "shell";
@@ -164,6 +171,7 @@ export interface CtPluginTurnContextConfig {
 export interface CtPluginContributes {
   readonly tab?: CtPluginTabConfig | undefined;
   readonly rightDrawer?: CtPluginRightDrawerConfig | undefined;
+  readonly sidebarUtility?: CtPluginSidebarUtilityConfig | undefined;
   readonly slots?: ReadonlyArray<PluginSlot> | undefined;
   readonly supportedContainers?: ReadonlyArray<PluginViewContainer> | undefined;
   readonly readOnlyPolicy?: CtPluginReadOnlyPolicyConfig | undefined;
@@ -1126,6 +1134,60 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
       };
     }
 
+    let sidebarUtility: CtPluginSidebarUtilityConfig | undefined;
+    if (raw.contributes.sidebarUtility !== undefined) {
+      if (!isRecord(raw.contributes.sidebarUtility)) {
+        return {
+          ok: false,
+          error: "Manifest field 'contributes.sidebarUtility' must be an object.",
+        };
+      }
+      if (
+        raw.contributes.sidebarUtility.label !== undefined &&
+        (typeof raw.contributes.sidebarUtility.label !== "string" ||
+          raw.contributes.sidebarUtility.label.trim().length === 0)
+      ) {
+        return {
+          ok: false,
+          error: "Manifest field 'contributes.sidebarUtility.label' must be a non-empty string.",
+        };
+      }
+      if (
+        raw.contributes.sidebarUtility.icon !== undefined &&
+        typeof raw.contributes.sidebarUtility.icon !== "string"
+      ) {
+        return {
+          ok: false,
+          error: "Manifest field 'contributes.sidebarUtility.icon' must be a string.",
+        };
+      }
+      let defaultOrder: number | undefined;
+      if (raw.contributes.sidebarUtility.defaultOrder !== undefined) {
+        if (
+          typeof raw.contributes.sidebarUtility.defaultOrder !== "number" ||
+          !Number.isFinite(raw.contributes.sidebarUtility.defaultOrder)
+        ) {
+          return {
+            ok: false,
+            error:
+              "Manifest field 'contributes.sidebarUtility.defaultOrder' must be a finite number.",
+          };
+        }
+        defaultOrder = raw.contributes.sidebarUtility.defaultOrder;
+      }
+      const trimmedLabel =
+        typeof raw.contributes.sidebarUtility.label === "string"
+          ? raw.contributes.sidebarUtility.label.trim()
+          : undefined;
+      sidebarUtility = {
+        ...(trimmedLabel ? { label: trimmedLabel } : {}),
+        ...(raw.contributes.sidebarUtility.icon !== undefined
+          ? { icon: raw.contributes.sidebarUtility.icon }
+          : {}),
+        ...(defaultOrder !== undefined ? { defaultOrder } : {}),
+      };
+    }
+
     let slots: ReadonlyArray<PluginSlot> | undefined;
     if (raw.contributes.slots !== undefined) {
       if (!Array.isArray(raw.contributes.slots)) {
@@ -1203,6 +1265,7 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
     contributes = {
       ...(tab !== undefined ? { tab } : {}),
       ...(rightDrawer !== undefined ? { rightDrawer } : {}),
+      ...(sidebarUtility !== undefined ? { sidebarUtility } : {}),
       ...(slots !== undefined ? { slots } : {}),
       ...(supportedContainers !== undefined ? { supportedContainers } : {}),
       ...(readOnlyPolicy !== undefined ? { readOnlyPolicy } : {}),
