@@ -18,6 +18,9 @@ const PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([...DIRECT_TOOLS, TOOL_C
 const MAX_RESULTS = 10;
 // Antigravity caps inline MCP tool results around 10 KB; stay comfortably under it so JSON schemas never truncate.
 const MAX_PROXY_SCHEMA_BYTES = 8_000;
+const MAX_CATALOG_DESCRIPTION_CHARS = 120;
+const CATALOG_ALL_QUERIES = new Set(["", "*", "all"]);
+const CATALOG_PLUGIN_QUERIES = new Set(["plugins", "plugin"]);
 // Sessions that ended are never reported here, so keep only the newest.
 const MAX_SESSIONS = 256;
 
@@ -32,6 +35,9 @@ export interface SearchableTool {
   readonly description: string;
   readonly inputSchema: unknown;
   readonly isEnabled?: () => boolean;
+  readonly pluginId?: string | undefined;
+  readonly pluginLabel?: string | undefined;
+  readonly searchContext?: string | undefined;
 }
 
 export class McpToolExposure extends Context.Service<
@@ -52,18 +58,52 @@ export class McpToolExposure extends Context.Service<
 >()("t3/mcp/McpToolExposure") {}
 
 const score = (
-  tool: Pick<SearchableTool, "name" | "description">,
+  tool: Pick<SearchableTool, "name" | "description" | "searchContext">,
   terms: ReadonlyArray<string>,
 ) => {
   const name = tool.name.toLowerCase();
   const description = tool.description.toLowerCase();
+  const context = (tool.searchContext ?? "").toLowerCase();
   let total = 0;
   for (const term of terms) {
     if (term === name) total += 100;
     else if (name.includes(term)) total += 3;
     else if (description.includes(term)) total += 1;
+    else if (context.length > 0 && context.includes(term)) total += 1;
   }
   return total;
+};
+
+const formatCompactCatalogDescription = (
+  tool: Pick<SearchableTool, "description" | "pluginLabel">,
+): string => {
+  const normalized = tool.description.replace(/\s+/gu, " ").trim();
+  const prefix = tool.pluginLabel ? `[${tool.pluginLabel}] ` : "";
+  const combined = `${prefix}${normalized}`;
+  if (combined.length <= MAX_CATALOG_DESCRIPTION_CHARS) {
+    return combined;
+  }
+  return `${combined.slice(0, MAX_CATALOG_DESCRIPTION_CHARS - 3).replace(/[\s.,;:]+$/u, "")}...`;
+};
+
+const buildCompactCatalog = (candidates: ReadonlyArray<SearchableTool>): Array<ListedTool> => {
+  const ordered = [
+    ...candidates.filter((tool) => tool.pluginId !== undefined),
+    ...candidates.filter((tool) => tool.pluginId === undefined),
+  ];
+  const results: Array<ListedTool> = [];
+  for (const tool of ordered) {
+    const compact: ListedTool = {
+      name: tool.name,
+      description: formatCompactCatalogDescription(tool),
+    };
+    if (utf8Bytes({ tools: [...results, compact] }) <= MAX_PROXY_SCHEMA_BYTES) {
+      results.push(compact);
+      continue;
+    }
+    break;
+  }
+  return results;
 };
 
 const utf8Bytes = (value: unknown): number => {
@@ -91,23 +131,32 @@ export const make = (
   };
   return McpToolExposure.of({
     search: Effect.fn("McpToolExposure.search")(function* (providerSessionId, query, options) {
-      const terms = query
-        .toLowerCase()
-        .split(/[^a-z0-9_]+/u)
-        .filter(Boolean);
+      const normalizedQuery = query.trim().toLowerCase();
+      const enabledTools = tools().filter(
+        (tool) =>
+          tool.name !== TOOL_SEARCH &&
+          tool.name !== TOOL_CALL &&
+          (tool.isEnabled === undefined || tool.isEnabled()),
+      );
+
+      if (CATALOG_PLUGIN_QUERIES.has(normalizedQuery) || CATALOG_ALL_QUERIES.has(normalizedQuery)) {
+        const pluginTools = enabledTools.filter((tool) => tool.pluginId !== undefined);
+        const candidates =
+          CATALOG_PLUGIN_QUERIES.has(normalizedQuery) && pluginTools.length > 0
+            ? pluginTools
+            : enabledTools;
+        // Catalog queries return compact name+summary entries without schemas and do not bulk-load deferred tools.
+        return buildCompactCatalog(candidates);
+      }
+
+      const terms = normalizedQuery.split(/[^a-z0-9_]+/u).filter(Boolean);
       if (
         options?.mode === "deferred-proxy" &&
         terms.some((term) => term === "remind" || term === "reminder" || term === "reminders")
       ) {
         terms.push("schedule_task");
       }
-      const found = tools()
-        .filter(
-          (tool) =>
-            tool.name !== TOOL_SEARCH &&
-            tool.name !== TOOL_CALL &&
-            (tool.isEnabled === undefined || tool.isEnabled()),
-        )
+      const found = enabledTools
         .map((tool) => ({ tool, score: score(tool, terms) }))
         .filter((match) => match.score > 0)
         .sort((a, b) => b.score - a.score)

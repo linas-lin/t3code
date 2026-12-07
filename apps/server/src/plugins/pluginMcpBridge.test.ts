@@ -614,7 +614,7 @@ describe("pluginMcpBridge", () => {
                   { timeout: 2_000, interval: 20 },
                 )
                 .toBe(
-                  `${baseDescription} Installed plugin tools: CT Ops (VPN (ct_vpn_*), SQL/Mongo (query_data_*)); Slack Relay (ct_slack_*).`,
+                  `${baseDescription} Installed plugin tools: CT Ops (VPN (ct_vpn_*), SQL/Mongo (query_data_*)); Slack Relay (ct_slack_*). Query "*" or "plugins" to list all plugin tools.`,
                 ),
             );
 
@@ -717,13 +717,13 @@ describe("pluginMcpBridge", () => {
             Effect.provideService(PluginService.PluginService, countingService),
           );
 
-          const longPlugins = Array.from({ length: 8 }, (_, idx) => {
+          const longPlugins = Array.from({ length: 18 }, (_, idx) => {
             const manifest = makeManifest({
               id: `plugin-${idx}`,
               name: `Plugin\n#${idx}\r\tName`,
               mcp: {
                 callPath: "/api/mcp/call",
-                hint: `Tool hint number ${idx} with enough text to force truncation at 600 chars`,
+                hint: `Tool hint number ${idx} with enough text to force truncation at 1200 chars`,
                 tools: [
                   {
                     name: `p${idx}_tool`,
@@ -756,8 +756,10 @@ describe("pluginMcpBridge", () => {
           expect(updatedDesc).not.toContain("\n");
           expect(updatedDesc).not.toContain("\r");
           expect(updatedDesc).toContain("Plugin #0 Name");
-          expect(updatedDesc.endsWith("...")).toBe(true);
-          expect(updatedDesc.endsWith("....")).toBe(false);
+          expect(updatedDesc).toContain("Plugin #17 Name");
+          expect(updatedDesc).toContain("...");
+          expect(updatedDesc).not.toContain("....");
+          expect(updatedDesc).toContain('Query "*" or "plugins" to list all plugin tools.');
 
           // Unrelated plugin lifecycle notification with identical MCP plugins must NOT re-add tools.
           const afterEnableCalls = addToolCalls;
@@ -877,6 +879,116 @@ describe("pluginMcpBridge", () => {
               environmentId: "env-local",
             },
           });
+        }),
+      ).pipe(Effect.provide(McpServer.McpServer.layer)),
+  );
+
+  it.effect(
+    "fairly budgets tool_search summary across plugins so one verbose hint never hides later plugins and exposes plugin search metadata",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fake = makeFakePluginService();
+          const server = yield* McpServer.McpServer;
+          const baseDescription = "Find T3 Code tools.";
+
+          const toolSearchRegistration = PluginMcpBridge.wrapToolSearchLayer(
+            Layer.effectDiscard(
+              Effect.gen(function* () {
+                const wrapped = yield* McpServer.McpServer;
+                // oxlint-disable-next-line t3code/no-raw-mcp-registration -- test fixture registers tool_search on an isolated in-memory McpServer.
+                yield* wrapped.addTool({
+                  tool: new McpSchema.Tool({
+                    name: McpToolExposure.TOOL_SEARCH,
+                    description: baseDescription,
+                    inputSchema: { type: "object", properties: { query: { type: "string" } } },
+                  }),
+                  annotations: Context.empty(),
+                  handle: () =>
+                    Effect.succeed(
+                      new McpSchema.CallToolResult({
+                        isError: false,
+                        content: [{ type: "text", text: "ok" }],
+                      }),
+                    ),
+                });
+              }),
+            ),
+          );
+
+          yield* Effect.gen(function* () {
+            yield* PluginMcpBridge.attach.pipe(
+              Effect.provideService(PluginService.PluginService, fake.service),
+            );
+
+            const verboseHint = Array.from(
+              { length: 40 },
+              (_, i) => `domain_${i} (tool_prefix_${i}_*)`,
+            ).join(", ");
+            const verbosePlugin = makeManifest({
+              id: "verbose-ops",
+              name: "Verbose Ops",
+              mcp: {
+                callPath: "/api/mcp/call",
+                hint: verboseHint,
+                tools: [
+                  {
+                    name: "verbose_ops_run",
+                    description: "Run verbose op",
+                    inputSchema: { type: "object" },
+                  },
+                ],
+              },
+            });
+            const laterPlugin = makeManifest({
+              id: "ct-personal",
+              name: "Personal Agent",
+              mcp: {
+                callPath: "/api/mcp/call",
+                hint: "memory, reminders, tasks",
+                tools: [
+                  {
+                    name: "personal_memory_search",
+                    description: "Search personal memory",
+                    inputSchema: { type: "object" },
+                  },
+                ],
+              },
+            });
+
+            fake.setEnabledPlugins([
+              { pluginId: "verbose-ops", manifest: verbosePlugin, mcp: verbosePlugin.mcp! },
+              { pluginId: "ct-personal", manifest: laterPlugin, mcp: laterPlugin.mcp! },
+            ]);
+
+            let description = "";
+            yield* Effect.promise(() =>
+              expect
+                .poll(
+                  () => {
+                    description =
+                      server.tools.find(({ tool }) => tool.name === McpToolExposure.TOOL_SEARCH)
+                        ?.tool.description ?? "";
+                    return description;
+                  },
+                  { timeout: 2_000, interval: 20 },
+                )
+                .toContain("Personal Agent (memory, reminders, tasks)"),
+            );
+
+            expect(description).toContain("Verbose Ops (");
+            expect(description).toContain('Query "*" or "plugins" to list all plugin tools.');
+
+            const personalMeta = PluginMcpBridge.getPluginToolSearchMetadata(
+              server,
+              "personal_memory_search",
+            );
+            expect(personalMeta).toEqual({
+              pluginId: "ct-personal",
+              pluginName: "Personal Agent",
+              hint: "memory, reminders, tasks",
+            });
+          }).pipe(Effect.provide(toolSearchRegistration));
         }),
       ).pipe(Effect.provide(McpServer.McpServer.layer)),
   );

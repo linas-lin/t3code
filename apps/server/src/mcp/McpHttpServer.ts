@@ -1696,14 +1696,24 @@ const layerToolExposure = Layer.effect(
     const server = yield* McpServer.McpServer;
     return McpToolExposure.make(
       () =>
-        server.tools.map(({ tool, annotations }) => ({
-          name: tool.name,
-          description: tool.description ?? "",
-          inputSchema: tool.inputSchema,
-          isEnabled: () =>
-            isToolRegistrationEnabled(annotations) &&
-            PluginMcpBridge.isPluginToolSearchable(server, tool.name),
-        })),
+        server.tools.map(({ tool, annotations }) => {
+          const pluginMeta = PluginMcpBridge.getPluginToolSearchMetadata(server, tool.name);
+          return {
+            name: tool.name,
+            description: tool.description ?? "",
+            inputSchema: tool.inputSchema,
+            ...(pluginMeta !== undefined
+              ? {
+                  pluginId: pluginMeta.pluginId,
+                  pluginLabel: pluginMeta.pluginName,
+                  searchContext: `${pluginMeta.pluginId} ${pluginMeta.pluginName} ${pluginMeta.hint}`,
+                }
+              : {}),
+            isEnabled: () =>
+              isToolRegistrationEnabled(annotations) &&
+              PluginMcpBridge.isPluginToolSearchable(server, tool.name),
+          };
+        }),
       () => server.notifications["notifications/tools/list_changed"]({}),
     );
   }),

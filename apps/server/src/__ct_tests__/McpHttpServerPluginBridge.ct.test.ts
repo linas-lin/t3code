@@ -228,7 +228,7 @@ it.live(
         });
         fake.setEnabledPlugins([{ pluginId: "ct-ops", manifest: opsV1, mcp: opsV1.mcp! }]);
 
-        const expectedV1 = `${baseDescription.trimEnd()} Installed plugin tools: CT Ops (VPN (ct_vpn_*), SQL (query_data_*)).`;
+        const expectedV1 = `${baseDescription.trimEnd()} Installed plugin tools: CT Ops (VPN (ct_vpn_*), SQL (query_data_*)). Query "*" or "plugins" to list all plugin tools.`;
         yield* Effect.promise(() =>
           expect
             .poll(() => fetchToolSearchDescription(), {
@@ -247,7 +247,7 @@ it.live(
         });
         fake.setEnabledPlugins([{ pluginId: "ct-ops", manifest: opsV2, mcp: opsV2.mcp! }]);
 
-        const expectedV2 = `${baseDescription.trimEnd()} Installed plugin tools: CT Ops (Logs (query_logs_*)).`;
+        const expectedV2 = `${baseDescription.trimEnd()} Installed plugin tools: CT Ops (Logs (query_logs_*)). Query "*" or "plugins" to list all plugin tools.`;
         yield* Effect.promise(() =>
           expect
             .poll(() => fetchToolSearchDescription(), {
@@ -268,6 +268,43 @@ it.live(
         };
         expect(searchCall.result?.isError).toBe(false);
         expect(JSON.stringify(searchCall.result?.content ?? [])).toContain("query_logs_search");
+
+        // Searching by plugin name / hint keyword finds the plugin tool via searchContext.
+        const hintSearch = (yield* Effect.promise(() =>
+          rpc("tools/call", {
+            name: McpToolExposure.TOOL_SEARCH,
+            arguments: { query: "CT Ops" },
+          }),
+        )) as {
+          result?: {
+            isError?: boolean;
+            structuredContent?: { tools?: ReadonlyArray<{ name: string; inputSchema?: unknown }> };
+          };
+        };
+        expect(hintSearch.result?.isError).toBe(false);
+        expect(hintSearch.result?.structuredContent?.tools?.map((t) => t.name)).toContain(
+          "query_logs_search",
+        );
+
+        // Catalog query ("plugins" / "*") returns compact plugin tool directory without schemas.
+        const catalogCall = (yield* Effect.promise(() =>
+          rpc("tools/call", {
+            name: McpToolExposure.TOOL_SEARCH,
+            arguments: { query: "plugins" },
+          }),
+        )) as {
+          result?: {
+            isError?: boolean;
+            structuredContent?: {
+              tools?: ReadonlyArray<{ name: string; description: string; inputSchema?: unknown }>;
+            };
+          };
+        };
+        expect(catalogCall.result?.isError).toBe(false);
+        const catalogTools = catalogCall.result?.structuredContent?.tools ?? [];
+        expect(catalogTools.map((t) => t.name)).toEqual(["query_logs_search"]);
+        expect(catalogTools[0]?.description).toContain("[CT Ops]");
+        expect(catalogTools[0]?.inputSchema).toBeUndefined();
 
         // Disable plugin -> exact base description is restored.
         fake.setEnabledPlugins([]);

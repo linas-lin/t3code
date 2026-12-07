@@ -21,16 +21,25 @@ interface CapturedToolSearchRegistration {
   readonly baseDescription: string;
 }
 
+interface PluginToolSearchMetadata {
+  readonly pluginId: string;
+  readonly pluginName: string;
+  readonly hint: string;
+}
+
 interface PluginMcpBridgeState {
   readonly reservedBuiltInToolNames: ReadonlySet<string>;
   readonly registeredPluginToolNames: Set<string>;
   activeToolOwners: Map<string, string>;
   activeToolFingerprints: Map<string, string>;
+  activeToolMetadata: Map<string, PluginToolSearchMetadata>;
   lastToolSearchDescription: string | null;
 }
 
-const PLUGIN_MCP_SUMMARY_MAX_CHARS = 600;
+const PLUGIN_MCP_SUMMARY_MAX_CHARS = 1200;
+const PLUGIN_MCP_MIN_ENTRY_CHARS = 24;
 const PLUGIN_MCP_AUTO_HINT_MAX_ITEMS = 5;
+const PLUGIN_MCP_CATALOG_GUIDANCE = 'Query "*" or "plugins" to list all plugin tools.';
 
 const bridgeStates = new WeakMap<McpServer.McpServer["Service"], PluginMcpBridgeState>();
 const capturedToolSearchRegistrations = new WeakMap<
@@ -96,11 +105,30 @@ function sanitizeSingleLineLabel(raw: string): string {
     .trim();
 }
 
+function truncateText(raw: string, maxChars: number): string {
+  if (raw.length <= maxChars) return raw;
+  if (maxChars <= 3) return raw.slice(0, Math.max(0, maxChars));
+  return `${raw.slice(0, maxChars - 3).replace(/[\s.,;:]+$/, "")}...`;
+}
+
+function formatSummaryEntry(label: string, detail: string, maxChars: number): string {
+  const full = `${label} (${detail})`;
+  if (full.length <= maxChars) {
+    return full;
+  }
+  const detailBudget = maxChars - label.length - 3; // " (" + ")"
+  if (detailBudget >= 8) {
+    return `${label} (${truncateText(detail, detailBudget)})`;
+  }
+  return truncateText(label, maxChars);
+}
+
 function formatEnabledPluginMcpSummary(
   enabledPlugins: ReadonlyArray<PluginService.EnabledMcpPlugin>,
   activeToolOwners: ReadonlyMap<string, string>,
 ): string {
-  const entries: string[] = [];
+  const items: Array<{ readonly label: string; readonly detail: string; readonly full: string }> =
+    [];
   for (const plugin of enabledPlugins) {
     const ownedTools = plugin.mcp.tools
       .filter((tool) => activeToolOwners.get(tool.name) === plugin.pluginId)
@@ -109,17 +137,78 @@ function formatEnabledPluginMcpSummary(
     const detail = sanitizeSingleLineLabel(plugin.mcp.hint ?? summarizeToolNames(ownedTools));
     if (detail.length === 0) continue;
     const label = sanitizeSingleLineLabel(plugin.manifest.name) || plugin.pluginId;
-    entries.push(`${label} (${detail})`);
+    items.push({ label, detail, full: `${label} (${detail})` });
   }
-  if (entries.length === 0) {
+  if (items.length === 0) {
     return "";
   }
-  const joined = entries.join("; ");
+  const joined = items.map((item) => item.full).join("; ");
   if (joined.length <= PLUGIN_MCP_SUMMARY_MAX_CHARS) {
     return joined;
   }
-  const truncated = joined.slice(0, PLUGIN_MCP_SUMMARY_MAX_CHARS - 3).replace(/[\s.]+$/, "");
-  return `${truncated}...`;
+
+  // Fairly budget characters across plugins so one verbose hint never drops later plugins.
+  const separatorOverhead = (items.length - 1) * 2;
+  const totalEntryBudget = PLUGIN_MCP_SUMMARY_MAX_CHARS - separatorOverhead;
+  if (totalEntryBudget >= items.length * PLUGIN_MCP_MIN_ENTRY_CHARS) {
+    const lengths = items.map((item) => item.full.length);
+    const allocated = new Array<number>(items.length).fill(0);
+    const remainingIndices = new Set<number>(items.map((_, index) => index));
+    let remainingBudget = totalEntryBudget;
+
+    while (remainingIndices.size > 0) {
+      const fairShare = Math.floor(remainingBudget / remainingIndices.size);
+      let settledAny = false;
+      for (const index of remainingIndices) {
+        const needed = lengths[index] ?? 0;
+        if (needed <= fairShare) {
+          allocated[index] = needed;
+          remainingBudget -= needed;
+          remainingIndices.delete(index);
+          settledAny = true;
+        }
+      }
+      if (!settledAny) {
+        let extra = remainingBudget - fairShare * remainingIndices.size;
+        for (const index of remainingIndices) {
+          allocated[index] = fairShare + (extra > 0 ? 1 : 0);
+          if (extra > 0) extra -= 1;
+        }
+        break;
+      }
+    }
+
+    return items
+      .map((item, index) =>
+        formatSummaryEntry(
+          item.label,
+          item.detail,
+          Math.max(PLUGIN_MCP_MIN_ENTRY_CHARS, allocated[index] ?? PLUGIN_MCP_MIN_ENTRY_CHARS),
+        ),
+      )
+      .join("; ");
+  }
+
+  // Extreme plugin count fallback: emit compact labels up to budget, then a "+N more plugins" tail.
+  const emitted: string[] = [];
+  let used = 0;
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
+    const remainingAfter = items.length - i - 1;
+    const suffix = remainingAfter > 0 ? `; +${remainingAfter} more plugins` : "";
+    const sep = emitted.length > 0 ? 2 : 0;
+    const candidate = truncateText(item.label, 32);
+    if (used + sep + candidate.length + suffix.length > PLUGIN_MCP_SUMMARY_MAX_CHARS) {
+      const hidden = items.length - emitted.length;
+      if (hidden > 0) {
+        emitted.push(`+${hidden} more plugins`);
+      }
+      break;
+    }
+    emitted.push(candidate);
+    used += sep + candidate.length;
+  }
+  return emitted.join("; ");
 }
 
 function buildToolSearchDescription(
@@ -134,7 +223,7 @@ function buildToolSearchDescription(
   const trimmedBase = baseDescription.trimEnd();
   const separator = trimmedBase.length > 0 ? " " : "";
   const trailingPeriod = summary.endsWith(".") ? "" : ".";
-  return `${trimmedBase}${separator}Installed plugin tools: ${summary}${trailingPeriod}`;
+  return `${trimmedBase}${separator}Installed plugin tools: ${summary}${trailingPeriod} ${PLUGIN_MCP_CATALOG_GUIDANCE}`;
 }
 
 /**
@@ -201,6 +290,18 @@ export function isPluginToolSearchable(
     return true;
   }
   return state.activeToolOwners.has(toolName);
+}
+
+/**
+ * Returns plugin ownership and discovery metadata for an active plugin MCP tool,
+ * or `undefined` for built-in tools or disabled plugin tools.
+ */
+export function getPluginToolSearchMetadata(
+  server: McpServer.McpServer["Service"],
+  toolName: string,
+): PluginToolSearchMetadata | undefined {
+  const state = bridgeStates.get(unwrapServer(server));
+  return state?.activeToolMetadata.get(toolName);
 }
 
 function stringifyMcpValue(value: unknown): string {
@@ -356,6 +457,7 @@ export const attach = Effect.gen(function* () {
     registeredPluginToolNames: new Set<string>(),
     activeToolOwners: new Map<string, string>(),
     activeToolFingerprints: new Map<string, string>(),
+    activeToolMetadata: new Map<string, PluginToolSearchMetadata>(),
     lastToolSearchDescription: initialToolSearch?.baseDescription ?? null,
   };
   bridgeStates.set(server, state);
@@ -430,6 +532,25 @@ export const attach = Effect.gen(function* () {
 
         state.activeToolOwners = nextOwners;
         state.activeToolFingerprints = nextFingerprints;
+
+        const nextMetadata = new Map<string, PluginToolSearchMetadata>();
+        for (const plugin of enabledPlugins) {
+          const ownedTools = plugin.mcp.tools
+            .filter((tool) => nextOwners.get(tool.name) === plugin.pluginId)
+            .map((tool) => tool.name);
+          if (ownedTools.length === 0) continue;
+          const pluginName = sanitizeSingleLineLabel(plugin.manifest.name) || plugin.pluginId;
+          const hint = sanitizeSingleLineLabel(plugin.mcp.hint ?? summarizeToolNames(ownedTools));
+          const meta: PluginToolSearchMetadata = {
+            pluginId: plugin.pluginId,
+            pluginName,
+            hint,
+          };
+          for (const toolName of ownedTools) {
+            nextMetadata.set(toolName, meta);
+          }
+        }
+        state.activeToolMetadata = nextMetadata;
 
         let toolSearchUpdated = false;
         const capturedToolSearch = capturedToolSearchRegistrations.get(server);
