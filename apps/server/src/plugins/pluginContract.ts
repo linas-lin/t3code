@@ -158,6 +158,7 @@ export const MAX_TURN_CONTEXT_TIMEOUT_MS = 3_000;
 export interface CtPluginTurnContextConfig {
   readonly path: string;
   readonly timeoutMs?: number | undefined;
+  readonly includeFollowUpTurns?: boolean | undefined;
 }
 
 export interface CtPluginContributes {
@@ -1986,11 +1987,22 @@ function parseTurnContextConfig(
     }
     timeoutMs = raw.timeoutMs;
   }
+  let includeFollowUpTurns: boolean | undefined;
+  if (raw.includeFollowUpTurns !== undefined) {
+    if (typeof raw.includeFollowUpTurns !== "boolean") {
+      return {
+        ok: false,
+        error: "Manifest field 'contributes.turnContext.includeFollowUpTurns' must be a boolean.",
+      };
+    }
+    includeFollowUpTurns = raw.includeFollowUpTurns;
+  }
   return {
     ok: true,
     turnContext: {
       path: pathCheck.path,
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(includeFollowUpTurns !== undefined ? { includeFollowUpTurns } : {}),
     },
   };
 }

@@ -1457,6 +1457,7 @@ describe("readOnlyPolicy, codeExplorer, capabilities.inbox, and declarative plug
         turnContext: {
           path: "/api/turn-context",
           timeoutMs: 1200,
+          includeFollowUpTurns: true,
         },
       },
     });
@@ -1465,8 +1466,20 @@ describe("readOnlyPolicy, codeExplorer, capabilities.inbox, and declarative plug
       expect(validWithTimeout.manifest.contributes?.turnContext).toEqual({
         path: "/api/turn-context",
         timeoutMs: 1200,
+        includeFollowUpTurns: true,
       });
     }
+
+    const badFollowUp = parsePluginManifest({
+      ...baseManifest,
+      contributes: {
+        turnContext: {
+          path: "/api/turn-context",
+          includeFollowUpTurns: "yes",
+        },
+      },
+    });
+    expect(badFollowUp.ok).toBe(false);
 
     const missingBackend = parsePluginManifest({
       id: "ctx-plugin",

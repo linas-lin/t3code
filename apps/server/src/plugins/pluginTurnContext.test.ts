@@ -323,6 +323,61 @@ describe("pluginTurnContext pure eligibility & resolution", () => {
           ),
         );
         expect(emptyResult).toEqual({ handled: true, context: "" });
+
+        // 6. Follow-up turn without any follow-up opted-in plugin -> handled=true, zero project lookup/HTTP
+        const followUpOverrides: Partial<Parameters<typeof resolveTurnPluginContext>[0]> = {
+          projection: {
+            thread: {
+              id: ThreadId.make("thread-1"),
+              projectId: ProjectId.make("proj-1"),
+              lineage: TOP_LEVEL_LINEAGE,
+              delegatedFrom: undefined,
+              workflowRun: undefined,
+            },
+            runs: [{ id: RunId.make("run-1"), ordinal: 1, userMessageId: userMessage.id }],
+            messages: [userMessage],
+          },
+          acceptedAttempts: [{ runId: RunId.make("run-1"), nativeThreadId: "native-1" }],
+          loadedNativeThreadId: "native-1",
+          sameNativeThread: true,
+          currentRunOrdinal: 2,
+        };
+        const projectLookupsBeforeFollowUp = projectLookupCalls;
+        const collectCallsBeforeFollowUp = collectCalls.length;
+        const followUpSkipped = yield* resolveTurnPluginContext(
+          makeBaseInput(
+            Option.some({
+              hasEnabledTurnContextPlugins: (opts) => Effect.succeed(opts?.followUpOnly !== true),
+              collectTurnContexts: (req) => {
+                collectCalls.push(req);
+                return Effect.succeed(["should-not-run"]);
+              },
+            }),
+            followUpOverrides,
+          ),
+        );
+        expect(followUpSkipped).toEqual({ handled: true, context: "" });
+        expect(projectLookupCalls).toBe(projectLookupsBeforeFollowUp);
+        expect(collectCalls).toHaveLength(collectCallsBeforeFollowUp);
+
+        // 7. Follow-up turn with opted-in plugin -> collects with isFollowUpTurn=true
+        const followUpCollected = yield* resolveTurnPluginContext(
+          makeBaseInput(
+            Option.some({
+              hasEnabledTurnContextPlugins: () => Effect.succeed(true),
+              collectTurnContexts: (req) => {
+                collectCalls.push(req);
+                return Effect.succeed(["<delta>Turn 2 lesson</delta>"]);
+              },
+            }),
+            followUpOverrides,
+          ),
+        );
+        expect(followUpCollected).toEqual({
+          handled: true,
+          context: "<delta>Turn 2 lesson</delta>",
+        });
+        expect(collectCalls.at(-1)?.isFollowUpTurn).toBe(true);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
@@ -357,6 +412,7 @@ describe("PluginService.collectTurnContexts live backend integration", () => {
             turnContextPath: string,
             timeoutMs: number | undefined,
             handlerBody: string,
+            includeFollowUpTurns?: boolean,
           ) =>
             Effect.gen(function* () {
               const dir = pathApi.join(root, id);
@@ -379,6 +435,7 @@ describe("PluginService.collectTurnContexts live backend integration", () => {
                       turnContext: {
                         path: turnContextPath,
                         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+                        ...(includeFollowUpTurns !== undefined ? { includeFollowUpTurns } : {}),
                       },
                     },
                   },
@@ -438,10 +495,14 @@ describe("PluginService.collectTurnContexts live backend integration", () => {
             "ctx-beta",
             "/api/turn-context",
             1500,
-            'res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ context: "[beta]" }));',
+            'res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ context: payload.isFollowUpTurn ? `[beta-followup:${payload.userMessage}]` : "[beta]" }));',
+            true,
           );
 
           expect(yield* pluginService.hasEnabledTurnContextPlugins()).toBe(true);
+          expect(yield* pluginService.hasEnabledTurnContextPlugins({ followUpOnly: true })).toBe(
+            true,
+          );
 
           const contexts = yield* pluginService.collectTurnContexts({
             threadId: "thread-live-1",
@@ -455,6 +516,19 @@ describe("PluginService.collectTurnContexts live backend integration", () => {
 
           expect(contexts).toEqual(["[alpha:my-repo:hello]", "[beta]"]);
 
+          // Follow-up turn only invokes plugins declaring includeFollowUpTurns: true
+          const followUpContexts = yield* pluginService.collectTurnContexts({
+            threadId: "thread-live-1",
+            projectId: "proj-live-1",
+            projectTitle: "My Repo",
+            projectSlug: "my-repo",
+            workspaceRoot: "/tmp/my-repo",
+            userMessage: "second-topic",
+            nowIso: "2026-12-06T12:01:00.000Z",
+            isFollowUpTurn: true,
+          });
+          expect(followUpContexts).toEqual(["[beta-followup:second-topic]"]);
+
           // Disabling alpha excludes it from subsequent collection
           yield* pluginService.setEnabled("ctx-alpha", false);
           const afterDisable = yield* pluginService.collectTurnContexts({
@@ -467,6 +541,12 @@ describe("PluginService.collectTurnContexts live backend integration", () => {
             nowIso: "2026-12-06T12:00:00.000Z",
           });
           expect(afterDisable).toEqual(["[beta]"]);
+
+          // Disabling beta leaves no follow-up opted-in plugin
+          yield* pluginService.setEnabled("ctx-beta", false);
+          expect(yield* pluginService.hasEnabledTurnContextPlugins({ followUpOnly: true })).toBe(
+            false,
+          );
         }),
       ).pipe(
         Effect.provide(

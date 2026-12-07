@@ -115,6 +115,7 @@ export interface PluginTurnContextRequest {
   readonly workspaceRoot: string;
   readonly userMessage: string;
   readonly nowIso: string;
+  readonly isFollowUpTurn?: boolean | undefined;
 }
 
 export interface PluginServiceOptions extends PluginProcessManagerOptions {
@@ -174,7 +175,9 @@ export interface PluginServiceShape {
     args: Record<string, unknown>,
     context?: PluginMcpInvocationContext,
   ) => Effect.Effect<unknown, PluginError>;
-  readonly hasEnabledTurnContextPlugins: () => Effect.Effect<boolean>;
+  readonly hasEnabledTurnContextPlugins: (options?: {
+    readonly followUpOnly?: boolean | undefined;
+  }) => Effect.Effect<boolean>;
   readonly collectTurnContexts: (
     input: PluginTurnContextRequest,
   ) => Effect.Effect<ReadonlyArray<string>>;
@@ -2599,15 +2602,24 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
   );
 
   const hasEnabledTurnContextPlugins: PluginServiceShape["hasEnabledTurnContextPlugins"] =
-    Effect.fn("PluginService.hasEnabledTurnContextPlugins")(function* () {
+    Effect.fn("PluginService.hasEnabledTurnContextPlugins")(function* (options?: {
+      readonly followUpOnly?: boolean | undefined;
+    }) {
       const providers = yield* listEnabledTurnContextPlugins();
+      if (options?.followUpOnly === true) {
+        return providers.some((provider) => provider.turnContext.includeFollowUpTurns === true);
+      }
       return providers.length > 0;
     });
 
   const collectTurnContexts: PluginServiceShape["collectTurnContexts"] = Effect.fn(
     "PluginService.collectTurnContexts",
   )(function* (input: PluginTurnContextRequest) {
-    const providers = yield* listEnabledTurnContextPlugins();
+    const allProviders = yield* listEnabledTurnContextPlugins();
+    const providers =
+      input.isFollowUpTurn === true
+        ? allProviders.filter((provider) => provider.turnContext.includeFollowUpTurns === true)
+        : allProviders;
     if (providers.length === 0) {
       return [];
     }

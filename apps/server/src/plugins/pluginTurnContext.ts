@@ -286,23 +286,28 @@ export const resolveTurnPluginContext = (
       return { handled: true, context: "" };
     }
 
-    if (
-      hasDeliveredPromptOnNativeThread({
-        acceptedAttempts: input.acceptedAttempts,
-        loadedNativeThreadId: input.loadedNativeThreadId,
-        sameNativeThread: input.sameNativeThread,
-        runs: input.projection.runs,
-        messages: input.projection.messages,
-        currentRunOrdinal: input.currentRunOrdinal,
-        ...(input.isSlashCommandMessage === undefined
-          ? {}
-          : { isSlashCommandMessage: input.isSlashCommandMessage }),
-        importedNativeSession: input.importedNativeSession === true,
-        nativeForkTransfer: input.nativeForkTransfer,
-        portableForkFallback: input.portableForkFallback,
-      })
-    ) {
-      return { handled: true, context: "" };
+    const isFollowUpTurn = hasDeliveredPromptOnNativeThread({
+      acceptedAttempts: input.acceptedAttempts,
+      loadedNativeThreadId: input.loadedNativeThreadId,
+      sameNativeThread: input.sameNativeThread,
+      runs: input.projection.runs,
+      messages: input.projection.messages,
+      currentRunOrdinal: input.currentRunOrdinal,
+      ...(input.isSlashCommandMessage === undefined
+        ? {}
+        : { isSlashCommandMessage: input.isSlashCommandMessage }),
+      importedNativeSession: input.importedNativeSession === true,
+      nativeForkTransfer: input.nativeForkTransfer,
+      portableForkFallback: input.portableForkFallback,
+    });
+
+    if (isFollowUpTurn) {
+      const hasFollowUpProviders = yield* service
+        .hasEnabledTurnContextPlugins({ followUpOnly: true })
+        .pipe(Effect.catchCause(() => Effect.succeed(false)));
+      if (!hasFollowUpProviders) {
+        return { handled: true, context: "" };
+      }
     }
 
     const projectOption = yield* input.projects
@@ -325,6 +330,7 @@ export const resolveTurnPluginContext = (
         workspaceRoot,
         userMessage: input.providerMessage.text,
         nowIso: input.nowIso,
+        ...(isFollowUpTurn ? { isFollowUpTurn: true } : {}),
       })
       .pipe(Effect.catchCause(() => Effect.succeed<ReadonlyArray<string>>([])));
 
