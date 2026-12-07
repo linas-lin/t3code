@@ -615,6 +615,13 @@ export interface PluginAvailabilityInfo {
   readonly services: ReadonlyArray<string>;
 }
 
+export interface PluginHostMcpServerSummary {
+  readonly name: string;
+  readonly enabled: boolean;
+  readonly transportType: "http" | "stdio" | "other";
+  readonly url?: string | undefined;
+}
+
 export interface CtPluginHostSdk {
   readonly apiVersion: 1;
   readonly hostInfo: {
@@ -669,6 +676,11 @@ export interface CtPluginHostSdk {
       payload?: unknown,
       options?: PluginInvokeOptions,
     ): Promise<PluginInvokeResult<T>>;
+  };
+  readonly mcp?: {
+    listServers(): ReadonlyArray<PluginHostMcpServerSummary>;
+    subscribe(listener: () => void): () => void;
+    openSettings(): boolean;
   };
   readonly bus: {
     emit(topic: string, payload?: unknown): void;

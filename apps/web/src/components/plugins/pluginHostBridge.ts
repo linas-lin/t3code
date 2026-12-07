@@ -55,6 +55,7 @@ import {
   type CtPluginHostSdk,
   type PluginAvailabilityInfo,
   type PluginHeaderInset,
+  type PluginHostMcpServerSummary,
   type PluginHostModel,
   type PluginHostModelOption,
   type PluginHostProject,
@@ -506,6 +507,7 @@ interface HostBridgeActions {
     search?: Record<string, string>,
   ) => boolean;
   openPluginSettings: (pluginId: string, search?: Record<string, string>) => boolean;
+  openMcpSettings: () => boolean;
   openPluginModal: (pluginId: string, subpath?: string, search?: Record<string, string>) => void;
   closePluginModal: () => void;
   openRightDrawer: (pluginId: string, subpath?: string, search?: Record<string, string>) => void;
@@ -655,6 +657,7 @@ const DEFAULT_ACTIONS: HostBridgeActions = {
     state.openWorkspaceSettings(target);
     return true;
   },
+  openMcpSettings: () => false,
   openPluginModal: (pluginId, subpath, search) => {
     if (!canOpenPluginInModal(pluginId)) return;
     usePluginStore.getState().openPluginModal(pluginId, buildNavPayload(subpath, search));
@@ -698,6 +701,10 @@ class PluginHostBridgeState {
   private availability: ReadonlyArray<PluginAvailabilityInfo> = [];
   private availabilityDigest = "[]";
   private readonly availabilityListeners = new Set<() => void>();
+
+  private mcpServers: ReadonlyArray<PluginHostMcpServerSummary> = [];
+  private mcpServersDigest = "[]";
+  private readonly mcpServerListeners = new Set<() => void>();
 
   actions: HostBridgeActions = DEFAULT_ACTIONS;
 
@@ -799,6 +806,25 @@ class PluginHostBridgeState {
       this.availabilityListeners.delete(listener);
     };
   }
+
+  getMcpServers(): ReadonlyArray<PluginHostMcpServerSummary> {
+    return this.mcpServers;
+  }
+
+  setMcpServers(next: ReadonlyArray<PluginHostMcpServerSummary>): void {
+    const digest = JSON.stringify(next);
+    if (digest === this.mcpServersDigest) return;
+    this.mcpServers = next;
+    this.mcpServersDigest = digest;
+    for (const listener of this.mcpServerListeners) listener();
+  }
+
+  subscribeMcpServers(listener: () => void): () => void {
+    this.mcpServerListeners.add(listener);
+    return () => {
+      this.mcpServerListeners.delete(listener);
+    };
+  }
 }
 
 const pluginHostBridge = new PluginHostBridgeState();
@@ -809,6 +835,12 @@ export function syncPluginAvailabilitySnapshot(next: ReadonlyArray<PluginAvailab
 
 export function syncPluginWorkspaceSnapshot(next: PluginHostWorkspaceSnapshot): void {
   pluginHostBridge.setWorkspace(next);
+}
+
+export function syncPluginMcpServersSnapshot(
+  next: ReadonlyArray<PluginHostMcpServerSummary>,
+): void {
+  pluginHostBridge.setMcpServers(next);
 }
 
 /** Host-owned UI (e.g. workspace onboarding) reuses the same thread path as plugin `threads.start`. */
@@ -1025,6 +1057,11 @@ export function createPluginHostSdk(
           options,
           resolveTarget,
         }),
+    },
+    mcp: {
+      listServers: () => pluginHostBridge.getMcpServers(),
+      subscribe: (listener) => track(pluginHostBridge.subscribeMcpServers(listener)),
+      openSettings: () => pluginHostBridge.actions.openMcpSettings(),
     },
     bus: {
       emit: (topic, payload) => intercom.emit(pluginId, topic, payload),
@@ -1627,6 +1664,14 @@ export function useSyncPluginHostBridge(options: {
     },
   );
 
+  const handleOpenMcpSettings = useEffectEvent((): boolean => {
+    handleClosePluginModal();
+    handleCloseRightDrawer();
+    usePluginStore.getState().closeWorkspaceSettings();
+    void navigate({ to: "/settings/tools", hash: "mcp-servers" });
+    return true;
+  });
+
   const handleToggleRightDrawer = useEffectEvent(
     (pluginId: string, subpath?: string, search?: Record<string, string>) => {
       if (onToggleRightDrawer) {
@@ -1662,6 +1707,7 @@ export function useSyncPluginHostBridge(options: {
       navigateToPlugin: handleNavigateToPlugin,
       navigateToTargetPlugin: handleNavigateToTargetPlugin,
       openPluginSettings: handleOpenPluginSettings,
+      openMcpSettings: handleOpenMcpSettings,
       openPluginModal: handleOpenPluginModal,
       closePluginModal: handleClosePluginModal,
       openRightDrawer: handleOpenRightDrawer,
@@ -1689,6 +1735,30 @@ export function useSyncPluginHostBridge(options: {
       }),
     );
   }, [enabled, providers, allProjects, primaryEnvironmentId, editorAvailable, editorLabel]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes credential-free global MCP server summaries to subscribed plugins
+  useEffect(() => {
+    if (!enabled) return;
+    const rawServers = primaryServerConfig?.settings?.mcpServers ?? {};
+    const summaries: Array<PluginHostMcpServerSummary> = Object.entries(rawServers)
+      .map(([name, cfg]) => {
+        const transport = cfg?.transport;
+        const transportType: PluginHostMcpServerSummary["transportType"] =
+          transport?.type === "http" ? "http" : transport?.type === "stdio" ? "stdio" : "other";
+        const url =
+          transport?.type === "http" && typeof transport.url === "string"
+            ? transport.url
+            : undefined;
+        return {
+          name,
+          enabled: cfg?.enabled !== false,
+          transportType,
+          ...(url ? { url } : {}),
+        };
+      })
+      .toSorted((a, b) => a.name.localeCompare(b.name));
+    syncPluginMcpServersSnapshot(summaries);
+  }, [enabled, primaryServerConfig]);
 
   const mountedFamiliesRef = useRef<Map<string, () => void>>(new Map());
 

@@ -13,6 +13,7 @@ import {
   resolveStartThreadTargetProject,
   startHostThread,
   syncPluginAvailabilitySnapshot,
+  syncPluginMcpServersSnapshot,
   syncPluginWorkspaceSnapshot,
 } from "./pluginHostBridge";
 import { PluginIntercomHub } from "./pluginIntercom";
@@ -386,6 +387,41 @@ describe("createPluginHostSdk", () => {
       search: { targetPluginId: "missing" },
     });
     expect(resolvePluginSettingsTarget(baseState, "   ")).toBeNull();
+  });
+
+  it("exposes credential-free host.mcp summaries, notifies subscribers, and tears down on dispose", () => {
+    const notifications: Array<unknown> = [];
+    const { host, dispose } = createPluginHostSdk("ct-ops", {
+      setNotification: (n) => notifications.push(n),
+      subscribeNavigate: () => () => {},
+    });
+
+    const listener = vi.fn();
+    const unsub = host.mcp?.subscribe(listener);
+    expect(host.mcp?.listServers()).toEqual([]);
+
+    syncPluginMcpServersSnapshot([
+      {
+        name: "datadog",
+        enabled: true,
+        transportType: "http",
+        url: "https://mcp.us3.datadoghq.com/v1/mcp",
+      },
+    ]);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(host.mcp?.listServers()).toEqual([
+      {
+        name: "datadog",
+        enabled: true,
+        transportType: "http",
+        url: "https://mcp.us3.datadoghq.com/v1/mcp",
+      },
+    ]);
+
+    dispose();
+    syncPluginMcpServersSnapshot([]);
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsub?.();
   });
 });
 
