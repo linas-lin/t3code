@@ -845,25 +845,10 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
       const sources: ReadOnlyPolicySourceRecord[] = [];
       for (const record of records.values()) {
         const manifest = yield* manifestFor(record);
-        let boundWorkspaceRoot: string | null = null;
-        if (
-          record.enabled &&
-          manifest?.permissions?.includes("read-only-policy") &&
-          manifest.contributes?.readOnlyPolicy?.workspace.matchBoundWorkspace === true
-        ) {
-          const context = yield* resolveWorkspaceContext(record, manifest);
-          if (context !== null) {
-            const evaluation = yield* evaluateWorkspaceBinding(context);
-            if (evaluation.status === "bound") {
-              boundWorkspaceRoot = evaluation.stored.root;
-            }
-          }
-        }
         sources.push({
           id: record.id,
           enabled: record.enabled,
           manifest,
-          boundWorkspaceRoot,
         });
       }
       setReadOnlyPolicySnapshot(compileReadOnlyPolicySnapshot(sources));

@@ -931,22 +931,14 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
     expect(layoutText).not.toContain("Bind a key in Keybindings settings");
   });
 
-  it("renders pure declarative plugins cleanly with capability badges and without UI-not-built or backend badges", () => {
+  it("renders minimal declarative plugins cleanly without UI-not-built or backend badges", () => {
     const declarative = makePlugin(
-      "policy-only",
+      "metadata-only",
       {
-        name: "Workspace Policy",
+        name: "Metadata Only",
         ui: undefined,
         backend: undefined,
-        permissions: ["read-only-policy"],
-        contributes: {
-          readOnlyPolicy: {
-            workspace: { matchBoundWorkspace: true },
-          },
-          codeExplorer: {
-            repoCollections: [{ matchBoundWorkspace: true, subdir: "repos" }],
-          },
-        },
+        permissions: ["workspace"],
       },
       {
         uiReady: false,
@@ -964,18 +956,16 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
       initialized: true,
       plugins: [declarative],
       runtimeById: {
-        "policy-only": makeRuntime({}),
+        "metadata-only": makeRuntime({}),
       },
     });
 
     const tree = renderPage();
-    const card = findFirstElement(tree, (el) => el.props["data-plugin-card"] === "policy-only");
+    const card = findFirstElement(tree, (el) => el.props["data-plugin-card"] === "metadata-only");
     expect(card).toBeDefined();
     const text = extractText(card);
-    expect(text).toContain("Workspace Policy");
-    expect(text).toContain("read-only-policy");
-    expect(text).toContain("Read-only policy");
-    expect(text).toContain("Code Explorer");
+    expect(text).toContain("Metadata Only");
+    expect(text).toContain("workspace");
     expect(text).not.toContain("UI not built");
     expect(text).not.toContain("Backend:");
   });

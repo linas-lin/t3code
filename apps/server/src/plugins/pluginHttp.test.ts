@@ -20,7 +20,7 @@ import * as ServerHttp from "../http.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import type { PluginInspectResult, PluginRecordView } from "./pluginContract.ts";
 import { getReadOnlyPolicySnapshot } from "../policy/readOnlyPolicyRegistry.ts";
-import { isSafeReadOnlyCommand } from "../policy/readOnlyPermissionPolicy.ts";
+import { isSafeReadOnlyMcpTool } from "../policy/readOnlyPermissionPolicy.ts";
 import * as PluginHttp from "./pluginHttp.ts";
 import * as PluginService from "./PluginService.ts";
 
@@ -1638,34 +1638,52 @@ describe("pluginHttp", () => {
           const pathApi = yield* Path.Path;
           const temp = yield* fs.makeTempDirectoryScoped({ prefix: "plugin-cap-policy-" });
           const serverBaseDir = pathApi.join(temp, "server");
-          const workspaceDir = pathApi.join(temp, "bound-ws");
-          const policyPluginDir = pathApi.join(temp, "policy-plugin");
+          const mcpPluginDir = pathApi.join(temp, "mcp-plugin");
           const inboxPluginDir = pathApi.join(temp, "inbox-plugin");
 
-          yield* fs.makeDirectory(workspaceDir, { recursive: true });
-          yield* fs.makeDirectory(policyPluginDir, { recursive: true });
+          yield* fs.makeDirectory(mcpPluginDir, { recursive: true });
           yield* fs.makeDirectory(inboxPluginDir, { recursive: true });
 
           yield* fs.writeFileString(
-            pathApi.join(policyPluginDir, "ct-plugin.json"),
+            pathApi.join(mcpPluginDir, "server.mjs"),
+            [
+              'import http from "node:http";',
+              "const server = http.createServer((req, res) => {",
+              '  if (req.url === "/api/health") { res.writeHead(200); res.end("ok"); return; }',
+              "  res.writeHead(404); res.end();",
+              "});",
+              'server.listen(Number(process.env.CT_PLUGIN_PORT), process.env.CT_PLUGIN_HOST || "127.0.0.1");',
+            ].join("\n"),
+          );
+          yield* fs.writeFileString(
+            pathApi.join(mcpPluginDir, "ct-plugin.json"),
             JSON.stringify({
-              id: "policy-plugin",
-              name: "Policy Plugin",
+              id: "mcp-plugin",
+              name: "MCP Plugin",
               version: "1.0.0",
               apiVersion: 1,
-              permissions: ["read-only-policy"],
-              workspaceBinding: { required: false, label: "Bound WS" },
-              contributes: {
-                readOnlyPolicy: {
-                  workspace: { matchBoundWorkspace: true },
-                  scripts: [
-                    {
-                      runtime: "node",
-                      path: "scripts/check.mjs",
-                      subcommands: ["status"],
-                    },
-                  ],
-                },
+              permissions: ["backend", "mcp"],
+              backend: {
+                activation: "lazy",
+                command: [process.execPath, "server.mjs"],
+                healthcheck: "/api/health",
+              },
+              mcp: {
+                callPath: "/mcp/call",
+                tools: [
+                  {
+                    name: "demo_status",
+                    description: "Read status",
+                    inputSchema: { type: "object" },
+                    readOnly: true,
+                  },
+                  {
+                    name: "demo_mutate",
+                    description: "Mutate state",
+                    inputSchema: { type: "object" },
+                    readOnly: false,
+                  },
+                ],
               },
             }),
           );
@@ -1720,29 +1738,19 @@ describe("pluginHttp", () => {
             const pluginService = yield* PluginService.PluginService;
 
             // Initially empty snapshot & no inbox capability backend
-            expect(getReadOnlyPolicySnapshot().policies).toHaveLength(0);
+            expect(getReadOnlyPolicySnapshot().pluginReadOnlyMcpTools.size).toBe(0);
             expect(yield* pluginService.resolveCapabilityBackend("inbox")).toBeNull();
 
-            // Install pure declarative policy plugin + bind workspace
-            yield* pluginService.install({ source: "local", path: policyPluginDir });
-            expect(
-              isSafeReadOnlyCommand("node scripts/check.mjs status", { cwd: workspaceDir }),
-            ).toBe(false);
+            // Install MCP plugin -> readOnly tool is registered, mutating tool stays blocked
+            yield* pluginService.install({ source: "local", path: mcpPluginDir });
+            expect(isSafeReadOnlyMcpTool("t3-code", "demo_status")).toBe(true);
+            expect(isSafeReadOnlyMcpTool("t3-code", "demo_mutate")).toBe(false);
 
-            yield* pluginService.bindWorkspace("policy-plugin", workspaceDir);
-            expect(
-              isSafeReadOnlyCommand("node scripts/check.mjs status", { cwd: workspaceDir }),
-            ).toBe(true);
-
-            // Disabling removes policy from snapshot; re-enabling restores it
-            yield* pluginService.setEnabled("policy-plugin", false);
-            expect(
-              isSafeReadOnlyCommand("node scripts/check.mjs status", { cwd: workspaceDir }),
-            ).toBe(false);
-            yield* pluginService.setEnabled("policy-plugin", true);
-            expect(
-              isSafeReadOnlyCommand("node scripts/check.mjs status", { cwd: workspaceDir }),
-            ).toBe(true);
+            // Disabling removes tool from snapshot; re-enabling restores it
+            yield* pluginService.setEnabled("mcp-plugin", false);
+            expect(isSafeReadOnlyMcpTool("t3-code", "demo_status")).toBe(false);
+            yield* pluginService.setEnabled("mcp-plugin", true);
+            expect(isSafeReadOnlyMcpTool("t3-code", "demo_status")).toBe(true);
 
             // Install inbox capability plugin -> resolves arbitrary plugin ID & custom basePath
             yield* pluginService.install({ source: "local", path: inboxPluginDir });
@@ -1752,11 +1760,9 @@ describe("pluginHttp", () => {
             expect(resolvedInbox?.basePath).toBe("/v2/items");
             expect(resolvedInbox?.endpoint.port).toBeGreaterThan(0);
 
-            // Uninstall policy plugin -> removes policy
-            yield* pluginService.uninstall("policy-plugin");
-            expect(
-              isSafeReadOnlyCommand("node scripts/check.mjs status", { cwd: workspaceDir }),
-            ).toBe(false);
+            // Uninstall MCP plugin -> removes tool from snapshot
+            yield* pluginService.uninstall("mcp-plugin");
+            expect(isSafeReadOnlyMcpTool("t3-code", "demo_status")).toBe(false);
           }).pipe(Effect.provide(Layer.mergeAll(baseLayer, serverConfigLayer, pluginServiceLayer)));
         }),
       ).pipe(Effect.provide(testUtilLayer)),

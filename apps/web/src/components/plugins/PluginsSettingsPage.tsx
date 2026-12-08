@@ -117,20 +117,6 @@ function permissionLabel(permission: CtPluginPermission): string {
       return "mcp";
     case "host-callback":
       return "host-callback";
-    case "read-only-policy":
-      return "read-only-policy";
-  }
-}
-
-function permissionHint(
-  permission: CtPluginPermission,
-  gt: ReturnType<typeof useGT>,
-): string | null {
-  switch (permission) {
-    case "read-only-policy":
-      return gt`Declares workspace-scoped read-only command and MCP tool allowlist rules.`;
-    default:
-      return null;
   }
 }
 
@@ -145,12 +131,6 @@ function resolvePluginCapabilityBadges(
 ): ReadonlyArray<PluginCapabilityBadge> {
   if (!manifest) return [];
   const badges: PluginCapabilityBadge[] = [];
-  if (manifest.contributes?.readOnlyPolicy) {
-    badges.push({ id: "readOnlyPolicy", label: gt`Read-only policy` });
-  }
-  if (manifest.contributes?.codeExplorer?.repoCollections?.length) {
-    badges.push({ id: "codeExplorer", label: gt`Code Explorer` });
-  }
   if (manifest.capabilities?.inbox) {
     badges.push({ id: "inbox", label: gt`Inbox provider` });
   }
@@ -557,21 +537,11 @@ function PluginCollectionPicker({
                 ) : null}
                 {permissions.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                    {permissions.map((permission) => {
-                      const hint = permissionHint(permission, gt);
-                      const badge = (
-                        <Badge key={permission} variant="outline" size="sm">
-                          <span className="font-mono">{permissionLabel(permission)}</span>
-                        </Badge>
-                      );
-                      if (!hint) return badge;
-                      return (
-                        <Tooltip key={permission}>
-                          <TooltipTrigger render={badge} />
-                          <TooltipPopup side="top">{hint}</TooltipPopup>
-                        </Tooltip>
-                      );
-                    })}
+                    {permissions.map((permission) => (
+                      <Badge key={permission} variant="outline" size="sm">
+                        <span className="font-mono">{permissionLabel(permission)}</span>
+                      </Badge>
+                    ))}
                   </div>
                 ) : null}
                 {manifestSlots.length > 0 ? (
@@ -997,21 +967,11 @@ function PluginRowCard({
             <ShieldAlertIcon className="size-3" aria-hidden />
             <T>Permissions:</T>
           </span>
-          {permissions.map((permission) => {
-            const hint = permissionHint(permission, gt);
-            const badge = (
-              <Badge key={permission} variant="outline" size="sm">
-                <span className="font-mono">{permissionLabel(permission)}</span>
-              </Badge>
-            );
-            if (!hint) return badge;
-            return (
-              <Tooltip key={permission}>
-                <TooltipTrigger render={badge} />
-                <TooltipPopup side="top">{hint}</TooltipPopup>
-              </Tooltip>
-            );
-          })}
+          {permissions.map((permission) => (
+            <Badge key={permission} variant="outline" size="sm">
+              <span className="font-mono">{permissionLabel(permission)}</span>
+            </Badge>
+          ))}
         </div>
       ) : null}
 

@@ -1,24 +1,16 @@
-import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectEntry } from "@t3tools/contracts";
-import { useEffect, useRef, useState } from "react";
+import type { ProjectEntry } from "@t3tools/contracts";
+import { useEffect, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useProjects } from "~/state/entities";
-import { localEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { projectContentSearch, projectEnvironment } from "~/state/projects";
 import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
 
-import { usePluginStore } from "../../plugins/pluginStore";
 import {
   basenameOfPath,
   buildAvailableRepoScopes,
-  buildRepoScopeId,
-  joinRepoSubpath,
   matchesPathFilter,
-  normalizeRepoCwd,
-  type PluginDiscoveredRepo,
   rankFileSearchHits,
-  type RepoRootAnnotation,
 } from "./repoScope.logic";
 import type {
   ExplorerContentHit,
@@ -33,348 +25,15 @@ const CONTENT_SEARCH_PER_REPO_LIMIT = 150;
 const FILE_SEARCH_PER_REPO_LIMIT = 80;
 const SEARCH_DEBOUNCE_MS = 180;
 
-interface ActivePluginRepoCollection {
-  readonly boundWorkspaceRoot: string | null;
-  readonly matchBoundWorkspace: boolean;
-  readonly markers: ReadonlyArray<string>;
-  readonly subdir: string;
-  readonly originLabel?: string | undefined;
-  readonly rootWarning?: string | undefined;
-  readonly deprioritizeRoot: boolean;
-}
-
-interface SubdirRepoEntry {
-  readonly name: string;
-  readonly cwd: string;
-}
-
-function collectActivePluginCollections(
-  plugins: ReadonlyArray<{
-    readonly enabled: boolean;
-    readonly manifest: {
-      readonly contributes?:
-        | {
-            readonly codeExplorer?:
-              | {
-                  readonly repoCollections?:
-                    | ReadonlyArray<{
-                        readonly matchBoundWorkspace?: boolean | undefined;
-                        readonly markers?: ReadonlyArray<string> | undefined;
-                        readonly subdir: string;
-                        readonly originLabel?: string | undefined;
-                        readonly rootWarning?: string | undefined;
-                        readonly deprioritizeRoot?: boolean | undefined;
-                      }>
-                    | undefined;
-                }
-              | undefined;
-          }
-        | undefined;
-    } | null;
-    readonly workspaceBinding?:
-      | {
-          readonly status: string;
-          readonly root: string | null;
-        }
-      | null
-      | undefined;
-  }>,
-): ReadonlyArray<ActivePluginRepoCollection> {
-  const collectionsList: ActivePluginRepoCollection[] = [];
-  for (const plugin of plugins) {
-    if (!plugin.enabled) continue;
-    const collections = plugin.manifest?.contributes?.codeExplorer?.repoCollections;
-    if (!collections || collections.length === 0) continue;
-    const boundRoot =
-      plugin.workspaceBinding?.status === "bound" && plugin.workspaceBinding.root
-        ? normalizeRepoCwd(plugin.workspaceBinding.root)
-        : null;
-    for (const col of collections) {
-      collectionsList.push({
-        boundWorkspaceRoot: boundRoot,
-        matchBoundWorkspace: col.matchBoundWorkspace === true,
-        markers: col.markers ?? [],
-        subdir: col.subdir,
-        ...(col.originLabel ? { originLabel: col.originLabel } : {}),
-        ...(col.rootWarning ? { rootWarning: col.rootWarning } : {}),
-        deprioritizeRoot: col.deprioritizeRoot === true,
-      });
-    }
-  }
-  return collectionsList;
-}
-
-function collectMatchedPluginRoots(
-  activeCollections: ReadonlyArray<ActivePluginRepoCollection>,
-  projects: ReadonlyArray<{
-    readonly environmentId: EnvironmentId;
-    readonly workspaceRoot: string;
-  }>,
-  localEnvironmentId: EnvironmentId | null,
-  topLevelNamesByRoot: Readonly<Record<string, ReadonlyArray<string>>>,
-): ReadonlyArray<{
-  readonly environmentId: EnvironmentId;
-  readonly rootCwd: string;
-  readonly collection: ActivePluginRepoCollection;
-}> {
-  const roots: Array<{
-    readonly environmentId: EnvironmentId;
-    readonly rootCwd: string;
-    readonly collection: ActivePluginRepoCollection;
-  }> = [];
-
-  for (const col of activeCollections) {
-    if (col.matchBoundWorkspace && col.boundWorkspaceRoot && localEnvironmentId) {
-      const matchedProject = projects.find(
-        (project) =>
-          project.environmentId === localEnvironmentId &&
-          normalizeRepoCwd(project.workspaceRoot) === col.boundWorkspaceRoot,
-      );
-      const environmentId = matchedProject?.environmentId ?? localEnvironmentId;
-      roots.push({
-        environmentId,
-        rootCwd: col.boundWorkspaceRoot,
-        collection: col,
-      });
-    }
-
-    if (col.markers.length > 0) {
-      for (const project of projects) {
-        const rootCwd = normalizeRepoCwd(project.workspaceRoot);
-        if (!rootCwd) continue;
-        const rootKey = buildRepoScopeId(project.environmentId, rootCwd);
-        const topLevelNames = topLevelNamesByRoot[rootKey];
-        if (!topLevelNames) continue;
-        const entrySet = new Set(topLevelNames);
-        if (col.markers.every((marker) => entrySet.has(marker))) {
-          roots.push({
-            environmentId: project.environmentId,
-            rootCwd,
-            collection: col,
-          });
-        }
-      }
-    }
-  }
-  return roots;
-}
-
 /**
- * Discovers linked repositories declared by enabled plugins' `contributes.codeExplorer.repoCollections`
- * using `projects.listEntries`, and combines them with registered projects and user-added custom repositories.
+ * Combines registered projects and user-added custom repositories into searchable scopes.
  */
-export function useAvailableRepoScopes(enabled: boolean): {
+export function useAvailableRepoScopes(_enabled: boolean): {
   readonly scopes: ReadonlyArray<ExplorerRepoScope>;
   readonly isDiscovering: boolean;
 } {
   const projects = useProjects();
-  const localEnvironmentId = useAtomValue(localEnvironmentIdAtom);
-  const plugins = usePluginStore((state) => state.plugins);
   const customRepos = useCodeExplorerStore((state) => state.customRepos);
-  const runListEntries = useAtomQueryRunner(projectEnvironment.listEntries, {
-    label: "code-explorer:discover-plugin-repos",
-    reportFailure: false,
-  });
-
-  const [topLevelNamesByRoot, setTopLevelNamesByRoot] = useState<
-    Readonly<Record<string, ReadonlyArray<string>>>
-  >({});
-  const [subdirEntriesByKey, setSubdirEntriesByKey] = useState<
-    Readonly<Record<string, ReadonlyArray<SubdirRepoEntry>>>
-  >({});
-  const [discoveringCount, setDiscoveringCount] = useState(0);
-  const completedRootsRef = useRef<Set<string>>(new Set());
-  const completedSubdirsRef = useRef<Set<string>>(new Set());
-  const prevEnabledRef = useRef(enabled);
-
-  const activeCollections = collectActivePluginCollections(plugins);
-  const matchedRoots = collectMatchedPluginRoots(
-    activeCollections,
-    projects,
-    localEnvironmentId,
-    topLevelNamesByRoot,
-  );
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- discovers plugin-configured repo collections only when enabled plugins declare repoCollections
-  useEffect(() => {
-    if (!enabled) {
-      prevEnabledRef.current = false;
-      return;
-    }
-    if (!prevEnabledRef.current) {
-      completedRootsRef.current.clear();
-      completedSubdirsRef.current.clear();
-    }
-    prevEnabledRef.current = true;
-    const effectCollections = collectActivePluginCollections(plugins);
-    if (effectCollections.length === 0) return;
-    const needsMarkerChecks = effectCollections.some((col) => col.markers.length > 0);
-    const effectMatchedRoots = collectMatchedPluginRoots(
-      effectCollections,
-      projects,
-      localEnvironmentId,
-      topLevelNamesByRoot,
-    );
-
-    const pendingProjectRoots = needsMarkerChecks
-      ? projects.filter((project) => {
-          const rootCwd = normalizeRepoCwd(project.workspaceRoot);
-          if (!rootCwd) return false;
-          const rootKey = buildRepoScopeId(project.environmentId, rootCwd);
-          return !completedRootsRef.current.has(rootKey);
-        })
-      : [];
-
-    const pendingSubdirScans: Array<{
-      readonly scanKey: string;
-      readonly environmentId: EnvironmentId;
-      readonly rootCwd: string;
-      readonly subdir: string;
-    }> = [];
-    const seenPendingSubdirs = new Set<string>();
-    for (const match of effectMatchedRoots) {
-      const scanKey = `${match.environmentId}::${match.rootCwd}::${match.collection.subdir}`;
-      if (completedSubdirsRef.current.has(scanKey) || seenPendingSubdirs.has(scanKey)) continue;
-      seenPendingSubdirs.add(scanKey);
-      pendingSubdirScans.push({
-        scanKey,
-        environmentId: match.environmentId,
-        rootCwd: match.rootCwd,
-        subdir: match.collection.subdir,
-      });
-    }
-
-    if (pendingProjectRoots.length === 0 && pendingSubdirScans.length === 0) {
-      return;
-    }
-
-    const controller = new AbortController();
-    let incremented = false;
-    let decremented = false;
-    const finishDiscovering = () => {
-      if (incremented && !decremented) {
-        decremented = true;
-        setDiscoveringCount((count) => Math.max(0, count - 1));
-      }
-    };
-    queueMicrotask(() => {
-      if (!controller.signal.aborted && !decremented) {
-        incremented = true;
-        setDiscoveringCount((count) => count + 1);
-      }
-    });
-
-    const rootPromises = pendingProjectRoots.map(async (project) => {
-      const rootCwd = normalizeRepoCwd(project.workspaceRoot);
-      const rootKey = buildRepoScopeId(project.environmentId, rootCwd);
-      const result = await runListEntries(
-        {
-          environmentId: project.environmentId,
-          input: { cwd: project.workspaceRoot, directoryPath: "" },
-        },
-        { signal: controller.signal },
-      );
-      if (controller.signal.aborted || result._tag !== "Success") return null;
-      const names = result.value.entries.map((entry) => basenameOfPath(entry.path)).filter(Boolean);
-      return { rootKey, names };
-    });
-
-    const subdirPromises = pendingSubdirScans.map(async (scan) => {
-      const result = await runListEntries(
-        {
-          environmentId: scan.environmentId,
-          input: { cwd: scan.rootCwd, directoryPath: scan.subdir },
-        },
-        { signal: controller.signal },
-      );
-      if (controller.signal.aborted || result._tag !== "Success") return null;
-      const entries: SubdirRepoEntry[] = [];
-      for (const entry of result.value.entries) {
-        if (entry.kind !== "directory") continue;
-        const name = basenameOfPath(entry.path);
-        if (!name || name.startsWith(".")) continue;
-        entries.push({
-          name,
-          cwd: joinRepoSubpath(scan.rootCwd, entry.path),
-        });
-      }
-      return { scanKey: scan.scanKey, entries };
-    });
-
-    void Promise.all([Promise.all(rootPromises), Promise.all(subdirPromises)])
-      .then(([rootResults, subdirResults]) => {
-        if (controller.signal.aborted) return;
-
-        const validRoots = rootResults.filter(
-          (item): item is NonNullable<typeof item> => item !== null,
-        );
-        if (validRoots.length > 0) {
-          for (const item of validRoots) {
-            completedRootsRef.current.add(item.rootKey);
-          }
-          setTopLevelNamesByRoot((current) => {
-            const next = { ...current };
-            for (const item of validRoots) {
-              next[item.rootKey] = item.names;
-            }
-            return next;
-          });
-        }
-
-        const validSubdirs = subdirResults.filter(
-          (item): item is NonNullable<typeof item> => item !== null,
-        );
-        if (validSubdirs.length > 0) {
-          for (const item of validSubdirs) {
-            completedSubdirsRef.current.add(item.scanKey);
-          }
-          setSubdirEntriesByKey((current) => {
-            const next = { ...current };
-            for (const item of validSubdirs) {
-              next[item.scanKey] = item.entries;
-            }
-            return next;
-          });
-        }
-      })
-      .finally(() => {
-        finishDiscovering();
-      });
-
-    return () => {
-      controller.abort();
-      finishDiscovering();
-    };
-  }, [enabled, localEnvironmentId, plugins, projects, runListEntries, topLevelNamesByRoot]);
-
-  const pluginRepos: PluginDiscoveredRepo[] = [];
-  const rootAnnotations = new Map<string, RepoRootAnnotation>();
-  for (const match of matchedRoots) {
-    const scopeId = buildRepoScopeId(match.environmentId, match.rootCwd);
-    if (match.collection.rootWarning || match.collection.deprioritizeRoot) {
-      const existing = rootAnnotations.get(scopeId);
-      const nextWarning = existing?.warning ?? match.collection.rootWarning;
-      const nextDeprioritized = Boolean(
-        existing?.deprioritized || match.collection.deprioritizeRoot,
-      );
-      rootAnnotations.set(scopeId, {
-        ...(nextWarning ? { warning: nextWarning } : {}),
-        ...(nextDeprioritized ? { deprioritized: true } : {}),
-      });
-    }
-
-    const scanKey = `${match.environmentId}::${match.rootCwd}::${match.collection.subdir}`;
-    const entries = subdirEntriesByKey[scanKey];
-    if (!entries) continue;
-    for (const entry of entries) {
-      pluginRepos.push({
-        environmentId: match.environmentId,
-        name: entry.name,
-        cwd: entry.cwd,
-        ...(match.collection.originLabel ? { originLabel: match.collection.originLabel } : {}),
-      });
-    }
-  }
 
   const scopes = buildAvailableRepoScopes({
     projects: projects.map((project) => ({
@@ -382,12 +41,11 @@ export function useAvailableRepoScopes(enabled: boolean): {
       title: project.title,
       workspaceRoot: project.workspaceRoot,
     })),
-    pluginRepos,
+    pluginRepos: [],
     customRepos,
-    rootAnnotations,
   });
 
-  return { scopes, isDiscovering: discoveringCount > 0 };
+  return { scopes, isDiscovering: false };
 }
 
 export function useMultiRepoContentSearch(input: {
