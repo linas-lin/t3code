@@ -659,6 +659,7 @@ export interface CtPluginHostSdk {
 export interface PluginMainViewProps {
   readonly pluginId: string;
   readonly active: boolean;
+  readonly container?: PluginViewContainer | undefined;
   readonly search: Record<string, string>;
   readonly host: CtPluginHostSdk;
   readonly uiKit: CtPluginUiKit;
@@ -667,6 +668,7 @@ export interface PluginMainViewProps {
 export interface PluginRightDrawerProps {
   readonly pluginId: string;
   readonly active: boolean;
+  readonly container?: PluginViewContainer | undefined;
   readonly search: Record<string, string>;
   readonly host: CtPluginHostSdk;
   readonly uiKit: CtPluginUiKit;

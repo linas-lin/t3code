@@ -515,6 +515,7 @@ export const PluginRightDrawer = memo(function PluginRightDrawer() {
                     <Component
                       pluginId={entry.plugin.id}
                       active={isEntryActive}
+                      container="rightDrawer"
                       search={navRecord?.search ?? EMPTY_SEARCH}
                       host={entry.host}
                       uiKit={PLUGIN_UI_KIT}

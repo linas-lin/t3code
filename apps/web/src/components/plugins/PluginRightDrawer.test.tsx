@@ -666,4 +666,50 @@ describe("PluginRightDrawer", () => {
     expect(drawerHtml).toBe("");
     expect(drawerRenderCount).toBe(1);
   });
+
+  it("passes container prop matching modal, mainView, and rightDrawer host surfaces", async () => {
+    const seen: string[] = [];
+    await seedPlugins([
+      {
+        record: makePlugin("container-probe"),
+        registration: {
+          mainView: {
+            Component: (props) => {
+              seen.push(`main:${props.container ?? "none"}`);
+              return createElement("div", null, `Main(${props.container ?? "none"})`);
+            },
+          },
+          rightDrawer: {
+            title: "Probe Drawer",
+            Component: (props) => {
+              seen.push(`drawer:${props.container ?? "none"}`);
+              return createElement("div", null, `Drawer(${props.container ?? "none"})`);
+            },
+          },
+          supportedContainers: ["mainView", "rightDrawer", "modal"],
+        },
+      },
+    ]);
+
+    testState.pathname = "/plugins/container-probe";
+    const pageHtml = renderToStaticMarkup(
+      createElement(CtPluginsWorkspaceShell, {
+        isWorkspaceRoute: true,
+        activePluginId: "container-probe",
+        routeSearch: {},
+      }),
+    );
+    expect(pageHtml).toContain("Main(mainView)");
+
+    testState.pathname = "/";
+    usePluginStore.getState().openPluginModal("container-probe");
+    const modalHtml = renderToStaticMarkup(createElement(PluginHostLayer));
+    expect(modalHtml).toContain("Main(modal)");
+
+    usePluginStore.getState().closePluginModal();
+    usePluginStore.getState().openRightDrawer("container-probe");
+    const drawerHtml = renderToStaticMarkup(createElement(PluginRightDrawer));
+    expect(drawerHtml).toContain("Drawer(rightDrawer)");
+    expect(seen).toEqual(["main:mainView", "main:modal", "drawer:rightDrawer"]);
+  });
 });

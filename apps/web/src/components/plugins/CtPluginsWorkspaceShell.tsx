@@ -323,6 +323,7 @@ export function CtPluginsWorkspaceShell({
             <ActiveView
               pluginId={plugin.id}
               active
+              container="mainView"
               search={mergedSearch}
               host={runtime.host}
               uiKit={PLUGIN_UI_KIT}
@@ -499,6 +500,7 @@ export function CtPluginsWorkspaceShell({
                 <Component
                   pluginId={plugin.id}
                   active={isVisible}
+                  container="mainView"
                   search={activeSearch}
                   host={host}
                   uiKit={PLUGIN_UI_KIT}

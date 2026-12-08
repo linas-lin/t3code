@@ -319,6 +319,7 @@ export const PluginHostLayer = memo(function PluginHostLayer() {
                 <modalEntry.Component
                   pluginId={modalEntry.plugin.id}
                   active
+                  container="modal"
                   search={navigationById[modalEntry.plugin.id]?.search ?? EMPTY_SEARCH}
                   host={modalEntry.host}
                   uiKit={PLUGIN_UI_KIT}
