@@ -67,7 +67,7 @@ export function extractImportHints(fileText: string): ReadonlyArray<string> {
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line) continue;
-    // Java / Kotlin: `import com.blueapron.service.AutoShipCartService;`
+    // Java / Kotlin: `import com.example.service.OrderService;`
     const javaImport = /^import\s+(?:static\s+)?([\w.]+)\s*;?$/.exec(line);
     if (javaImport?.[1]) {
       hints.add(javaImport[1].replaceAll(".", "/").toLowerCase());
@@ -80,7 +80,7 @@ export function extractImportHints(fileText: string): ReadonlyArray<string> {
       if (cleaned) hints.add(cleaned);
       continue;
     }
-    // Proto: `import "blueapron/autoship/event.proto";`
+    // Proto: `import "example/order/event.proto";`
     const protoImport = /^import\s+(?:public\s+)?"([^"]+)"/.exec(line);
     if (protoImport?.[1]) {
       hints.add(protoImport[1].toLowerCase());

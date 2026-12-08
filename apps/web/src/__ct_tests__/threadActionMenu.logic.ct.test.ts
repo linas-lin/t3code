@@ -34,20 +34,20 @@ describe("buildThreadActionMenuItems (CT)", () => {
     const items = buildThreadActionMenuItems({
       ...baseState,
       threadGroup: {
-        currentGroup: "BLUE-123",
-        availableGroups: ["BLUE-123", "inbox"],
-        suggestedGroup: "BLUE-456",
+        currentGroup: "PROJ-123",
+        availableGroups: ["PROJ-123", "inbox"],
+        suggestedGroup: "PROJ-456",
       },
     });
     const groupItem = items.find((item) => item.id === "group");
     expect(groupItem?.children?.map((child) => child.id)).toEqual([
-      "group:set:BLUE-123",
+      "group:set:PROJ-123",
       "group:set:inbox",
-      "group:set:BLUE-456",
+      "group:set:PROJ-456",
       "group:new",
       "group:clear",
     ]);
-    expect(groupItem?.children?.find((child) => child.id === "group:set:BLUE-123")?.checked).toBe(
+    expect(groupItem?.children?.find((child) => child.id === "group:set:PROJ-123")?.checked).toBe(
       true,
     );
 

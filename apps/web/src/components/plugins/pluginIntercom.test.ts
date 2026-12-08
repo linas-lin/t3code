@@ -21,20 +21,20 @@ describe("PluginIntercomHub", () => {
       wildReceived.push({ from: event.from, topic: event.topic, payload: event.payload });
     });
 
-    const sourcePayload = { ticketKey: "BLUE-123" };
+    const sourcePayload = { ticketKey: "PROJ-123" };
     hub.emit("ct-tasks", "ct-tasks:ticket.selected", sourcePayload);
 
-    expect(sourcePayload.ticketKey).toBe("BLUE-123");
+    expect(sourcePayload.ticketKey).toBe("PROJ-123");
     expect(exactReceived).toHaveLength(1);
     expect(wildReceived).toHaveLength(1);
     expect(wildReceived[0]).toMatchObject({
       from: "ct-tasks",
       topic: "ct-tasks:ticket.selected",
-      payload: { ticketKey: "BLUE-123" },
+      payload: { ticketKey: "PROJ-123" },
     });
 
     unsubExact();
-    hub.emit("ct-tasks", "ct-tasks:ticket.selected", { ticketKey: "BLUE-124" });
+    hub.emit("ct-tasks", "ct-tasks:ticket.selected", { ticketKey: "PROJ-124" });
     expect(exactReceived).toHaveLength(1);
     expect(wildReceived).toHaveLength(2);
 

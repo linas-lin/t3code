@@ -397,8 +397,8 @@ describe("OrchestratorMcpService provider resolution (CT)", () => {
       Effect.gen(function* () {
         const targetProjectId = ProjectId.make("project:business-repo");
         const targetWorkspaceRoot = "/work/business-repo";
-        const expectedWorktreePath = "/Users/me/.t3-ct/worktrees/business-repo/BLUE-123";
-        const expectedBranch = "BLUE-123";
+        const expectedWorktreePath = "/Users/me/.t3-ct/worktrees/business-repo/PROJ-123";
+        const expectedBranch = "PROJ-123";
         const commands: Array<unknown> = [];
         const checkedWorktrees: Array<{
           readonly projectId: ProjectId;
@@ -489,7 +489,7 @@ describe("OrchestratorMcpService provider resolution (CT)", () => {
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           const result = yield* service.delegateTask(scope, {
-            task: "Implement BLUE-123 in business-repo.",
+            task: "Implement PROJ-123 in business-repo.",
             isolation: "worktree",
             worktree: {
               baseRef: "origin/develop",
@@ -569,7 +569,7 @@ describe("OrchestratorMcpService provider resolution (CT)", () => {
         const exit = yield* Effect.exit(
           service.delegateTask(scope, {
             task: "Should fail without isolation worktree.",
-            worktree: { baseRef: "origin/develop", branch: "BLUE-123" },
+            worktree: { baseRef: "origin/develop", branch: "PROJ-123" },
             clientRequestId: "reject-worktree-without-isolation",
           }),
         );
@@ -606,7 +606,7 @@ describe("OrchestratorMcpService provider resolution (CT)", () => {
                 new ThreadLaunchService.ThreadLaunchBranchExistsError({
                   projectId: targetProjectId,
                   projectTitle: "business-repo",
-                  branch: "BLUE-123",
+                  branch: "PROJ-123",
                 }),
               ),
           }),
@@ -643,7 +643,7 @@ describe("OrchestratorMcpService provider resolution (CT)", () => {
               isolation: "worktree",
               worktree: {
                 baseRef: "origin/develop",
-                branch: "BLUE-123",
+                branch: "PROJ-123",
                 startFromOrigin: true,
               },
               target: {

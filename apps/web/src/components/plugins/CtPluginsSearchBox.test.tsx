@@ -342,7 +342,7 @@ describe("CtPluginsSearchBox search engine & UI", () => {
       (el) => el.props["data-slot"] === "ct-plugins-search-input",
     )[0]!;
     (input2.props.onChange as (e: { currentTarget: { value: string } }) => void)({
-      currentTarget: { value: "BLUE-99" },
+      currentTarget: { value: "PROJ-99" },
     });
 
     tree = renderBox();
@@ -472,7 +472,7 @@ describe("CtPluginsSearchBox search engine & UI", () => {
         ? [
             {
               id: "recent-1",
-              title: "BLUE-101 Fix top bar",
+              title: "PROJ-101 Fix top bar",
               subtitle: "In Progress",
               onSelect: onCandidateSelect,
             },

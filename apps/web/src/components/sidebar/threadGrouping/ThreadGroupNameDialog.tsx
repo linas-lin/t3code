@@ -45,7 +45,7 @@ function ThreadGroupNameDialogForm(props: Omit<ThreadGroupNameDialogProps, "open
   };
 
   return (
-    <form onSubmit={handleSubmit}>
+    <form className="flex min-h-0 flex-col" onSubmit={handleSubmit}>
       <DialogHeader>
         <DialogTitle>
           {props.mode === "create" ? gt`New thread group` : gt`Rename thread group`}
@@ -62,7 +62,7 @@ function ThreadGroupNameDialogForm(props: Omit<ThreadGroupNameDialogProps, "open
           maxLength={MAX_THREAD_GROUP_NAME_LENGTH}
           value={value}
           onChange={(event) => setValue(event.target.value)}
-          placeholder={gt`e.g. BLUE-123`}
+          placeholder={gt`e.g. PROJ-123 or Auth refactor`}
           aria-label={gt`Group name`}
         />
         {willMergeExisting ? (

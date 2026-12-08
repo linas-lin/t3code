@@ -27,9 +27,9 @@ describe("threadGrouping.logic", () => {
     const threads: MockThread[] = [
       { id: "t-sched-1", tags: ["group:定时任务"] },
       { id: "t-plain-1" },
-      { id: "t-ticket-1", tags: ["private", "group:BLUE-123"] },
+      { id: "t-ticket-1", tags: ["private", "group:PROJ-123"] },
       { id: "t-inbox-1", tags: ["group:inbox"] },
-      { id: "t-ticket-2", tags: ["group:BLUE-123"] },
+      { id: "t-ticket-2", tags: ["group:PROJ-123"] },
       { id: "t-plain-2", tags: ["other-tag"] },
       { id: "t-sched-2", tags: ["group:定时任务"] },
     ];
@@ -41,7 +41,7 @@ describe("threadGrouping.logic", () => {
       getThreadKey: (thread) => thread.id,
     });
 
-    expect(result.groupNames).toEqual(["定时任务", "BLUE-123", "inbox"]);
+    expect(result.groupNames).toEqual(["定时任务", "PROJ-123", "inbox"]);
     expect(result.groups.map((group) => group.allThreads.map((t) => t.id))).toEqual([
       ["t-sched-1", "t-sched-2"],
       ["t-ticket-1", "t-ticket-2"],
@@ -52,12 +52,12 @@ describe("threadGrouping.logic", () => {
 
   it("hides all member rows when collapsed and marks hasActiveRouteThread on the group", () => {
     const threads: MockThread[] = [
-      { id: "t-1", tags: ["group:BLUE-123"] },
-      { id: "t-2", tags: ["group:BLUE-123"] },
-      { id: "t-3", tags: ["group:BLUE-123"] },
+      { id: "t-1", tags: ["group:PROJ-123"] },
+      { id: "t-2", tags: ["group:PROJ-123"] },
+      { id: "t-3", tags: ["group:PROJ-123"] },
     ];
 
-    const expansionKey = threadGroupExpansionKey("proj-a", "BLUE-123");
+    const expansionKey = threadGroupExpansionKey("proj-a", "PROJ-123");
     const result = groupProjectActiveThreads({
       projectKey: "proj-a",
       nested: true,
@@ -71,7 +71,7 @@ describe("threadGrouping.logic", () => {
     const group = result.groups[0]!;
     expect(group.collapsed).toBe(true);
     expect(group.hasActiveRouteThread).toBe(true);
-    expect(group.rowId).toBe("group:nested:proj-a::BLUE-123");
+    expect(group.rowId).toBe("group:nested:proj-a::PROJ-123");
     expect(group.threads).toEqual([]);
     expect(group.hiddenThreads.map((t) => t.id)).toEqual(["t-1", "t-2", "t-3"]);
     expect(group.allThreads.map((t) => t.id)).toEqual(["t-1", "t-2", "t-3"]);
@@ -89,7 +89,7 @@ describe("threadGrouping.logic", () => {
             projectId: "proj-1" as EnvironmentThreadShell["projectId"],
             pinnedAt: null,
             settledOverride: null,
-            tags: ["group:BLUE-123"],
+            tags: ["group:PROJ-123"],
           },
         ],
       }),
@@ -105,7 +105,7 @@ describe("threadGrouping.logic", () => {
             projectId: "proj-1" as EnvironmentThreadShell["projectId"],
             pinnedAt: null,
             settledOverride: null,
-            tags: ["group:BLUE-123"],
+            tags: ["group:PROJ-123"],
           },
         ],
       }),
@@ -118,11 +118,11 @@ describe("threadGrouping.logic", () => {
   });
 
   it("round-trips group and ungrouped droppable ids", () => {
-    const groupId = threadGroupDropId("env:proj-1", "BLUE-123");
+    const groupId = threadGroupDropId("env:proj-1", "PROJ-123");
     expect(parseThreadGroupDropId(groupId)).toEqual({
       kind: "group",
       projectKey: "env:proj-1",
-      groupName: "BLUE-123",
+      groupName: "PROJ-123",
     });
 
     const ungroupedId = threadUngroupedDropId("env:proj-1");
@@ -137,8 +137,8 @@ describe("threadGrouping.logic", () => {
   it("extracts suggested group names from linked issue, branch, worktree, or unique title ticket", () => {
     expect(
       extractSuggestedGroupFromThread({
-        title: "Work on BLUE-999",
-        branch: "feat/BLUE-123-cart",
+        title: "Work on PROJ-999",
+        branch: "feat/PROJ-123-cart",
         worktreePath: null,
         issues: [{ displayKey: "ENG-42" } as NonNullable<EnvironmentThreadShell["issues"]>[number]],
       }),
@@ -147,15 +147,15 @@ describe("threadGrouping.logic", () => {
     expect(
       extractSuggestedGroupFromThread({
         title: "Fix pricing",
-        branch: "feat/BLUE-123-pricing",
+        branch: "feat/PROJ-123-pricing",
         worktreePath: null,
         issues: [],
       }),
-    ).toBe("BLUE-123");
+    ).toBe("PROJ-123");
 
     expect(
       extractSuggestedGroupFromThread({
-        title: "Compare BLUE-123 and BLUE-456",
+        title: "Compare PROJ-123 and PROJ-456",
         branch: null,
         worktreePath: null,
         issues: [],

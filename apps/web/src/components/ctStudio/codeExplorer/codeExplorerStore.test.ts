@@ -11,7 +11,7 @@ describe("codeExplorerStore", () => {
 
     const first = {
       repoId: `${ENV}::/work/ba`,
-      repoName: "blueapron-project",
+      repoName: "sample-project",
       cwd: "/work/ba",
       environmentId: ENV,
       relativePath: "src/A.java",

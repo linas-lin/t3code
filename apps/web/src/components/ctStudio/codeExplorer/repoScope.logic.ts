@@ -305,7 +305,7 @@ export function findFileNameMatchRanges(
 }
 
 /**
- * Splits `domain.BlueChefRecipe` / `domain/BlueChefRecipe` style queries into
+ * Splits `domain.SampleRecipe` / `domain/SampleRecipe` style queries into
  * directory segments followed by a filename segment.
  */
 function splitPathQuerySegments(query: string): ReadonlyArray<string> {

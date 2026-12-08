@@ -72,10 +72,10 @@ it.effect("resolves an external repository containing .idea as the projectRoot",
     const base = yield* makeCanonicalTempDir;
 
     const ctStudio = path.join(base, "ct-studio");
-    const blueApron = path.join(base, "blueapron-project");
-    const targetFile = path.join(blueApron, "service/src/OrderService.java");
+    const sampleRepo = path.join(base, "sample-project");
+    const targetFile = path.join(sampleRepo, "service/src/OrderService.java");
     yield* fs.makeDirectory(path.join(ctStudio, ".git"), { recursive: true });
-    yield* fs.makeDirectory(path.join(blueApron, ".idea"), { recursive: true });
+    yield* fs.makeDirectory(path.join(sampleRepo, ".idea"), { recursive: true });
     yield* fs.makeDirectory(path.dirname(targetFile), { recursive: true });
     yield* fs.writeFileString(targetFile, "class OrderService {}\n");
 
@@ -86,7 +86,7 @@ it.effect("resolves an external repository containing .idea as the projectRoot",
     });
 
     assert.deepEqual(result, {
-      projectRoot: blueApron,
+      projectRoot: sampleRepo,
       targetPath: `${targetFile}:42:8`,
     });
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -102,7 +102,7 @@ it.effect(
 
       const ctStudio = path.join(base, "ct-studio");
       const outerDir = path.join(base, "outer");
-      const externalRepo = path.join(outerDir, "blueapron-project");
+      const externalRepo = path.join(outerDir, "sample-project");
       const targetFile = path.join(externalRepo, "src/Main.java");
       yield* fs.makeDirectory(path.join(ctStudio, ".git"), { recursive: true });
       yield* fs.makeDirectory(path.join(outerDir, ".idea"), { recursive: true });
@@ -162,16 +162,16 @@ it.effect.skipIf(windowsHost)(
       const base = yield* makeCanonicalTempDir;
 
       const ctStudio = path.join(base, "ct-studio");
-      const blueApron = path.join(base, "blueapron-project");
-      const realFile = path.join(blueApron, "src/App.java");
+      const sampleRepo = path.join(base, "sample-project");
+      const realFile = path.join(sampleRepo, "src/App.java");
       yield* fs.makeDirectory(path.join(ctStudio, ".idea"), { recursive: true });
       yield* fs.makeDirectory(path.join(ctStudio, "repos"), { recursive: true });
-      yield* fs.makeDirectory(path.join(blueApron, ".idea"), { recursive: true });
+      yield* fs.makeDirectory(path.join(sampleRepo, ".idea"), { recursive: true });
       yield* fs.makeDirectory(path.dirname(realFile), { recursive: true });
       yield* fs.writeFileString(realFile, "class App {}\n");
-      yield* fs.symlink(blueApron, path.join(ctStudio, "repos/blueapron-project"));
+      yield* fs.symlink(sampleRepo, path.join(ctStudio, "repos/sample-project"));
 
-      const symlinkedFile = path.join(ctStudio, "repos/blueapron-project/src/App.java");
+      const symlinkedFile = path.join(ctStudio, "repos/sample-project/src/App.java");
 
       const inlineResult = yield* resolveJetBrainsLaunchTarget({
         target: `${symlinkedFile}:25:4`,
@@ -179,7 +179,7 @@ it.effect.skipIf(windowsHost)(
         position: undefined,
       });
       assert.deepEqual(inlineResult, {
-        projectRoot: blueApron,
+        projectRoot: sampleRepo,
         targetPath: `${realFile}:25:4`,
       });
 
@@ -189,7 +189,7 @@ it.effect.skipIf(windowsHost)(
         position: { line: 25, column: 4 },
       });
       assert.deepEqual(structuredResult, {
-        projectRoot: blueApron,
+        projectRoot: sampleRepo,
         targetPath: realFile,
       });
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -204,7 +204,7 @@ it.effect(
       const base = yield* makeCanonicalTempDir;
 
       const ctStudio = path.join(base, "ct-studio");
-      const worktree = path.join(ctStudio, "worktrees/blueapron-project-BLUE-123");
+      const worktree = path.join(ctStudio, "worktrees/sample-project-PROJ-123");
       const targetFile = path.join(worktree, "api/src/Handler.java");
       yield* fs.makeDirectory(path.join(ctStudio, ".idea"), { recursive: true });
       yield* fs.makeDirectory(path.join(ctStudio, ".git"), { recursive: true });
@@ -212,7 +212,7 @@ it.effect(
       // Git worktrees use a .git file pointing to the parent repo's worktrees metadata.
       yield* fs.writeFileString(
         path.join(worktree, ".git"),
-        "gitdir: /path/to/main/.git/worktrees/BLUE-123\n",
+        "gitdir: /path/to/main/.git/worktrees/PROJ-123\n",
       );
       yield* fs.writeFileString(targetFile, "class Handler {}\n");
 
@@ -279,7 +279,7 @@ it.effect("keeps projectRoot undefined when requestedProjectRoot is undefined", 
     const path = yield* Path.Path;
     const base = yield* makeCanonicalTempDir;
 
-    const externalRepo = path.join(base, "blueapron-project");
+    const externalRepo = path.join(base, "sample-project");
     const targetFile = path.join(externalRepo, "src/Main.java");
     yield* fs.makeDirectory(path.join(externalRepo, ".idea"), { recursive: true });
     yield* fs.makeDirectory(path.dirname(targetFile), { recursive: true });
@@ -349,18 +349,18 @@ it.effect.skipIf(windowsHost)(
       yield* fs.chmod(ideaBin, 0o755);
 
       const ctStudio = path.join(base, "ct-studio");
-      const blueApron = path.join(base, "blueapron-project");
-      const externalFile = path.join(blueApron, "src/Service.java");
-      const nestedWorktree = path.join(ctStudio, "worktrees/blueapron-project-BLUE-456");
+      const sampleRepo = path.join(base, "sample-project");
+      const externalFile = path.join(sampleRepo, "src/Service.java");
+      const nestedWorktree = path.join(ctStudio, "worktrees/sample-project-PROJ-456");
       const worktreeFile = path.join(nestedWorktree, "src/Worker.java");
       const looseFile = path.join(base, "loose/readme.md");
 
       yield* fs.makeDirectory(path.join(ctStudio, ".idea"), { recursive: true });
       yield* fs.makeDirectory(path.join(ctStudio, "repos"), { recursive: true });
-      yield* fs.makeDirectory(path.join(blueApron, ".idea"), { recursive: true });
+      yield* fs.makeDirectory(path.join(sampleRepo, ".idea"), { recursive: true });
       yield* fs.makeDirectory(path.dirname(externalFile), { recursive: true });
       yield* fs.writeFileString(externalFile, "class Service {}\n");
-      yield* fs.symlink(blueApron, path.join(ctStudio, "repos/blueapron-project"));
+      yield* fs.symlink(sampleRepo, path.join(ctStudio, "repos/sample-project"));
 
       yield* fs.makeDirectory(path.dirname(worktreeFile), { recursive: true });
       yield* fs.writeFileString(path.join(nestedWorktree, ".git"), "gitdir: /tmp/wt\n");
@@ -369,7 +369,7 @@ it.effect.skipIf(windowsHost)(
       yield* fs.makeDirectory(path.dirname(looseFile), { recursive: true });
       yield* fs.writeFileString(looseFile, "# notes\n");
 
-      const symlinkedExternalFile = path.join(ctStudio, "repos/blueapron-project/src/Service.java");
+      const symlinkedExternalFile = path.join(ctStudio, "repos/sample-project/src/Service.java");
 
       const spawned: Array<ChildProcess.StandardCommand> = [];
       yield* Effect.gen(function* () {
@@ -408,8 +408,8 @@ it.effect.skipIf(windowsHost)(
       assert.deepEqual(
         spawned.map((command) => command.args),
         [
-          [blueApron, "--line", "14", externalFile],
-          [blueApron, "--line", "14", "--column", "4", externalFile],
+          [sampleRepo, "--line", "14", externalFile],
+          [sampleRepo, "--line", "14", "--column", "4", externalFile],
           [nestedWorktree, "--line", "9", "--column", "1", worktreeFile],
           ["--line", "3", looseFile],
         ],

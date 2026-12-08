@@ -66,15 +66,15 @@ describe("buildPluginHostThreads", () => {
     const threads = buildPluginHostThreads([
       makeShell({
         id: "thr-coord",
-        title: "BLUE-10400 · 开发 T1 (team)",
+        title: "PROJ-10400 · 开发 T1 (team)",
         settledAt: null,
       }),
       makeShell({
         id: "thr-coding",
         projectId: ProjectId.make("proj-repo"),
-        title: "BLUE-10400 T1 · Coding",
-        branch: "feature/BLUE-10400",
-        worktreePath: "/tmp/wt/repo-BLUE-10400",
+        title: "PROJ-10400 T1 · Coding",
+        branch: "feature/PROJ-10400",
+        worktreePath: "/tmp/wt/repo-PROJ-10400",
         settledAt: "2026-11-27T09:44:51.000Z",
         lineage: {
           rootThreadId: rootId,
@@ -85,9 +85,9 @@ describe("buildPluginHostThreads", () => {
       makeShell({
         id: "thr-review-1",
         projectId: ProjectId.make("proj-repo"),
-        title: "BLUE-10400 T1 · Review #1",
-        branch: "feature/BLUE-10400",
-        worktreePath: "/tmp/wt/repo-BLUE-10400",
+        title: "PROJ-10400 T1 · Review #1",
+        branch: "feature/PROJ-10400",
+        worktreePath: "/tmp/wt/repo-PROJ-10400",
         settledAt: "2026-11-27T09:49:51.000Z",
         lineage: {
           rootThreadId: rootId,
@@ -102,8 +102,8 @@ describe("buildPluginHostThreads", () => {
       parentThreadId: "thr-coord",
       rootThreadId: "thr-coord",
       relationshipToParent: "subagent",
-      worktreePath: "/tmp/wt/repo-BLUE-10400",
-      branch: "feature/BLUE-10400",
+      worktreePath: "/tmp/wt/repo-PROJ-10400",
+      branch: "feature/PROJ-10400",
     });
   });
 
@@ -112,12 +112,12 @@ describe("buildPluginHostThreads", () => {
     const threads = buildPluginHostThreads([
       makeShell({
         id: "thr-settled-root",
-        title: "BLUE-10399 · 开发 T1 (team)",
+        title: "PROJ-10399 · 开发 T1 (team)",
         settledAt: "2026-11-27T10:00:00.000Z",
       }),
       makeShell({
         id: "thr-settled-child",
-        title: "BLUE-10399 T1 · Coding",
+        title: "PROJ-10399 T1 · Coding",
         settledAt: "2026-11-27T09:55:00.000Z",
         lineage: {
           rootThreadId: rootId,
@@ -135,11 +135,11 @@ describe("buildPluginHostThreads", () => {
     const threads = buildPluginHostThreads([
       makeShell({
         id: "thr-coord",
-        title: "BLUE-10400 · 开发 T1 (team)",
+        title: "PROJ-10400 · 开发 T1 (team)",
       }),
       makeShell({
         id: "thr-archived-child",
-        title: "BLUE-10400 T1 · Coding",
+        title: "PROJ-10400 T1 · Coding",
         archivedAt: "2026-11-27T09:55:00.000Z",
         settledAt: "2026-11-27T09:50:00.000Z",
         lineage: {
@@ -257,27 +257,27 @@ describe("createPluginHostSdk", () => {
     expect(callerHost.plugins.isAvailable("ct-missing")).toBe(false);
     expect(callerHost.plugins.listAvailable()).toHaveLength(1);
 
-    expect(callerHost.plugins.navigate("ct-tasks", "ticket", { key: "BLUE-1" })).toBe(true);
-    expect(navigateSpy).toHaveBeenCalledWith("ct-tasks", "ticket", { key: "BLUE-1" });
+    expect(callerHost.plugins.navigate("ct-tasks", "ticket", { key: "PROJ-1" })).toBe(true);
+    expect(navigateSpy).toHaveBeenCalledWith("ct-tasks", "ticket", { key: "PROJ-1" });
 
     expect(callerHost.plugins.openSettings("ct-ops", { tab: "vpn" })).toBe(true);
     expect(openSettingsSpy).toHaveBeenCalledWith("ct-ops", { tab: "vpn" });
 
     const invoked = await callerHost.plugins.invoke("ct-tasks", "tickets.summary", {
-      ticketKey: "BLUE-1",
+      ticketKey: "PROJ-1",
     });
     expect(invoked).toEqual({
       ok: true,
-      data: { caller: "ct-dashboard", ticketKey: "BLUE-1" },
+      data: { caller: "ct-dashboard", ticketKey: "PROJ-1" },
     });
 
-    providerHost.bus.emit("ct-tasks:ticket.updated", { key: "BLUE-1" });
-    expect(busEvents).toEqual([{ key: "BLUE-1" }]);
+    providerHost.bus.emit("ct-tasks:ticket.updated", { key: "PROJ-1" });
+    expect(busEvents).toEqual([{ key: "PROJ-1" }]);
 
     // Disposing caller automatically removes bus + availability listeners.
     disposeCaller();
-    providerHost.bus.emit("ct-tasks:ticket.updated", { key: "BLUE-2" });
-    expect(busEvents).toEqual([{ key: "BLUE-1" }]);
+    providerHost.bus.emit("ct-tasks:ticket.updated", { key: "PROJ-2" });
+    expect(busEvents).toEqual([{ key: "PROJ-1" }]);
 
     const countBefore = availabilityCalls.length;
     syncPluginAvailabilitySnapshot([]);
@@ -288,8 +288,8 @@ describe("createPluginHostSdk", () => {
 
   it("builds navigation href with explicit subpath precedence and resolves cross-plugin container targets", () => {
     expect(
-      buildPluginNavigateHref("ct-tasks", "detail", { subpath: "ignored", ticket: "BLUE-9" }),
-    ).toBe("/plugins/ct-tasks?subpath=detail&ticket=BLUE-9");
+      buildPluginNavigateHref("ct-tasks", "detail", { subpath: "ignored", ticket: "PROJ-9" }),
+    ).toBe("/plugins/ct-tasks?subpath=detail&ticket=PROJ-9");
 
     const makeRecord = (id: string, enabled = true): PluginRecordView => ({
       id,

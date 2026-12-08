@@ -37,14 +37,14 @@ describe("orchestrator MCP contracts (CT)", () => {
       isolation: "worktree",
       worktree: {
         baseRef: "origin/develop",
-        branch: "BLUE-123",
+        branch: "PROJ-123",
         startFromOrigin: true,
       },
       target: { projectId: "project-target-1" },
     });
     expect(fromObject.worktree).toEqual({
       baseRef: "origin/develop",
-      branch: "BLUE-123",
+      branch: "PROJ-123",
       startFromOrigin: true,
     });
 
@@ -53,13 +53,13 @@ describe("orchestrator MCP contracts (CT)", () => {
       isolation: "worktree",
       worktree: JSON.stringify({
         baseRef: "origin/main",
-        branch: "feat/BLUE-123",
+        branch: "feat/PROJ-123",
         startFromOrigin: true,
       }),
     });
     expect(fromJsonString.worktree).toEqual({
       baseRef: "origin/main",
-      branch: "feat/BLUE-123",
+      branch: "feat/PROJ-123",
       startFromOrigin: true,
     });
 
@@ -68,8 +68,8 @@ describe("orchestrator MCP contracts (CT)", () => {
       childThreadId: "thread-child-1",
       childRunId: "run-child-1",
       childNodeId: "node-task-1",
-      worktreePath: "/Users/me/.t3-ct/worktrees/demo/BLUE-123",
-      branch: "BLUE-123",
+      worktreePath: "/Users/me/.t3-ct/worktrees/demo/PROJ-123",
+      branch: "PROJ-123",
       status: "completed",
       workState: "result_available",
       hasPendingChildRuns: false,
@@ -85,7 +85,7 @@ describe("orchestrator MCP contracts (CT)", () => {
       pendingApproval: null,
       waitTimedOut: false,
     });
-    expect(result.worktreePath).toBe("/Users/me/.t3-ct/worktrees/demo/BLUE-123");
-    expect(result.branch).toBe("BLUE-123");
+    expect(result.worktreePath).toBe("/Users/me/.t3-ct/worktrees/demo/PROJ-123");
+    expect(result.branch).toBe("PROJ-123");
   });
 });

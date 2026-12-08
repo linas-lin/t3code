@@ -18,8 +18,8 @@ const isValidThreadTag = Schema.is(ThreadTag);
 
 describe("threadTags group helpers", () => {
   it("normalizes names, strips prefix and control chars, and truncates safely", () => {
-    expect(normalizeThreadGroupName("  BLUE-123  ")).toBe("BLUE-123");
-    expect(normalizeThreadGroupName("group:  BLUE-123  ")).toBe("BLUE-123");
+    expect(normalizeThreadGroupName("  PROJ-123  ")).toBe("PROJ-123");
+    expect(normalizeThreadGroupName("group:  PROJ-123  ")).toBe("PROJ-123");
     expect(normalizeThreadGroupName("line1\nline2\tpart")).toBe("line1 line2 part");
     expect(normalizeThreadGroupName("   \n\t  ")).toBeNull();
     expect(normalizeThreadGroupName("group:   ")).toBeNull();
@@ -36,11 +36,11 @@ describe("threadTags group helpers", () => {
   it("builds valid ThreadTag values for built-in and custom groups", () => {
     const scheduledTag = toThreadGroupTag(SCHEDULED_TASK_GROUP_NAME);
     const inboxTag = toThreadGroupTag(INBOX_GROUP_NAME);
-    const ticketTag = toThreadGroupTag("BLUE-123");
+    const ticketTag = toThreadGroupTag("PROJ-123");
 
     expect(scheduledTag).toBe(`${THREAD_GROUP_TAG_PREFIX}定时任务`);
     expect(inboxTag).toBe(`${THREAD_GROUP_TAG_PREFIX}inbox`);
-    expect(ticketTag).toBe(`${THREAD_GROUP_TAG_PREFIX}BLUE-123`);
+    expect(ticketTag).toBe(`${THREAD_GROUP_TAG_PREFIX}PROJ-123`);
     expect(scheduledTag !== null && isValidThreadTag(scheduledTag)).toBe(true);
     expect(inboxTag !== null && isValidThreadTag(inboxTag)).toBe(true);
     expect(ticketTag !== null && isValidThreadTag(ticketTag)).toBe(true);
@@ -48,14 +48,14 @@ describe("threadTags group helpers", () => {
   });
 
   it("identifies, lists, and resolves group tags with last-write precedence", () => {
-    expect(isThreadGroupTag("group:BLUE-123")).toBe(true);
+    expect(isThreadGroupTag("group:PROJ-123")).toBe(true);
     expect(isThreadGroupTag("group:   ")).toBe(false);
     expect(isThreadGroupTag("private")).toBe(false);
 
-    const tags = ["private", "group:OLD-1", "group:BLUE-123", "group:OLD-1", "other"];
-    expect(getThreadGroupTags(tags)).toEqual(["group:OLD-1", "group:BLUE-123"]);
+    const tags = ["private", "group:OLD-1", "group:PROJ-123", "group:OLD-1", "other"];
+    expect(getThreadGroupTags(tags)).toEqual(["group:OLD-1", "group:PROJ-123"]);
     expect(parseThreadGroupName(tags)).toBe("OLD-1");
-    expect(parseThreadGroupName(["private", "group:OLD-1", "group:BLUE-123"])).toBe("BLUE-123");
+    expect(parseThreadGroupName(["private", "group:OLD-1", "group:PROJ-123"])).toBe("PROJ-123");
     expect(parseThreadGroupName(["private"])).toBeNull();
     expect(parseThreadGroupName(undefined)).toBeNull();
   });

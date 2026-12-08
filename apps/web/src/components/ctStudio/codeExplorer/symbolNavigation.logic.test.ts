@@ -16,9 +16,9 @@ import type { ExplorerFileTarget, SymbolLocation } from "./types";
 const ENV = "env-1" as EnvironmentId;
 
 const CURRENT_FILE: ExplorerFileTarget = {
-  repoId: `${ENV}::/work/blueapron-project`,
-  repoName: "blueapron-project",
-  cwd: "/work/blueapron-project",
+  repoId: `${ENV}::/work/sample-project`,
+  repoName: "sample-project",
+  cwd: "/work/sample-project",
   environmentId: ENV,
   relativePath: "src/main/java/com/ba/autoship/CartController.java",
   lineNumber: 50,

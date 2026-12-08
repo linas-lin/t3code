@@ -37,15 +37,15 @@ describe("repoScope.logic", () => {
         { environmentId: ENV, title: "monorepo-root", workspaceRoot: "/work/monorepo-root" },
         {
           environmentId: ENV,
-          title: "blueapron-project",
-          workspaceRoot: "/work/blueapron-project",
+          title: "alpha-project",
+          workspaceRoot: "/work/alpha-project",
         },
       ],
       pluginRepos: [
         {
           environmentId: ENV,
-          name: "blueapron-project",
-          cwd: "/work/monorepo-root/repos/blueapron-project",
+          name: "alpha-project",
+          cwd: "/work/monorepo-root/repos/alpha-project",
           originLabel: "repos/",
         },
         {
@@ -69,7 +69,7 @@ describe("repoScope.logic", () => {
       })),
     ).toEqual([
       {
-        name: "blueapron-project",
+        name: "alpha-project",
         origin: "project",
         originLabel: undefined,
         deprioritized: false,
@@ -116,8 +116,8 @@ describe("repoScope.logic", () => {
         { environmentId: ENV, title: "monorepo-root", workspaceRoot: "/work/monorepo-root" },
         {
           environmentId: ENV,
-          title: "blueapron-project",
-          workspaceRoot: "/work/blueapron-project",
+          title: "alpha-project",
+          workspaceRoot: "/work/alpha-project",
         },
       ],
       pluginRepos: [
@@ -130,10 +130,10 @@ describe("repoScope.logic", () => {
     expect(
       pickInitialSelectedScopeIds({
         available: scopes,
-        activeCwd: "/work/blueapron-project",
+        activeCwd: "/work/alpha-project",
         activeEnvironmentId: ENV,
       }),
-    ).toEqual([`${ENV}::/work/blueapron-project`]);
+    ).toEqual([`${ENV}::/work/alpha-project`]);
 
     expect(
       pickInitialSelectedScopeIds({
@@ -147,7 +147,7 @@ describe("repoScope.logic", () => {
   it("compacts deep Java/monorepo parent paths while keeping module and trailing packages", () => {
     expect(
       formatCompactParentPath(
-        "backend/ba-auto-ship-service/src/main/java/com/blueapron/autoship/order/service/AutoShipGenerateOrderService.java",
+        "backend/ba-auto-ship-service/src/main/java/com/example/autoship/order/service/AutoShipGenerateOrderService.java",
       ),
     ).toBe("ba-auto-ship-service / … / order/service");
     expect(formatCompactParentPath("apps/web/src/App.tsx")).toBe("apps/web/src");
@@ -188,48 +188,48 @@ describe("repoScope.logic", () => {
     ];
     const product = [
       fileHit(
-        "backend/blueapron-product-service/src/main/java/app/ba/product/web/RecipeController.java",
+        "backend/sample-product-service/src/main/java/app/ba/product/web/RecipeController.java",
       ),
       fileHit(
-        "backend/blueapron-product-service/src/main/java/app/ba/product/domain/BlueChefRecipe.java",
+        "backend/sample-product-service/src/main/java/app/ba/product/domain/CatalogProduct.java",
       ),
     ];
 
-    for (const query of ["domain.BlueChefRecipe", "domain/BlueChefRecipe"]) {
+    for (const query of ["domain.CatalogProduct", "domain/CatalogProduct"]) {
       const ranked = rankFileSearchHits([autoShip, inventory, product], query);
-      expect(ranked[0]!.fileName).toBe("BlueChefRecipe.java");
-      expect(findFileNameMatchRanges("BlueChefRecipe.java", query)).toEqual([
+      expect(ranked[0]!.fileName).toBe("CatalogProduct.java");
+      expect(findFileNameMatchRanges("CatalogProduct.java", query)).toEqual([
         { start: 0, end: 14 },
       ]);
     }
     expect(
       scoreFileSearchHit(
-        fileHit("src/main/java/app/ba/product/web/BlueChefRecipe.java"),
-        "domain.BlueChefRecipe",
+        fileHit("src/main/java/app/ba/product/web/CatalogProduct.java"),
+        "domain.CatalogProduct",
       ),
     ).toBeLessThan(
       scoreFileSearchHit(
-        fileHit("src/main/java/app/ba/product/domain/BlueChefRecipe.java"),
-        "domain.BlueChefRecipe",
+        fileHit("src/main/java/app/ba/product/domain/CatalogProduct.java"),
+        "domain.CatalogProduct",
       ),
     );
   });
 
   it("keeps filename queries with extensions and plain names ranked by filename", () => {
     const batch = [
-      { relativePath: "src/BlueChefRecipeService.java", fileName: "BlueChefRecipeService.java" },
-      { relativePath: "src/BlueChefRecipe.java", fileName: "BlueChefRecipe.java" },
-      { relativePath: "src/test/BlueChefRecipeTest.java", fileName: "BlueChefRecipeTest.java" },
+      { relativePath: "src/CatalogProductService.java", fileName: "CatalogProductService.java" },
+      { relativePath: "src/CatalogProduct.java", fileName: "CatalogProduct.java" },
+      { relativePath: "src/test/CatalogProductTest.java", fileName: "CatalogProductTest.java" },
     ];
-    expect(rankFileSearchHits([batch], "BlueChefRecipe.java").map((hit) => hit.fileName)).toEqual([
-      "BlueChefRecipe.java",
-      "BlueChefRecipeService.java",
-      "BlueChefRecipeTest.java",
+    expect(rankFileSearchHits([batch], "CatalogProduct.java").map((hit) => hit.fileName)).toEqual([
+      "CatalogProduct.java",
+      "CatalogProductService.java",
+      "CatalogProductTest.java",
     ]);
-    expect(rankFileSearchHits([batch], "BlueChefRecipe").map((hit) => hit.fileName)).toEqual([
-      "BlueChefRecipe.java",
-      "BlueChefRecipeService.java",
-      "BlueChefRecipeTest.java",
+    expect(rankFileSearchHits([batch], "CatalogProduct").map((hit) => hit.fileName)).toEqual([
+      "CatalogProduct.java",
+      "CatalogProductService.java",
+      "CatalogProductTest.java",
     ]);
     expect(
       rankFileSearchHits(

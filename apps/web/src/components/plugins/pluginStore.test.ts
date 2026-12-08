@@ -198,7 +198,7 @@ describe("pluginStore", () => {
     const received: PluginNavigationEvent[] = [];
 
     usePluginStore.getState().dispatchPluginNavigation("ct-studio", {
-      subpath: "jira/BLUE-123",
+      subpath: "jira/PROJ-123",
       search: { stage: "design" },
     });
 
@@ -208,7 +208,7 @@ describe("pluginStore", () => {
 
     // Buffered event flushes asynchronously via queueMicrotask.
     await Promise.resolve();
-    expect(received).toEqual([{ subpath: "jira/BLUE-123", search: { stage: "design" } }]);
+    expect(received).toEqual([{ subpath: "jira/PROJ-123", search: { stage: "design" } }]);
 
     usePluginStore.getState().dispatchPluginNavigation("ct-studio", {
       search: { itemId: "inbox-9" },

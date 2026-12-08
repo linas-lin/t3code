@@ -317,7 +317,6 @@
   "a92339b2dbb1cfc3": "Usages",
   "a9ec8e274f8e32d4": "Multi-Repo Code Explorer",
   "aa903e243c6b2439": "Opening CT Plugins...",
-  "aaf9cab4c0125a95": "e.g. BLUE-123",
   "abe8a70557c92b56": "Group related threads within this project, such as a ticket key or topic.",
   "acbe1671285bdeae": "Also remove isolated plugin data directory",
   "acddde18cffaf642": "Move to group",
@@ -417,6 +416,7 @@
     },
     "?"
   ],
+  "e4ba13f9ac05daef": "e.g. PROJ-123 or Auth refactor",
   "e4cb8ee2cd6baedf": "This unregisters the linked plugin and stops its backend process. Your local source folder will not be deleted.",
   "e531a048cc5ace42": "Host bridge is not ready.",
   "e586ede1541b4af0": "Invalid",

@@ -143,13 +143,9 @@ export function useSidebarThreadGrouping(input: {
   const applyThreadGroup = (
     threads: readonly EnvironmentThreadShell[],
     groupName: string | null,
-    expandProjectKey?: string,
   ) => {
     if (threads.length === 0) return;
     if (!input.checkThreadOperations(threads)) return;
-    if (groupName !== null && expandProjectKey) {
-      setThreadGroupExpanded(threadGroupExpansionKey(expandProjectKey, groupName), true);
-    }
     void (async () => {
       let firstError: unknown = null;
       for (const thread of threads) {
@@ -324,7 +320,7 @@ export function useSidebarThreadGrouping(input: {
   }): boolean => {
     if (options.action.startsWith("group:set:")) {
       const nextGroup = options.action.slice("group:set:".length);
-      applyThreadGroup(options.threads, nextGroup, options.projectGroup?.projectKey);
+      applyThreadGroup(options.threads, nextGroup);
       return true;
     }
     if (options.action === "group:clear") {
@@ -374,11 +370,7 @@ export function useSidebarThreadGrouping(input: {
     if (sourceProjectKey === null || sourceProjectKey !== overGroupTarget.projectKey) return true;
     const nextGroupName = overGroupTarget.kind === "group" ? overGroupTarget.groupName : null;
     if (readThreadGroupName(options.activeThread) !== nextGroupName) {
-      applyThreadGroup(
-        [options.activeThread],
-        nextGroupName,
-        nextGroupName === null ? undefined : sourceProjectKey,
-      );
+      applyThreadGroup([options.activeThread], nextGroupName);
     }
     return true;
   };
@@ -537,19 +529,18 @@ export function useSidebarThreadGrouping(input: {
             threadGroupDialog.groupName,
           );
           const wasCollapsed = threadGroupExpandedByKey[oldKey] === false;
+          const isMergingExisting =
+            nextGroupName !== threadGroupDialog.groupName &&
+            threadGroupDialog.existingGroups.includes(nextGroupName);
           applyThreadGroup(threadGroupDialog.threads, nextGroupName);
-          if (!wasCollapsed) {
+          if (!isMergingExisting) {
             setThreadGroupExpanded(
               threadGroupExpansionKey(threadGroupDialog.projectKey, nextGroupName),
-              true,
+              !wasCollapsed,
             );
           }
         } else {
-          const firstThread = threadGroupDialog.threads[0];
-          const projectKey = firstThread
-            ? resolveProjectGroupForThread(firstThread)?.projectKey
-            : undefined;
-          applyThreadGroup(threadGroupDialog.threads, nextGroupName, projectKey);
+          applyThreadGroup(threadGroupDialog.threads, nextGroupName);
         }
       }}
     />

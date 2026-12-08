@@ -455,8 +455,8 @@ describe("PluginLightSlots", () => {
       worktreePath: "/tmp/wt-42",
     });
 
-    capturedProps!.insertText?.("/review BLUE-123");
-    expect(insertText).toHaveBeenCalledWith("/review BLUE-123");
+    capturedProps!.insertText?.("/review PROJ-123");
+    expect(insertText).toHaveBeenCalledWith("/review PROJ-123");
   });
 
   it("isolates crashes per plugin slot via compact PluginErrorBoundary without breaking sibling plugins", async () => {
