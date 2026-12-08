@@ -83,22 +83,23 @@ export interface CtPluginSidebarUtilityConfig {
   readonly defaultOrder?: number | undefined;
 }
 
-export const PLUGIN_CAPABILITY_NAMES = ["inbox", "ops", "personal"] as const;
-export type PluginCapabilityName = (typeof PLUGIN_CAPABILITY_NAMES)[number];
+const PLUGIN_CAPABILITY_NAME_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
+export const PLUGIN_CAPABILITY_NAMES = ["inbox", "ops", "personal", "lab"] as const;
+export type PluginCapabilityName = string;
+
+export function isValidPluginCapabilityName(value: string): value is PluginCapabilityName {
+  return PLUGIN_CAPABILITY_NAME_PATTERN.test(value);
+}
 
 export const DEFAULT_INBOX_CAPABILITY_BASE_PATH = "/api/items";
 export const DEFAULT_OPS_CAPABILITY_BASE_PATH = "/api/capabilities/ops";
 export const DEFAULT_PERSONAL_CAPABILITY_BASE_PATH = "/api/capabilities/personal";
 
 export function defaultCapabilityBasePath(capability: PluginCapabilityName): string {
-  switch (capability) {
-    case "inbox":
-      return DEFAULT_INBOX_CAPABILITY_BASE_PATH;
-    case "ops":
-      return DEFAULT_OPS_CAPABILITY_BASE_PATH;
-    case "personal":
-      return DEFAULT_PERSONAL_CAPABILITY_BASE_PATH;
+  if (capability === "inbox") {
+    return DEFAULT_INBOX_CAPABILITY_BASE_PATH;
   }
+  return `/api/capabilities/${capability}`;
 }
 
 export interface CtPluginCapabilityDeclaration {
@@ -114,6 +115,8 @@ export interface CtPluginCapabilities {
   readonly inbox?: CtPluginInboxCapability | undefined;
   readonly ops?: CtPluginOpsCapability | undefined;
   readonly personal?: CtPluginPersonalCapability | undefined;
+  readonly lab?: CtPluginCapabilityDeclaration | undefined;
+  readonly [capability: string]: CtPluginCapabilityDeclaration | undefined;
 }
 
 export const DEFAULT_TURN_CONTEXT_TIMEOUT_MS = 1_500;
@@ -1324,34 +1327,23 @@ function parsePluginCapabilities(
     return { ok: false, error: "Manifest field 'capabilities' must be an object." };
   }
 
-  let inbox: CtPluginInboxCapability | undefined;
-  if (raw.inbox !== undefined) {
-    const parsed = parseCapabilityDeclaration(raw.inbox, "inbox", hasBackend);
+  const parsedMap: Record<string, CtPluginCapabilityDeclaration> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined) continue;
+    if (!isValidPluginCapabilityName(key)) {
+      return {
+        ok: false,
+        error: `Manifest field 'capabilities.${key}' has an invalid capability name (must match ${PLUGIN_CAPABILITY_NAME_PATTERN.source}).`,
+      };
+    }
+    const parsed = parseCapabilityDeclaration(value, key, hasBackend);
     if (!parsed.ok) return parsed;
-    inbox = parsed.declaration;
-  }
-
-  let ops: CtPluginOpsCapability | undefined;
-  if (raw.ops !== undefined) {
-    const parsed = parseCapabilityDeclaration(raw.ops, "ops", hasBackend);
-    if (!parsed.ok) return parsed;
-    ops = parsed.declaration;
-  }
-
-  let personal: CtPluginPersonalCapability | undefined;
-  if (raw.personal !== undefined) {
-    const parsed = parseCapabilityDeclaration(raw.personal, "personal", hasBackend);
-    if (!parsed.ok) return parsed;
-    personal = parsed.declaration;
+    parsedMap[key] = parsed.declaration;
   }
 
   return {
     ok: true,
-    capabilities: {
-      ...(inbox !== undefined ? { inbox } : {}),
-      ...(ops !== undefined ? { ops } : {}),
-      ...(personal !== undefined ? { personal } : {}),
-    },
+    capabilities: parsedMap,
   };
 }
 

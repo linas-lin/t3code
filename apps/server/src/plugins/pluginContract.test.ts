@@ -1018,12 +1018,45 @@ describe("capabilities.inbox and declarative plugins", () => {
     expect(badBasePath.ok).toBe(false);
   });
 
-  it("parses capabilities.ops alongside inbox with default and custom basePath and requires backend", () => {
-    expect(PLUGIN_CAPABILITY_NAMES).toEqual(["inbox", "ops", "personal"]);
+  it("parses capabilities.ops alongside inbox, lab, and custom capability names with default and custom basePath", () => {
+    expect(PLUGIN_CAPABILITY_NAMES).toEqual(["inbox", "ops", "personal", "lab"]);
     expect(DEFAULT_INBOX_CAPABILITY_BASE_PATH).toBe("/api/items");
     expect(DEFAULT_OPS_CAPABILITY_BASE_PATH).toBe("/api/capabilities/ops");
     expect(DEFAULT_PERSONAL_CAPABILITY_BASE_PATH).toBe("/api/capabilities/personal");
     expect(defaultCapabilityBasePath("personal")).toBe("/api/capabilities/personal");
+    expect(defaultCapabilityBasePath("lab")).toBe("/api/capabilities/lab");
+    expect(defaultCapabilityBasePath("custom-tools")).toBe("/api/capabilities/custom-tools");
+
+    const withLabAndCustom = parsePluginManifest({
+      id: "ba-lab",
+      name: "BA Lab",
+      version: "1.0.0",
+      apiVersion: 1,
+      backend: { command: ["node", "server.mjs"] },
+      capabilities: {
+        lab: { apiVersion: 1 },
+        "custom-tools": { apiVersion: 1, basePath: "/api/custom" },
+      },
+    });
+    expect(withLabAndCustom.ok).toBe(true);
+    if (withLabAndCustom.ok) {
+      expect(withLabAndCustom.manifest.capabilities).toEqual({
+        lab: { apiVersion: 1, basePath: "/api/capabilities/lab" },
+        "custom-tools": { apiVersion: 1, basePath: "/api/custom" },
+      });
+    }
+
+    const withInvalidName = parsePluginManifest({
+      id: "ba-lab",
+      name: "BA Lab",
+      version: "1.0.0",
+      apiVersion: 1,
+      backend: { command: ["node", "server.mjs"] },
+      capabilities: {
+        INVALID_NAME: { apiVersion: 1 },
+      },
+    });
+    expect(withInvalidName.ok).toBe(false);
 
     const withDefault = parsePluginManifest({
       id: "ct-ops",

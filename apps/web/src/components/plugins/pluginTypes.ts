@@ -107,6 +107,8 @@ export interface CtPluginCapabilities {
   readonly inbox?: CtPluginInboxCapability | undefined;
   readonly ops?: CtPluginOpsCapability | undefined;
   readonly personal?: CtPluginPersonalCapability | undefined;
+  readonly lab?: CtPluginCapabilityDeclaration | undefined;
+  readonly [capability: string]: CtPluginCapabilityDeclaration | undefined;
 }
 
 export interface CtPluginTurnContextConfig {

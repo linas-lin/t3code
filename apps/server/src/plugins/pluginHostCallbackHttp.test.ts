@@ -1476,13 +1476,25 @@ describe("pluginHostCallbackHttp", () => {
             );
             expect(unauth.status).toBe(401);
 
-            // Invalid capability -> 400
+            // Invalid capability name -> 400
             const invalidProbe = await handler(
-              new Request("http://127.0.0.1:3773/api/plugins/_host/capabilities/unknown", {
+              new Request("http://127.0.0.1:3773/api/plugins/_host/capabilities/INVALID_NAME", {
                 headers: authHeaders,
               }),
             );
             expect(invalidProbe.status).toBe(400);
+
+            // Valid unregistered capability name -> 200 { available: false, pluginId: null }
+            const unregisteredProbe = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/capabilities/lab", {
+                headers: authHeaders,
+              }),
+            );
+            expect(unregisteredProbe.status).toBe(200);
+            expect(await unregisteredProbe.json()).toEqual({
+              available: false,
+              pluginId: null,
+            });
 
             // Available ops capability probe -> 200
             const opsProbe = await handler(
@@ -1522,8 +1534,8 @@ describe("pluginHostCallbackHttp", () => {
 
             // Path traversal, encoded traversal, null bytes, and double-slash subpaths rejected with 400
             for (const badPath of [
-              "http://127.0.0.1:3773/api/plugins/_host/capabilities/ops/../secret",
-              "http://127.0.0.1:3773/api/plugins/_host/capabilities/ops/%2e%2e/secret",
+              "http://127.0.0.1:3773/api/plugins/_host/capabilities/ops/..%2fsecret",
+              "http://127.0.0.1:3773/api/plugins/_host/capabilities/ops/vpn/%2e%2e%2fsecret",
               "http://127.0.0.1:3773/api/plugins/_host/capabilities/ops/vpn/%00/status",
               "http://127.0.0.1:3773/api/plugins/_host/capabilities/ops//status",
             ]) {

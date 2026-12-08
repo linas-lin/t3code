@@ -44,7 +44,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import {
-  PLUGIN_CAPABILITY_NAMES,
+  isValidPluginCapabilityName,
   PluginError,
   pluginErrorHttpStatus,
   type PluginCapabilityName,
@@ -60,7 +60,6 @@ const MAX_ATTACHMENTS_PER_MESSAGE = 10;
 const CAPABILITY_FORWARD_TIMEOUT_MS = 60_000;
 const DEFAULT_LIST_THREADS_LIMIT = 50;
 const MAX_LIST_THREADS_LIMIT = 200;
-const PLUGIN_CAPABILITY_NAME_SET = new Set<string>(PLUGIN_CAPABILITY_NAMES);
 
 function parseQueryParams(request: HttpServerRequest.HttpServerRequest): URLSearchParams {
   const { queryString } = extractRawPathnameAndQuery(request);
@@ -104,7 +103,7 @@ function serializeThreadMessage(msg: OrchestrationV2ConversationMessage) {
 }
 
 function isPluginCapabilityName(value: string): value is PluginCapabilityName {
-  return PLUGIN_CAPABILITY_NAME_SET.has(value);
+  return isValidPluginCapabilityName(value);
 }
 
 function extractRawPathnameAndQuery(request: HttpServerRequest.HttpServerRequest): {
@@ -1877,6 +1876,19 @@ export const layer = Layer.unwrap(
         const auth = yield* authenticateHostCallback().pipe(Effect.result);
         if (auth._tag === "Failure") {
           return pluginErrorResponse(auth.failure);
+        }
+
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const { pathname: rawPathname } = extractRawPathnameAndQuery(request);
+        if (
+          rawPathname.includes("\0") ||
+          /%00|%2e|%2f|%5c/i.test(rawPathname) ||
+          rawPathname.split("/").some((segment) => segment === "." || segment === "..")
+        ) {
+          return jsonNoStore(
+            { error: "Invalid capability probe path.", code: "invalid_request" },
+            400,
+          );
         }
 
         const params = yield* HttpRouter.params;
