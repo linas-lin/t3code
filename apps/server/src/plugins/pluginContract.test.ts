@@ -260,6 +260,7 @@ describe("pluginContract", () => {
               },
               required: [],
             },
+            keywords: ["  Slack  ", "slack", "频道"],
             readOnly: true,
             destructive: false,
           },
@@ -283,6 +284,7 @@ describe("pluginContract", () => {
             },
             required: [],
           },
+          keywords: ["Slack", "频道"],
           readOnly: true,
           destructive: false,
         },
@@ -408,6 +410,53 @@ describe("pluginContract", () => {
         mcp: {
           callPath: "/api/mcp/call",
           tools: [{ ...validTool, readOnly: "yes" }],
+        },
+      }).ok,
+    ).toBe(false);
+
+    // Invalid keywords: non-array, >16 items, empty, >48 chars, newline
+    expect(
+      parsePluginManifest({
+        ...base,
+        mcp: {
+          callPath: "/api/mcp/call",
+          tools: [{ ...validTool, keywords: "logs" }],
+        },
+      }).ok,
+    ).toBe(false);
+    expect(
+      parsePluginManifest({
+        ...base,
+        mcp: {
+          callPath: "/api/mcp/call",
+          tools: [{ ...validTool, keywords: Array.from({ length: 17 }, (_, i) => `kw_${i}`) }],
+        },
+      }).ok,
+    ).toBe(false);
+    expect(
+      parsePluginManifest({
+        ...base,
+        mcp: {
+          callPath: "/api/mcp/call",
+          tools: [{ ...validTool, keywords: ["  "] }],
+        },
+      }).ok,
+    ).toBe(false);
+    expect(
+      parsePluginManifest({
+        ...base,
+        mcp: {
+          callPath: "/api/mcp/call",
+          tools: [{ ...validTool, keywords: ["x".repeat(49)] }],
+        },
+      }).ok,
+    ).toBe(false);
+    expect(
+      parsePluginManifest({
+        ...base,
+        mcp: {
+          callPath: "/api/mcp/call",
+          tools: [{ ...validTool, keywords: ["line1\nline2"] }],
         },
       }).ok,
     ).toBe(false);

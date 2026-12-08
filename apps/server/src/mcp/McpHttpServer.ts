@@ -1707,6 +1707,7 @@ const layerToolExposure = Layer.effect(
                   pluginId: pluginMeta.pluginId,
                   pluginLabel: pluginMeta.pluginName,
                   searchContext: `${pluginMeta.pluginId} ${pluginMeta.pluginName} ${pluginMeta.hint}`,
+                  ...(pluginMeta.keywords !== undefined ? { keywords: pluginMeta.keywords } : {}),
                 }
               : {}),
             isEnabled: () =>

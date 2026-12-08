@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { MCP_TOOL_EXPOSURE_HEADER } from "@t3tools/provider-core/server/mcpSession";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpRouter } from "effect/http";
@@ -26,6 +27,7 @@ function makeMcpManifest(options: {
   readonly name: string;
   readonly hint: string;
   readonly toolName: string;
+  readonly keywords?: ReadonlyArray<string>;
 }): CtPluginManifest {
   return {
     id: options.id,
@@ -46,6 +48,7 @@ function makeMcpManifest(options: {
           name: options.toolName,
           description: `Tool ${options.toolName}`,
           inputSchema: { type: "object", properties: { query: { type: "string" } } },
+          ...(options.keywords !== undefined ? { keywords: options.keywords } : {}),
           readOnly: true,
         },
       ],
@@ -127,6 +130,17 @@ it.live(
           issuedAt: 1,
         };
 
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        yield* mcpSessions.set({
+          environmentId: proxyScope.environmentId,
+          threadId: proxyScope.thread.threadId,
+          providerSessionId: proxyScope.thread.providerSessionId,
+          providerInstanceId: proxyScope.thread.providerInstanceId,
+          endpoint: "http://127.0.0.1/mcp",
+          authorizationHeader: "Bearer proxyToken",
+          browserToolsAvailable: true,
+        });
+
         const baseInfra = Layer.mergeAll(
           NodeServices.layer,
           NodeCrypto.layer,
@@ -143,6 +157,7 @@ it.live(
         ).pipe(
           Layer.provide(ServerSettings.layerTest()),
           Layer.provide(Layer.succeed(PluginService.PluginService, fake.service)),
+          Layer.provide(Layer.succeed(McpProviderSessions.McpProviderSessions, mcpSessions)),
           Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
           Layer.provide(
             Layer.mock(McpSessionRegistry.McpSessionRegistry)({
@@ -238,12 +253,13 @@ it.live(
             .toBe(expectedV1),
         );
 
-        // Reload plugin with updated hint -> HTTP tools/list updates.
+        // Reload plugin with updated hint + keywords -> HTTP tools/list and McpProviderSessions update.
         const opsV2 = makeMcpManifest({
           id: "ct-ops",
           name: "CT Ops",
           hint: "Logs (query_logs_*)",
           toolName: "query_logs_search",
+          keywords: ["kibana", "es", "日志", "报错"],
         });
         fake.setEnabledPlugins([{ pluginId: "ct-ops", manifest: opsV2, mcp: opsV2.mcp! }]);
 
@@ -256,6 +272,42 @@ it.live(
             })
             .toBe(expectedV2),
         );
+        const sessionWithOps = yield* mcpSessions.read(proxyScope.thread.threadId);
+        expect(sessionWithOps?.installedPluginsSummary).toBe("CT Ops (Logs (query_logs_*))");
+
+        // CJK compound query matches CJK keyword ("日志" inside "查日志") and English keyword ("kibana").
+        const cjkSearch = (yield* Effect.promise(() =>
+          rpc("tools/call", {
+            name: McpToolExposure.TOOL_SEARCH,
+            arguments: { query: "查日志" },
+          }),
+        )) as {
+          result?: {
+            isError?: boolean;
+            structuredContent?: { tools?: ReadonlyArray<{ name: string }> };
+          };
+        };
+        expect(cjkSearch.result?.isError).toBe(false);
+        expect(cjkSearch.result?.structuredContent?.tools?.map((t) => t.name)).toContain(
+          "query_logs_search",
+        );
+
+        // Short ASCII keyword ("es") must not false-match unrelated Latin words ("messages").
+        const falsePositiveSearch = (yield* Effect.promise(() =>
+          rpc("tools/call", {
+            name: McpToolExposure.TOOL_SEARCH,
+            arguments: { query: "messages" },
+          }),
+        )) as {
+          result?: {
+            isError?: boolean;
+            structuredContent?: { tools?: ReadonlyArray<{ name: string }> };
+          };
+        };
+        expect(falsePositiveSearch.result?.isError).toBe(false);
+        expect(
+          falsePositiveSearch.result?.structuredContent?.tools?.map((t) => t.name) ?? [],
+        ).not.toContain("query_logs_search");
 
         // Calling tool_search through the real wrapped toolkit handler finds the plugin tool.
         const searchCall = (yield* Effect.promise(() =>
@@ -306,7 +358,7 @@ it.live(
         expect(catalogTools[0]?.description).toContain("[CT Ops]");
         expect(catalogTools[0]?.inputSchema).toBeUndefined();
 
-        // Disable plugin -> exact base description is restored.
+        // Disable plugin -> exact base description is restored and session summary is cleared.
         fake.setEnabledPlugins([]);
         yield* Effect.promise(() =>
           expect
@@ -316,6 +368,8 @@ it.live(
             })
             .toBe(baseDescription),
         );
+        const sessionAfterDisable = yield* mcpSessions.read(proxyScope.thread.threadId);
+        expect(sessionAfterDisable?.installedPluginsSummary).toBeUndefined();
       }),
-    ),
+    ).pipe(Effect.provide(McpProviderSessions.layer)),
 );

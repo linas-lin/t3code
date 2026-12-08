@@ -75,6 +75,7 @@ export class McpProviderSessions extends Context.Service<
     readonly set: (config: McpProviderSessionConfig) => Effect.Effect<void>;
     readonly read: (threadId: ThreadId) => Effect.Effect<McpProviderSessionConfig | undefined>;
     readonly clear: (threadId: ThreadId) => Effect.Effect<void>;
+    readonly setInstalledPluginsSummary: (summary: string | undefined) => Effect.Effect<void>;
     readonly recordHtmlRender: (
       threadId: ThreadId,
       input: {
@@ -258,6 +259,7 @@ const clearThreadToolResults = (state: ToolResultState, threadId: ThreadId): Too
 
 const make = Effect.gen(function* () {
   const sessions = yield* Ref.make(new Map<ThreadId, McpProviderSessionConfig>());
+  const installedPluginsSummary = yield* Ref.make<string | undefined>(undefined);
   const htmlRenders = yield* Ref.make(new Map<ThreadId, ReadonlyArray<KeptHtmlRender>>());
   const toolResultState = yield* Ref.make<ToolResultState>({
     entries: new Map(),
@@ -298,9 +300,22 @@ const make = Effect.gen(function* () {
       }
       yield* Ref.update(sessions, (current) => new Map(current).set(config.threadId, config));
     }),
-    read: Effect.fn("McpProviderSessions.read")(function (threadId) {
-      return Ref.get(sessions).pipe(Effect.map((current) => current.get(threadId)));
+    read: Effect.fn("McpProviderSessions.read")(function* (threadId) {
+      const entry = (yield* Ref.get(sessions)).get(threadId);
+      if (entry === undefined) return undefined;
+      if (entry.installedPluginsSummary !== undefined) return entry;
+      const summary = yield* Ref.get(installedPluginsSummary);
+      return summary === undefined ? entry : { ...entry, installedPluginsSummary: summary };
     }),
+    setInstalledPluginsSummary: Effect.fn("McpProviderSessions.setInstalledPluginsSummary")(
+      function (summary) {
+        const trimmed = summary?.trim();
+        return Ref.set(
+          installedPluginsSummary,
+          trimmed && trimmed.length > 0 ? trimmed : undefined,
+        );
+      },
+    ),
     clear: Effect.fn("McpProviderSessions.clear")(function (threadId) {
       return Ref.update(sessions, (current) => {
         const next = new Map(current);

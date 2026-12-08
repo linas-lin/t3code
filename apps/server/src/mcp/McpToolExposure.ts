@@ -38,6 +38,7 @@ export interface SearchableTool {
   readonly pluginId?: string | undefined;
   readonly pluginLabel?: string | undefined;
   readonly searchContext?: string | undefined;
+  readonly keywords?: ReadonlyArray<string> | undefined;
 }
 
 export class McpToolExposure extends Context.Service<
@@ -57,17 +58,29 @@ export class McpToolExposure extends Context.Service<
   }
 >()("t3/mcp/McpToolExposure") {}
 
+// CJK scripts lack word boundaries, so a multi-character compound query like "查日志" should match keyword "日志".
+const CJK_CHAR_PATTERN = /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}/u;
+
+const keywordMatchesTerm = (keyword: string, term: string): boolean => {
+  if (keyword === term || keyword.includes(term)) return true;
+  return keyword.length >= 2 && CJK_CHAR_PATTERN.test(keyword) && term.includes(keyword);
+};
+
 const score = (
-  tool: Pick<SearchableTool, "name" | "description" | "searchContext">,
+  tool: Pick<SearchableTool, "name" | "description" | "searchContext" | "keywords">,
   terms: ReadonlyArray<string>,
 ) => {
   const name = tool.name.toLowerCase();
   const description = tool.description.toLowerCase();
   const context = (tool.searchContext ?? "").toLowerCase();
+  const keywords = (tool.keywords ?? []).map((keyword) => keyword.toLowerCase());
   let total = 0;
   for (const term of terms) {
-    if (term === name) total += 100;
-    else if (name.includes(term)) total += 3;
+    const underscoreTerm = term.includes("-") ? term.replace(/-/gu, "_") : undefined;
+    if (term === name || underscoreTerm === name) total += 100;
+    else if (name.includes(term) || (underscoreTerm !== undefined && name.includes(underscoreTerm)))
+      total += 3;
+    else if (keywords.some((keyword) => keywordMatchesTerm(keyword, term))) total += 2;
     else if (description.includes(term)) total += 1;
     else if (context.length > 0 && context.includes(term)) total += 1;
   }
@@ -149,7 +162,7 @@ export const make = (
         return buildCompactCatalog(candidates);
       }
 
-      const terms = normalizedQuery.split(/[^a-z0-9_]+/u).filter(Boolean);
+      const terms = normalizedQuery.split(/[^\p{L}\p{N}_-]+/u).filter(Boolean);
       if (
         options?.mode === "deferred-proxy" &&
         terms.some((term) => term === "remind" || term === "reminder" || term === "reminders")

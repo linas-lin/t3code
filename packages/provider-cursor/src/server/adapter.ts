@@ -1144,6 +1144,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           readonly orchestration: boolean;
           readonly device: boolean;
           readonly backgroundWait: boolean;
+          readonly plugins: string | undefined;
           readonly runtime: string | undefined;
         } | null>(null);
         // Servers the team MCP policy rejected, left out of later turns so they skip the failed start.
@@ -2574,6 +2575,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                   orchestration: false,
                   device: false,
                   backgroundWait: false,
+                  plugins: undefined,
                   runtime: undefined,
                 });
                 yield* Ref.update(interruptedPrompt, (current) =>
@@ -2972,10 +2974,12 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           mcpServers: Record<string, McpServerConfig> | undefined,
           hasDeviceTools: boolean,
+          installedPluginsSummary: string | undefined,
           delivered: {
             readonly orchestration: boolean;
             readonly device: boolean;
             readonly backgroundWait: boolean;
+            readonly plugins: string | undefined;
             readonly runtime: string | undefined;
           },
           interrupted: string | undefined,
@@ -2998,6 +3002,8 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             hasDeviceTools,
             orchestrationDelivered: delivered.orchestration,
             deviceInstructionsDelivered: delivered.device,
+            installedPluginsSummary,
+            deliveredPluginsSummary: delivered.plugins,
             providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
             providerInstructionsDelivered: delivered.backgroundWait,
           });
@@ -3090,6 +3096,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                     orchestration: turnInput.nativeThreadHasTurns ?? turnInput.runOrdinal > 1,
                     device: false,
                     backgroundWait: false,
+                    plugins: undefined,
                     runtime: undefined,
                   };
             const interrupted = yield* Ref.get(interruptedPrompt);
@@ -3149,6 +3156,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                         turnInput,
                         mcpServers,
                         hasDeviceTools,
+                        mcpSession?.installedPluginsSummary,
                         delivered,
                         dropped?.text,
                       );
@@ -3246,6 +3254,11 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 device: !compacted && hasDeviceTools,
                 backgroundWait:
                   !compacted && (delivered.backgroundWait || mcpServers !== undefined),
+                plugins: compacted
+                  ? undefined
+                  : mcpServers !== undefined
+                    ? mcpSession?.installedPluginsSummary
+                    : delivered.plugins,
                 runtime: compacted ? undefined : delivered.runtime,
               });
             }
@@ -3799,6 +3812,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                     orchestration: false,
                     device: false,
                     backgroundWait: false,
+                    plugins: undefined,
                     runtime: undefined,
                   }),
                   Ref.set(interruptedPrompt, null),

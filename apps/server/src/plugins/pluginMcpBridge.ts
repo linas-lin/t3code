@@ -7,6 +7,7 @@ import * as Semaphore from "effect/Semaphore";
 // oxlint-disable-next-line t3code/no-raw-mcp-registration -- dynamic plugin MCP bridge registers manifest-declared tools at runtime with live PluginService permission checks.
 import { McpSchema, McpServer } from "effect/ai";
 
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolExposure from "../mcp/McpToolExposure.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -25,6 +26,7 @@ interface PluginToolSearchMetadata {
   readonly pluginId: string;
   readonly pluginName: string;
   readonly hint: string;
+  readonly keywords?: ReadonlyArray<string> | undefined;
 }
 
 interface PluginMcpBridgeState {
@@ -446,6 +448,9 @@ export const attach = Effect.gen(function* () {
   const threadManagementOption = yield* Effect.serviceOption(
     ThreadManagementService.ThreadManagementService,
   );
+  const mcpProviderSessionsOption = yield* Effect.serviceOption(
+    McpProviderSessions.McpProviderSessions,
+  );
   const server = unwrapServer(yield* McpServer.McpServer);
 
   const reservedBuiltInToolNames = new Set(server.tools.map(({ tool }) => tool.name));
@@ -535,22 +540,32 @@ export const attach = Effect.gen(function* () {
 
         const nextMetadata = new Map<string, PluginToolSearchMetadata>();
         for (const plugin of enabledPlugins) {
-          const ownedTools = plugin.mcp.tools
-            .filter((tool) => nextOwners.get(tool.name) === plugin.pluginId)
-            .map((tool) => tool.name);
-          if (ownedTools.length === 0) continue;
+          const ownedDecls = plugin.mcp.tools.filter(
+            (tool) => nextOwners.get(tool.name) === plugin.pluginId,
+          );
+          if (ownedDecls.length === 0) continue;
+          const ownedToolNames = ownedDecls.map((tool) => tool.name);
           const pluginName = sanitizeSingleLineLabel(plugin.manifest.name) || plugin.pluginId;
-          const hint = sanitizeSingleLineLabel(plugin.mcp.hint ?? summarizeToolNames(ownedTools));
-          const meta: PluginToolSearchMetadata = {
-            pluginId: plugin.pluginId,
-            pluginName,
-            hint,
-          };
-          for (const toolName of ownedTools) {
-            nextMetadata.set(toolName, meta);
+          const hint = sanitizeSingleLineLabel(
+            plugin.mcp.hint ?? summarizeToolNames(ownedToolNames),
+          );
+          for (const decl of ownedDecls) {
+            nextMetadata.set(decl.name, {
+              pluginId: plugin.pluginId,
+              pluginName,
+              hint,
+              ...(decl.keywords !== undefined ? { keywords: decl.keywords } : {}),
+            });
           }
         }
         state.activeToolMetadata = nextMetadata;
+
+        if (Option.isSome(mcpProviderSessionsOption)) {
+          const summary = formatEnabledPluginMcpSummary(enabledPlugins, nextOwners);
+          yield* mcpProviderSessionsOption.value.setInstalledPluginsSummary(
+            summary.length > 0 ? summary : undefined,
+          );
+        }
 
         let toolSearchUpdated = false;
         const capturedToolSearch = capturedToolSearchRegistrations.get(server);

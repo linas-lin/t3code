@@ -142,6 +142,7 @@ export interface CtPluginMcpToolDeclaration {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: Record<string, unknown>;
+  readonly keywords?: ReadonlyArray<string> | undefined;
   readonly readOnly?: boolean | undefined;
   readonly destructive?: boolean | undefined;
 }
@@ -1269,6 +1270,8 @@ export function parsePluginManifest(raw: unknown): ManifestParseResult {
 
 const CONTROL_CHAR_PATTERN = /[\r\n\0\p{Cc}]/u;
 const PLUGIN_MCP_MAX_HINT_LENGTH = 160;
+const PLUGIN_MCP_MAX_TOOL_KEYWORDS = 16;
+const PLUGIN_MCP_MAX_KEYWORD_LENGTH = 48;
 
 function parseCapabilityDeclaration(
   raw: unknown,
@@ -1555,11 +1558,53 @@ function parsePluginMcpConfig(
       };
     }
 
+    let keywords: ReadonlyArray<string> | undefined;
+    if (item.keywords !== undefined) {
+      if (!Array.isArray(item.keywords)) {
+        return {
+          ok: false,
+          error: `Manifest field 'mcp.tools[${i}].keywords' must be an array of strings.`,
+        };
+      }
+      if (item.keywords.length > PLUGIN_MCP_MAX_TOOL_KEYWORDS) {
+        return {
+          ok: false,
+          error: `Manifest field 'mcp.tools[${i}].keywords' exceeds the maximum of ${PLUGIN_MCP_MAX_TOOL_KEYWORDS} keywords per tool.`,
+        };
+      }
+      const normalizedKeywords: string[] = [];
+      const seenKeywords = new Set<string>();
+      for (let k = 0; k < item.keywords.length; k += 1) {
+        const entry = item.keywords[k];
+        if (
+          typeof entry !== "string" ||
+          CONTROL_CHAR_PATTERN.test(entry) ||
+          entry.trim().length === 0 ||
+          entry.trim().length > PLUGIN_MCP_MAX_KEYWORD_LENGTH
+        ) {
+          return {
+            ok: false,
+            error: `Manifest field 'mcp.tools[${i}].keywords[${k}]' must be a single-line non-empty string of at most ${PLUGIN_MCP_MAX_KEYWORD_LENGTH} characters.`,
+          };
+        }
+        const trimmed = entry.trim();
+        const dedupeKey = trimmed.toLowerCase();
+        if (!seenKeywords.has(dedupeKey)) {
+          seenKeywords.add(dedupeKey);
+          normalizedKeywords.push(trimmed);
+        }
+      }
+      if (normalizedKeywords.length > 0) {
+        keywords = normalizedKeywords;
+      }
+    }
+
     seenNames.add(item.name);
     tools.push({
       name: item.name,
       description: item.description.trim(),
       inputSchema: item.inputSchema,
+      ...(keywords !== undefined ? { keywords } : {}),
       ...(item.readOnly !== undefined ? { readOnly: item.readOnly } : {}),
       ...(item.destructive !== undefined ? { destructive: item.destructive } : {}),
     });

@@ -238,6 +238,7 @@ import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapsh
 import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+  buildPluginToolsInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
@@ -2702,6 +2703,7 @@ export function makeClaudeQueryOptions(input: {
   readonly agentFeedback?: AgentFeedbackMode;
   /** The thread's T3 MCP session holds the `device` capability. */
   readonly deviceToolsAvailable?: boolean;
+  readonly installedPluginsSummary?: string | undefined;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
@@ -2871,7 +2873,17 @@ export function makeClaudeQueryOptions(input: {
               CLAUDE_SEND_TO_USER_INSTRUCTIONS +
               (deviceInstructions
                 ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
-                : "")),
+                : "") +
+              (() => {
+                const pluginInstructions = buildPluginToolsInstructions(
+                  input.installedPluginsSummary,
+                  {
+                    toolSearchHint:
+                      'Use `ToolSearch` (or `mcp__t3-code__tool_search` by plugin name, domain keyword, or `"*"` / `"plugins"`)',
+                  },
+                );
+                return pluginInstructions === undefined ? "" : `\n${pluginInstructions}\n`;
+              })()),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
@@ -14782,6 +14794,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
+            ...(mcpSession?.installedPluginsSummary === undefined
+              ? {}
+              : { installedPluginsSummary: mcpSession.installedPluginsSummary }),
             permissionMode: queryPolicy.permissionMode,
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
               ? {}
