@@ -627,7 +627,7 @@ export function CtPluginsSearchBox({
     <div
       key={group.pluginId}
       data-slot="ct-plugins-search-group"
-      data-plugin-id={group.pluginId}
+      data-target-plugin-id={group.pluginId}
       className="space-y-0.5"
     >
       <div className="flex items-center gap-1.5 px-2 py-1 text-3xs font-medium text-muted-foreground">
@@ -644,7 +644,7 @@ export function CtPluginsSearchBox({
             role="option"
             aria-selected={isHighlighted}
             data-slot="ct-plugins-search-item"
-            data-plugin-id={group.pluginId}
+            data-target-plugin-id={group.pluginId}
             data-item-id={item.id}
             onMouseEnter={() => setHighlightedIndex(index)}
             onClick={() =>
@@ -842,7 +842,7 @@ export function CtPluginsSearchBox({
                           role="option"
                           aria-selected={isHighlighted}
                           data-slot="ct-plugins-search-quick-switch"
-                          data-plugin-id={match.plugin.id}
+                          data-target-plugin-id={match.plugin.id}
                           onMouseEnter={() => setHighlightedIndex(index)}
                           onClick={() =>
                             executeRow({
@@ -918,7 +918,7 @@ export function CtPluginsSearchBox({
                           role="option"
                           aria-selected={isHighlighted}
                           data-slot="ct-plugins-search-quick-switch"
-                          data-plugin-id={match.plugin.id}
+                          data-target-plugin-id={match.plugin.id}
                           onMouseEnter={() => setHighlightedIndex(index)}
                           onClick={() =>
                             executeRow({

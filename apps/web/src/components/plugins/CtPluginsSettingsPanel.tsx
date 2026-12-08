@@ -426,7 +426,7 @@ export function CtPluginsSettingsPanel({
                         <div
                           key={plugin.id}
                           data-slot="ct-plugins-tab-order-row"
-                          data-plugin-id={plugin.id}
+                          data-target-plugin-id={plugin.id}
                           className="flex items-center justify-between gap-3 px-3 py-2.5"
                         >
                           <div className="flex min-w-0 items-center gap-2">
@@ -504,7 +504,7 @@ export function CtPluginsSettingsPanel({
                         <div
                           key={plugin.id}
                           data-slot="ct-plugins-notification-row"
-                          data-plugin-id={plugin.id}
+                          data-target-plugin-id={plugin.id}
                           className="flex items-center justify-between gap-3 px-3 py-2.5"
                         >
                           <div className="flex min-w-0 items-center gap-2">
@@ -540,7 +540,7 @@ export function CtPluginsSettingsPanel({
           ) : selectedPlugin && selectedPluginMeta ? (
             <div
               data-slot="ct-plugins-settings-plugin"
-              data-plugin-id={selectedPlugin.id}
+              data-target-plugin-id={selectedPlugin.id}
               className="mx-auto max-w-5xl space-y-5"
             >
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-muted/20 px-4 py-3">

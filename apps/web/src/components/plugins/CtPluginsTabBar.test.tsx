@@ -237,5 +237,10 @@ describe("CtPluginsTabBar", () => {
     expect(html).toContain('data-slot="ct-plugins-tab-overflow-badge"');
     expect(html).toContain('data-tone="danger"');
     expect(html).toContain('data-count="5"');
+
+    // Host tab chrome must never carry `data-plugin-id` so unscoped plugin root CSS (`[data-plugin-id="..."]`) cannot override tab typography or colors.
+    expect(html).toContain('data-target-plugin-id="p1"');
+    expect(html).toContain('data-target-plugin-id="p8"');
+    expect(html).not.toContain("data-plugin-id=");
   });
 });

@@ -290,7 +290,7 @@ export const PluginSidebarUtilitySlots = memo(function PluginSidebarUtilitySlots
                 <SidebarMenuButton
                   aria-label={tooltipLabel}
                   data-slot="plugin-sidebar-utility-button"
-                  data-plugin-id={plugin.id}
+                  data-target-plugin-id={plugin.id}
                   onClick={handleClick}
                   size="icon"
                   className="relative"

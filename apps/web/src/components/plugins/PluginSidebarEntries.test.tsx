@@ -225,6 +225,7 @@ describe("PluginSidebarEntries", () => {
     expect(html).toContain('data-slot="ct-plugins-sidebar-entry"');
     expect(html).toContain("CT Plugins");
     expect(html).not.toContain('data-plugin-id="plugin-a"');
+    expect(html).not.toContain('data-target-plugin-id="plugin-a"');
     expect(html).toContain('data-slot="ct-plugins-sidebar-badge"');
     expect(html).toContain('data-tone="warning"');
     expect(html).toContain('data-count="11"');

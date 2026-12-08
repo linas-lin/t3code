@@ -291,7 +291,7 @@ export const PluginHostLayer = memo(function PluginHostLayer() {
         <main
           key={`modal:${modalEntry.plugin.id}`}
           data-slot="plugin-transient-modal"
-          data-plugin-id={modalEntry.plugin.id}
+          data-target-plugin-id={modalEntry.plugin.id}
           data-active="true"
           data-mode="modal"
           role="dialog"

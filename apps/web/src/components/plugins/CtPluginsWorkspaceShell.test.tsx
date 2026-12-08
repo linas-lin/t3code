@@ -415,7 +415,8 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
       tree,
       (el) => el.props["data-slot"] === "ct-plugins-settings-plugin",
     )[0];
-    expect(pluginSection?.props["data-plugin-id"]).toBe("bg-relay");
+    expect(pluginSection?.props["data-target-plugin-id"]).toBe("bg-relay");
+    expect(pluginSection?.props["data-plugin-id"]).toBeUndefined();
 
     // 6. Close button invokes onClose.
     const closeBtn = findElements(
@@ -881,7 +882,8 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
       tree,
       (el) => el.props["data-slot"] === "ct-plugins-settings-plugin",
     )[0];
-    expect(opsSection?.props["data-plugin-id"]).toBe("ct-ops");
+    expect(opsSection?.props["data-target-plugin-id"]).toBe("ct-ops");
+    expect(opsSection?.props["data-plugin-id"]).toBeUndefined();
     const opsCompEl = findElements(tree, (el) => el.type === OpsSettingsComp)[0];
     expect(opsCompEl?.props.search).toEqual({ tab: "vpn" });
 
@@ -896,7 +898,8 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
       tree,
       (el) => el.props["data-slot"] === "ct-plugins-settings-plugin",
     )[0];
-    expect(tasksSection?.props["data-plugin-id"]).toBe("ct-tasks");
+    expect(tasksSection?.props["data-target-plugin-id"]).toBe("ct-tasks");
+    expect(tasksSection?.props["data-plugin-id"]).toBeUndefined();
     const otherCompEl = findElements(tree, (el) => el.type === OtherSettingsComp)[0];
     expect(otherCompEl?.props.search).toBeUndefined();
 

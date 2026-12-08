@@ -293,7 +293,7 @@ export function CtPluginsTabBar({
             role="tab"
             aria-selected={isActive}
             data-slot="ct-plugin-tab"
-            data-plugin-id={plugin.id}
+            data-target-plugin-id={plugin.id}
             data-active={isActive ? "true" : "false"}
             onClick={() => onSelectPlugin(plugin.id)}
             className={cn(
@@ -379,7 +379,7 @@ export function CtPluginsTabBar({
                 <MenuItem
                   key={plugin.id}
                   data-slot="ct-plugin-overflow-item"
-                  data-plugin-id={plugin.id}
+                  data-target-plugin-id={plugin.id}
                   data-active={isActive ? "true" : "false"}
                   onClick={() => onSelectPlugin(plugin.id)}
                 >

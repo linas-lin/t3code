@@ -384,11 +384,12 @@ describe("PluginLightSlots", () => {
     const html = renderToStaticMarkup(
       createElement(PluginSidebarUtilitySlots, { onOpenPlugin, onAction }),
     );
-    expect(html).toContain('data-plugin-id="utility-first"');
-    expect(html).toContain('data-plugin-id="utility-second"');
-    expect(html).not.toContain('data-plugin-id="utility-hidden"');
-    expect(html.indexOf('data-plugin-id="utility-first"')).toBeLessThan(
-      html.indexOf('data-plugin-id="utility-second"'),
+    expect(html).toContain('data-target-plugin-id="utility-first"');
+    expect(html).toContain('data-target-plugin-id="utility-second"');
+    expect(html).not.toContain('data-target-plugin-id="utility-hidden"');
+    expect(html).not.toContain("data-plugin-id=");
+    expect(html.indexOf('data-target-plugin-id="utility-first"')).toBeLessThan(
+      html.indexOf('data-target-plugin-id="utility-second"'),
     );
     expect(html).toContain('data-slot="plugin-sidebar-utility-badge"');
     expect(html).toContain('data-tone="warning"');

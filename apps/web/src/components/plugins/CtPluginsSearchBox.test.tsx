@@ -324,7 +324,11 @@ describe("CtPluginsSearchBox search engine & UI", () => {
       tree,
       (el) => el.props["data-slot"] === "ct-plugins-search-quick-switch",
     );
-    expect(quickSwitchRows.map((el) => el.props["data-plugin-id"])).toEqual(["alpha", "beta"]);
+    expect(quickSwitchRows.map((el) => el.props["data-target-plugin-id"])).toEqual([
+      "alpha",
+      "beta",
+    ]);
+    expect(quickSwitchRows.every((el) => el.props["data-plugin-id"] === undefined)).toBe(true);
     const settingsAction = findElements(
       tree,
       (el) => el.props["data-slot"] === "ct-plugins-search-open-settings",

@@ -264,7 +264,7 @@ export function CtPluginsWorkspaceShell({
       return (
         <div
           data-slot="ct-plugin-workspace-required"
-          data-plugin-id={plugin.id}
+          data-target-plugin-id={plugin.id}
           className="flex flex-1 items-start justify-center overflow-y-auto scrollbar-gutter-both p-6 pt-16"
         >
           <div className="w-full max-w-xl space-y-3">
@@ -311,7 +311,7 @@ export function CtPluginsWorkspaceShell({
       return (
         <div
           data-slot="ct-plugin-active-view"
-          data-plugin-id={plugin.id}
+          data-target-plugin-id={plugin.id}
           className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
         >
           <PluginErrorBoundary
@@ -483,7 +483,7 @@ export function CtPluginsWorkspaceShell({
             <div
               key={plugin.id}
               data-slot="plugin-keep-alive-layer"
-              data-plugin-id={plugin.id}
+              data-target-plugin-id={plugin.id}
               data-active={isVisible ? "true" : "false"}
               aria-hidden={!isVisible}
               className={cn(
