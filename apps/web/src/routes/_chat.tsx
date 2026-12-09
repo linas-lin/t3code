@@ -1,6 +1,5 @@
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router";
 
-import { CodeExplorerHost } from "../components/ctStudio/codeExplorer/CodeExplorerHost";
 import { PluginHostLayer } from "../components/plugins/PluginHostLayer";
 import { ThreadRouteView } from "../components/ThreadRouteView";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
@@ -28,7 +27,6 @@ function ChatRouteLayout() {
       )}
       {modalOpen ? <Outlet /> : null}
       <PluginHostLayer />
-      <CodeExplorerHost />
       <GlobalVoiceInputIndicator hidden={modalOpen} />
     </>
   );
