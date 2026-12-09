@@ -46,8 +46,13 @@ import {
   useIdeDiffEnabled,
 } from "../ctStudio/ideDiff/ideDiffPreferences";
 import {
+  DEFAULT_SIDEBAR_FOCUS_RECENT_MINUTES,
+  SIDEBAR_FOCUS_RECENT_WINDOW_OPTIONS,
+  useSidebarFocusRecentMinutes,
   useSidebarFocusTopEnabled,
+  writeSidebarFocusRecentMinutes,
   writeSidebarFocusTopEnabled,
+  type SidebarFocusRecentWindowMinutes,
 } from "../ctStudio/sidebarFocusSection";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
 import {
@@ -1950,6 +1955,19 @@ export function ThreadsSettingsPanel() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const sidebarFocusTopEnabled = useSidebarFocusTopEnabled();
+  const sidebarFocusRecentMinutes = useSidebarFocusRecentMinutes();
+  const sidebarFocusRecentLabel = (minutes: SidebarFocusRecentWindowMinutes): string => {
+    switch (minutes) {
+      case 0:
+        return gt`Off`;
+      case 30:
+        return gt`30 min`;
+      case 60:
+        return gt`1 hour`;
+      case 120:
+        return gt`2 hours`;
+    }
+  };
   const navigate = useNavigate();
   const { environment, connectedEnvironments, target, scope } = useSettingsScope();
   const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
@@ -2074,11 +2092,11 @@ export function ThreadsSettingsPanel() {
         <SettingsRow
           devicePreference
           {...setting("sidebar-focus-top")}
-          description={gt`Mirror threads needing attention, unread completions, and running tasks at the top of the sidebar across all projects while keeping them in their original lists.`}
+          description={gt`Mirror threads needing attention (including actionable plans), unread completions, unsent drafts, running tasks, and recent activity at the top of the sidebar across all projects while keeping them in their original lists.`}
           resetAction={
             sidebarFocusTopEnabled ? (
               <SettingResetButton
-                ariaLabel={gt`Reset active & unread threads at top to default`}
+                ariaLabel={gt`Reset active & recent threads at top to default`}
                 onClick={() => writeSidebarFocusTopEnabled(false)}
               />
             ) : null
@@ -2087,10 +2105,53 @@ export function ThreadsSettingsPanel() {
             <Switch
               checked={sidebarFocusTopEnabled}
               onCheckedChange={(checked) => writeSidebarFocusTopEnabled(Boolean(checked))}
-              aria-label={gt`Show active & unread threads at top`}
+              aria-label={gt`Show active & recent threads at top`}
             />
           }
         />
+        {sidebarFocusTopEnabled ? (
+          <SettingsRow
+            devicePreference
+            {...setting("sidebar-focus-recent-window")}
+            description={gt`Keep recently completed or updated threads visible in the top section for this window (up to 5 shown before expanding).`}
+            resetAction={
+              sidebarFocusRecentMinutes !== DEFAULT_SIDEBAR_FOCUS_RECENT_MINUTES ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset recent threads window to default`}
+                  onClick={() =>
+                    writeSidebarFocusRecentMinutes(DEFAULT_SIDEBAR_FOCUS_RECENT_MINUTES)
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Select
+                value={String(sidebarFocusRecentMinutes)}
+                onValueChange={(value) => {
+                  const parsed = Number(value);
+                  if (parsed === 0 || parsed === 30 || parsed === 60 || parsed === 120) {
+                    writeSidebarFocusRecentMinutes(parsed);
+                  }
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-full sm:w-40"
+                  aria-label={gt`Recent threads window`}
+                >
+                  <SelectValue>{sidebarFocusRecentLabel(sidebarFocusRecentMinutes)}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  {SIDEBAR_FOCUS_RECENT_WINDOW_OPTIONS.map((minutes) => (
+                    <SelectItem hideIndicator key={minutes} value={String(minutes)}>
+                      {sidebarFocusRecentLabel(minutes)}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            }
+          />
+        ) : null}
       </SettingsSection>
 
       {!isProjectScope ? (

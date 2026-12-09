@@ -4,8 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import {
   classifySidebarFocusBucket,
+  parseNowMinuteMs,
   partitionSidebarFocusThreads,
+  readSidebarFocusRecentMinutes,
   readSidebarFocusTopEnabled,
+  sliceSidebarFocusVisibleThreads,
+  writeSidebarFocusRecentMinutes,
   writeSidebarFocusTopEnabled,
 } from "./sidebarFocusSection";
 
@@ -81,9 +85,46 @@ describe("sidebarFocusSection", () => {
     expect(readSidebarFocusTopEnabled()).toBe(false);
   });
 
-  it("classifies attention, unread completion, working, and idle ready threads", () => {
+  it("defaults recent threads window to 60 min and persists valid options", () => {
+    expect(readSidebarFocusRecentMinutes()).toBe(60);
+    writeSidebarFocusRecentMinutes(0);
+    expect(readSidebarFocusRecentMinutes()).toBe(0);
+    writeSidebarFocusRecentMinutes(30);
+    expect(readSidebarFocusRecentMinutes()).toBe(30);
+    writeSidebarFocusRecentMinutes(120);
+    expect(readSidebarFocusRecentMinutes()).toBe(120);
+    storage.set("t3code:ct-studio:sidebar-focus-recent-minutes", "999");
+    expect(readSidebarFocusRecentMinutes()).toBe(60);
+  });
+
+  it("parses 16-character UTC minuteTick strings as UTC timestamps", () => {
+    expect(parseNowMinuteMs("2026-11-26T09:00")).toBe(Date.parse("2026-11-26T09:00:00.000Z"));
+    expect(parseNowMinuteMs("2026-11-26T09:00:30.000Z")).toBe(
+      Date.parse("2026-11-26T09:00:30.000Z"),
+    );
+  });
+
+  it("classifies attention (including actionable plans), unread, draft, working, and recent threads", () => {
+    const nowMs = Date.parse("2026-11-26T09:00:00.000Z");
     const approval = makeThread("approval", { hasPendingApprovals: true });
     const input = makeThread("input", { hasPendingUserInput: true });
+    const actionablePlan = makeThread("plan-ready", {
+      interactionMode: "plan",
+      hasActionableProposedPlan: true,
+    });
+    const nonPlanProposed = makeThread("non-plan", {
+      interactionMode: "default",
+      hasActionableProposedPlan: true,
+    });
+    const runningPlan = makeThread("plan-running", {
+      interactionMode: "plan",
+      hasActionableProposedPlan: true,
+      runtime: {
+        status: "running",
+        activeRunId: "r-plan",
+        updatedAt: "2026-11-26T08:59:00.000Z",
+      } as any,
+    });
     const failedUnread = makeThread("failed-unread", {
       lastVisitedAt: "2026-11-26T08:00:00.000Z",
       runtime: {
@@ -98,18 +139,18 @@ describe("sidebarFocusSection", () => {
         completedAt: "2026-11-26T08:05:00.000Z",
       } as any,
     });
-    const failedRead = makeThread("failed-read", {
+    const failedReadOld = makeThread("failed-read-old", {
       lastVisitedAt: "2026-11-26T08:10:00.000Z",
       runtime: {
         status: "failed",
         activeRunId: null,
-        updatedAt: "2026-11-26T08:05:00.000Z",
+        updatedAt: "2026-11-26T07:05:00.000Z",
       } as any,
       latestRun: {
         runId: "r2",
         status: "failed",
-        requestedAt: "2026-11-26T08:04:00.000Z",
-        completedAt: "2026-11-26T08:05:00.000Z",
+        requestedAt: "2026-11-26T07:04:00.000Z",
+        completedAt: "2026-11-26T07:05:00.000Z",
       } as any,
     });
     const unread = makeThread("unread", {
@@ -121,13 +162,13 @@ describe("sidebarFocusSection", () => {
         completedAt: "2026-11-26T08:03:00.000Z",
       } as any,
     });
-    const interrupted = makeThread("interrupted", {
-      lastVisitedAt: "2026-11-26T08:00:00.000Z",
+    const interruptedOld = makeThread("interrupted-old", {
+      lastVisitedAt: "2026-11-26T07:00:00.000Z",
       latestRun: {
         runId: "r4",
         status: "interrupted",
-        requestedAt: "2026-11-26T08:01:00.000Z",
-        completedAt: "2026-11-26T08:03:00.000Z",
+        requestedAt: "2026-11-26T07:01:00.000Z",
+        completedAt: "2026-11-26T07:03:00.000Z",
       } as any,
     });
     const working = makeThread("working", {
@@ -137,27 +178,51 @@ describe("sidebarFocusSection", () => {
         updatedAt: "2026-11-26T08:06:00.000Z",
       } as any,
     });
-    const readyRead = makeThread("ready-read", {
-      lastVisitedAt: "2026-11-26T08:10:00.000Z",
+    const recentCompleted = makeThread("recent-completed", {
+      lastVisitedAt: "2026-11-26T08:50:00.000Z",
       latestRun: {
         runId: "r6",
         status: "completed",
-        requestedAt: "2026-11-26T08:01:00.000Z",
-        completedAt: "2026-11-26T08:03:00.000Z",
+        requestedAt: "2026-11-26T08:30:00.000Z",
+        completedAt: "2026-11-26T08:40:00.000Z",
       } as any,
     });
+    const staleVisitedOnly = makeThread("stale-visited-only", {
+      lastVisitedAt: "2026-11-26T08:59:00.000Z",
+      latestRun: {
+        runId: "r7",
+        status: "completed",
+        requestedAt: "2026-11-26T07:00:00.000Z",
+        completedAt: "2026-11-26T07:10:00.000Z",
+      } as any,
+    });
+    const draftThread = makeThread("draft-thread", {
+      lastVisitedAt: "2026-11-26T07:10:00.000Z",
+    });
 
-    expect(classifySidebarFocusBucket(approval)).toBe("attention");
-    expect(classifySidebarFocusBucket(input)).toBe("attention");
-    expect(classifySidebarFocusBucket(failedUnread)).toBe("attention");
-    expect(classifySidebarFocusBucket(failedRead)).toBeNull();
-    expect(classifySidebarFocusBucket(unread)).toBe("unread");
-    expect(classifySidebarFocusBucket(interrupted)).toBeNull();
-    expect(classifySidebarFocusBucket(working)).toBe("working");
-    expect(classifySidebarFocusBucket(readyRead)).toBeNull();
+    const opts = { nowMs, recentWindowMinutes: 60 as const };
+    expect(classifySidebarFocusBucket(approval, opts)).toBe("attention");
+    expect(classifySidebarFocusBucket(input, opts)).toBe("attention");
+    expect(classifySidebarFocusBucket(actionablePlan, opts)).toBe("attention");
+    expect(classifySidebarFocusBucket(nonPlanProposed, opts)).toBeNull();
+    expect(classifySidebarFocusBucket(runningPlan, opts)).toBe("working");
+    expect(classifySidebarFocusBucket(failedUnread, opts)).toBe("attention");
+    expect(classifySidebarFocusBucket(failedReadOld, opts)).toBeNull();
+    expect(classifySidebarFocusBucket(unread, opts)).toBe("unread");
+    expect(classifySidebarFocusBucket(interruptedOld, opts)).toBeNull();
+    expect(classifySidebarFocusBucket(working, opts)).toBe("working");
+    expect(classifySidebarFocusBucket(recentCompleted, opts)).toBe("recent");
+    expect(
+      classifySidebarFocusBucket(recentCompleted, { nowMs, recentWindowMinutes: 0 }),
+    ).toBeNull();
+    expect(classifySidebarFocusBucket(staleVisitedOnly, opts)).toBeNull();
+    expect(classifySidebarFocusBucket(draftThread, { ...opts, hasUnsentDraft: true })).toBe(
+      "draft",
+    );
   });
 
-  it("mirrors focus threads in attention > unread > working order while preserving original lists", () => {
+  it("mirrors focus threads in attention > unread > draft > working > recent order and excludes active-route draft", () => {
+    const nowMs = Date.parse("2026-11-26T09:00:00.000Z");
     const workingOlder = makeThread("working-older", {
       updatedAt: "2026-11-26T08:01:00.000Z",
       runtime: {
@@ -185,8 +250,24 @@ describe("sidebarFocusSection", () => {
       } as any,
     });
     const attention = makeThread("attention", {
-      hasPendingUserInput: true,
+      interactionMode: "plan",
+      hasActionableProposedPlan: true,
       updatedAt: "2026-11-26T08:02:00.000Z",
+    });
+    const draftNavigatedAway = makeThread("draft-away", {
+      updatedAt: "2026-11-26T07:30:00.000Z",
+    });
+    const draftCurrentRoute = makeThread("draft-current", {
+      updatedAt: "2026-11-26T07:40:00.000Z",
+    });
+    const recentThread = makeThread("recent-1", {
+      lastVisitedAt: "2026-11-26T08:55:00.000Z",
+      latestRun: {
+        runId: "r-recent",
+        status: "completed",
+        requestedAt: "2026-11-26T08:40:00.000Z",
+        completedAt: "2026-11-26T08:50:00.000Z",
+      } as any,
     });
     const pinnedIdle = makeThread("pinned-idle", {
       pinnedAt: "2026-11-26T07:00:00.000Z",
@@ -194,33 +275,122 @@ describe("sidebarFocusSection", () => {
     const activeIdle = makeThread("active-idle");
 
     const pinnedThreads = [workingNewer, pinnedIdle];
-    const activeThreads = [workingOlder, activeIdle, unread, attention];
+    const activeThreads = [
+      workingOlder,
+      activeIdle,
+      unread,
+      attention,
+      draftNavigatedAway,
+      draftCurrentRoute,
+      recentThread,
+    ];
 
     const result = partitionSidebarFocusThreads({
       enabled: true,
       pinnedThreads,
       activeThreads,
       localLastVisitedAtById: {},
+      unsentDraftThreadKeys: new Set(["env-1:draft-away", "env-1:draft-current"]),
+      routeRowThreadKey: "env-1:draft-current",
+      nowMs,
+      recentWindowMinutes: 60,
     });
 
     expect(result.focusThreads.map((t) => t.id)).toEqual([
       "attention",
       "unread",
+      "draft-away",
       "working-newer",
       "working-older",
+      "recent-1",
     ]);
     expect(result.remainingPinnedThreads).toBe(pinnedThreads);
     expect(result.remainingActiveThreads).toBe(activeThreads);
-    expect(result.remainingPinnedThreads.map((t) => t.id)).toEqual([
-      "working-newer",
-      "pinned-idle",
+  });
+
+  it("caps recent threads to 5 before expanding while preserving non-recent and active-route recent threads", () => {
+    const nowMs = Date.parse("2026-11-26T09:00:00.000Z");
+    const working = makeThread("working-1", {
+      runtime: {
+        status: "running",
+        activeRunId: "r-w",
+        updatedAt: "2026-11-26T08:59:00.000Z",
+      } as any,
+    });
+    const recentThreads = Array.from({ length: 7 }, (_, index) => {
+      const minute = String(55 - index).padStart(2, "0");
+      return makeThread(`recent-${index + 1}`, {
+        lastVisitedAt: `2026-11-26T08:59:00.000Z`,
+        latestRun: {
+          runId: `r-${index}`,
+          status: "completed",
+          requestedAt: `2026-11-26T08:${minute}:00.000Z`,
+          completedAt: `2026-11-26T08:${minute}:00.000Z`,
+        } as any,
+      });
+    });
+
+    const partitioned = partitionSidebarFocusThreads({
+      enabled: true,
+      pinnedThreads: [],
+      activeThreads: [working, ...recentThreads],
+      localLastVisitedAtById: {},
+      nowMs,
+      recentWindowMinutes: 60,
+    });
+
+    const collapsed = sliceSidebarFocusVisibleThreads({
+      focusThreads: partitioned.focusThreads,
+      bucketByKey: partitioned.effectiveBucketByKey,
+      expandedAll: false,
+      routeRowThreadKey: null,
+    });
+    expect(collapsed.visibleThreads.map((t) => t.id)).toEqual([
+      "working-1",
+      "recent-1",
+      "recent-2",
+      "recent-3",
+      "recent-4",
+      "recent-5",
     ]);
-    expect(result.remainingActiveThreads.map((t) => t.id)).toEqual([
-      "working-older",
-      "active-idle",
-      "unread",
-      "attention",
+    expect(collapsed.hiddenRecentCount).toBe(2);
+    expect(collapsed.canShowLess).toBe(false);
+
+    const collapsedWithActiveRoute = sliceSidebarFocusVisibleThreads({
+      focusThreads: partitioned.focusThreads,
+      bucketByKey: partitioned.effectiveBucketByKey,
+      expandedAll: false,
+      routeRowThreadKey: "env-1:recent-7",
+    });
+    expect(collapsedWithActiveRoute.visibleThreads.map((t) => t.id)).toEqual([
+      "working-1",
+      "recent-1",
+      "recent-2",
+      "recent-3",
+      "recent-4",
+      "recent-5",
+      "recent-7",
     ]);
+    expect(collapsedWithActiveRoute.hiddenRecentCount).toBe(1);
+
+    const expanded = sliceSidebarFocusVisibleThreads({
+      focusThreads: partitioned.focusThreads,
+      bucketByKey: partitioned.effectiveBucketByKey,
+      expandedAll: true,
+      routeRowThreadKey: null,
+    });
+    expect(expanded.visibleThreads.map((t) => t.id)).toEqual([
+      "working-1",
+      "recent-1",
+      "recent-2",
+      "recent-3",
+      "recent-4",
+      "recent-5",
+      "recent-6",
+      "recent-7",
+    ]);
+    expect(expanded.hiddenRecentCount).toBe(0);
+    expect(expanded.canShowLess).toBe(true);
   });
 
   it("deduplicates mirrored focus threads if the same thread appears in both pinned and active", () => {

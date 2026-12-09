@@ -572,13 +572,21 @@ function useSidebarThreads(input: {
 
   const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
     partition;
-  const { focusThreads } = useSidebarFocusPartition({
+  const {
+    focusThreads,
+    visibleFocusThreads: slicedFocusThreads,
+    hiddenRecentFocusCount,
+    canShowLessFocusRecent,
+    focusShowAllRecent,
+    toggleFocusShowAllRecent,
+  } = useSidebarFocusPartition({
     enabled: focusTopEnabled,
     pinnedThreads,
     activeThreads,
     routeRowThreadKey,
+    nowMinute,
   });
-  const visibleFocusThreads = focusShelfExpanded ? focusThreads : EMPTY_THREADS;
+  const visibleFocusThreads = focusShelfExpanded ? slicedFocusThreads : EMPTY_THREADS;
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: resolveOlderSettledScopes({
@@ -663,6 +671,10 @@ function useSidebarThreads(input: {
     ...partition,
     focusThreads,
     visibleFocusThreads,
+    hiddenRecentFocusCount,
+    canShowLessFocusRecent,
+    focusShowAllRecent,
+    toggleFocusShowAllRecent,
     focusShelfExpanded,
     toggleFocusShelf,
     threads,
@@ -1458,6 +1470,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const {
     focusThreads,
     visibleFocusThreads,
+    hiddenRecentFocusCount,
+    canShowLessFocusRecent,
+    focusShowAllRecent,
+    toggleFocusShowAllRecent,
     focusShelfExpanded,
     toggleFocusShelf,
     pinnedThreads,
@@ -2438,6 +2454,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const listMotionPass = { layoutKey: listMotionLayoutKey, animate: listMotionAnimate };
   const shelfLayoutKey = [
     focusShelfExpanded,
+    focusShowAllRecent,
     workingShelfExpanded,
     snoozedShelfExpanded,
     settledShelfExpanded,
@@ -4320,21 +4337,76 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   </span>
                                 }
                               >
-                                {gt({ context: "sidebar section" })`Active & Unread`}
+                                {gt({ context: "sidebar section" })`Active & Recent`}
                               </CollapsibleSectionHeader>
                             </li>,
-                            ...visibleFocusThreads.map((thread) =>
-                              renderThreadRow(
-                                thread,
-                                thread.pinnedAt != null ? "pinned" : "active",
-                                undefined,
-                                {
-                                  mirrorKeyPrefix: "focus",
-                                  disableSortable: true,
-                                  navigationParent: "shelf:focus",
-                                },
-                              ),
-                            ),
+                            ...(focusShowAllRecent
+                              ? [
+                                  <li key="ct-focus-scroll" className="list-none">
+                                    <ul
+                                      role="presentation"
+                                      data-testid="sidebar-focus-scroll-list"
+                                      className="flex max-h-[45vh] flex-col gap-px overflow-y-auto overscroll-contain pr-0.5"
+                                    >
+                                      {visibleFocusThreads.map((thread) =>
+                                        renderThreadRow(
+                                          thread,
+                                          thread.pinnedAt != null ? "pinned" : "active",
+                                          undefined,
+                                          {
+                                            mirrorKeyPrefix: "focus",
+                                            disableSortable: true,
+                                            navigationParent: "shelf:focus",
+                                          },
+                                        ),
+                                      )}
+                                    </ul>
+                                  </li>,
+                                ]
+                              : visibleFocusThreads.map((thread) =>
+                                  renderThreadRow(
+                                    thread,
+                                    thread.pinnedAt != null ? "pinned" : "active",
+                                    undefined,
+                                    {
+                                      mirrorKeyPrefix: "focus",
+                                      disableSortable: true,
+                                      navigationParent: "shelf:focus",
+                                    },
+                                  ),
+                                )),
+                            ...(focusShelfExpanded &&
+                            (hiddenRecentFocusCount > 0 || canShowLessFocusRecent)
+                              ? [
+                                  <li key="ct-focus-more" className="list-none">
+                                    <button
+                                      type="button"
+                                      data-sidebar-row="shelf:focus:more"
+                                      data-sidebar-parent="shelf:focus"
+                                      data-testid="sidebar-focus-more-toggle"
+                                      onClick={toggleFocusShowAllRecent}
+                                      className={REVEAL_ROW_CLASS_NAME}
+                                    >
+                                      <ChevronDownIcon
+                                        aria-hidden
+                                        className={cn(
+                                          "size-4 shrink-0",
+                                          canShowLessFocusRecent && "rotate-180",
+                                        )}
+                                      />
+                                      {hiddenRecentFocusCount > 0
+                                        ? gt`${plural(
+                                            { count: hiddenRecentFocusCount },
+                                            {
+                                              one: part`Show ${{ count: hiddenRecentFocusCount }} more`,
+                                              other: part`Show ${{ count: hiddenRecentFocusCount }} more`,
+                                            },
+                                          )}`
+                                        : gt`Show less`}
+                                    </button>
+                                  </li>,
+                                ]
+                              : []),
                             <li
                               key="ct-focus-divider"
                               aria-hidden

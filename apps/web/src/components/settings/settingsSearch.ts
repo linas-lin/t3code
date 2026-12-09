@@ -525,9 +525,17 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "sidebar-focus-top",
-    title: msg("Show active & unread threads at top"),
+    title: msg("Show active & recent threads at top"),
     to: "/settings/threads",
-    searchTerms: [msg("sidebar active unread attention running threads focus top mirror")],
+    searchTerms: [
+      msg("sidebar active recent unread draft plan attention running threads focus top mirror"),
+    ],
+  },
+  {
+    id: "sidebar-focus-recent-window",
+    title: msg("Recent threads window"),
+    to: "/settings/threads",
+    searchTerms: [msg("sidebar active recent window duration minutes hour focus top")],
   },
   {
     id: "snooze-options",
