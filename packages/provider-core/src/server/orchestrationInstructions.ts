@@ -96,6 +96,7 @@ export interface T3AcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
+  readonly hasBrowserTools: boolean;
   readonly toolExposure?: McpToolExposureMode | undefined;
   readonly installedPluginsSummary?: string | undefined;
 }
@@ -112,6 +113,7 @@ export function t3AcpPromptWithInstructions(input: {
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
+    input.previousState.hasBrowserTools === input.state.hasBrowserTools &&
     input.previousState.toolExposure === input.state.toolExposure &&
     input.previousState.installedPluginsSummary === input.state.installedPluginsSummary
   ) {
@@ -124,7 +126,7 @@ export function t3AcpPromptWithInstructions(input: {
       : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
     ...(input.state.hasT3Mcp
       ? [
-          T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
+          ...(input.state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
           T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
           ...(pluginInstructions !== undefined ? [pluginInstructions] : []),
@@ -140,11 +142,13 @@ export function t3AcpPromptWithInstructions(input: {
 
 const orchestrationInstructions = (
   hasDeviceTools: boolean,
+  hasBrowserTools: boolean,
   installedPluginsSummary?: string | undefined,
 ) => {
   const pluginInstructions = buildPluginToolsInstructions(installedPluginsSummary);
   const parts = [
     T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+    ...(hasBrowserTools ? [`\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n`] : []),
     ...(hasDeviceTools ? [`\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n`] : []),
     ...(pluginInstructions !== undefined ? [`\n${pluginInstructions}\n`] : []),
   ];
@@ -160,8 +164,10 @@ export function t3OrchestrationPrompt(input: {
   readonly prompt: string;
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
+  readonly hasBrowserTools: boolean;
   readonly orchestrationDelivered: boolean;
   readonly deviceInstructionsDelivered: boolean;
+  readonly browserInstructionsDelivered: boolean;
   readonly installedPluginsSummary?: string | undefined;
   readonly deliveredPluginsSummary?: string | undefined;
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
@@ -174,16 +180,23 @@ export function t3OrchestrationPrompt(input: {
       ? buildPluginToolsInstructions(input.installedPluginsSummary)
       : undefined;
   const instructions = [
-    !input.orchestrationDelivered
-      ? orchestrationInstructions(input.hasDeviceTools, input.installedPluginsSummary)
-      : [
+    ...(input.orchestrationDelivered
+      ? [
+          input.hasBrowserTools && !input.browserInstructionsDelivered
+            ? T3_CODE_BROWSER_TOOL_INSTRUCTIONS
+            : undefined,
           input.hasDeviceTools && !input.deviceInstructionsDelivered
             ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
             : undefined,
           pluginInstructions,
         ]
-          .filter((part): part is string => part !== undefined)
-          .join("\n\n") || undefined,
+      : [
+          orchestrationInstructions(
+            input.hasDeviceTools,
+            input.hasBrowserTools,
+            input.installedPluginsSummary,
+          ),
+        ]),
     input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
   ].flatMap((part) => (part === undefined ? [] : [part.trim()]));
   return instructions.length === 0
@@ -194,7 +207,10 @@ export function t3OrchestrationPrompt(input: {
 export function t3OrchestrationSystemPrompt(
   hasT3Mcp: boolean,
   hasDeviceTools: boolean,
+  hasBrowserTools: boolean,
   installedPluginsSummary?: string | undefined,
 ): string | undefined {
-  return hasT3Mcp ? orchestrationInstructions(hasDeviceTools, installedPluginsSummary) : undefined;
+  return hasT3Mcp
+    ? orchestrationInstructions(hasDeviceTools, hasBrowserTools, installedPluginsSummary)
+    : undefined;
 }
