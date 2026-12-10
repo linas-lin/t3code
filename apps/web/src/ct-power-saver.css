@@ -68,13 +68,14 @@ html[data-ct-window-inactive="true"] svg[data-icon-name="t3-tree-icon-loading"] 
 }
 
 /* On battery power or while unfocused, disable expensive backdrop-filter blur on persistent chrome
-   and composer surfaces, falling back to high-opacity solid surfaces with the same contrast outline. */
+   and composer surfaces, falling back to 100% opaque surfaces (!important is required to override
+   the inline --glass-opacity style written to <html> by appInit.tsx). */
 html[data-ct-power-saver="true"],
 html.dark[data-ct-power-saver="true"],
 html[data-ct-window-inactive="true"],
 html.dark[data-ct-window-inactive="true"] {
-  --glass-blur: 0px;
-  --glass-opacity: 96%;
+  --glass-blur: 0px !important;
+  --glass-opacity: 100% !important;
 }
 
 html[data-ct-power-saver="true"] [data-slot="composer-shell"]::before,
