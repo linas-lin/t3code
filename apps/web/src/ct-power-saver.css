@@ -28,9 +28,11 @@
   }
 }
 
-/* Cap continuous spinners from 60-120fps down to 12fps stepped rotation. */
-.visible-animate-spin,
-.animate-spin {
+/* Cap continuous spinners from 60-120fps down to 12fps stepped rotation
+   (attribute selectors also cover Tailwind motion-safe:* variants). */
+[class*="visible-animate-spin"],
+[class*="animate-spin"],
+.ct-set-spin {
   animation-timing-function: steps(12, end);
 }
 
@@ -42,16 +44,26 @@
 
 /* Allow status pulses/pings attached to observeVisibleAnimation to pause offscreen,
    while preserving default running behavior for unattached instances. */
-.animate-status-pulse,
-.animate-status-ping {
+[class*="animate-status-pulse"],
+[class*="animate-status-ping"] {
   animation-play-state: var(--visible-animation-state, running);
 }
 
-/* When the window is unfocused (after brief debounce) or hidden, freeze every CSS animation to 0fps
-   so GPU compositor and WindowServer stop receiving idle frames. */
-html[data-ct-window-inactive="true"] *,
-html[data-ct-window-inactive="true"] *::before,
-html[data-ct-window-inactive="true"] *::after {
+/* When the window is unfocused (after brief debounce) or hidden, freeze continuous/looping
+   animations to 0fps without blocking one-shot enter/exit transitions on dialogs or toasts. */
+html[data-ct-window-inactive="true"] [class*="visible-animate-spin"],
+html[data-ct-window-inactive="true"] [class*="animate-spin"],
+html[data-ct-window-inactive="true"] [class*="animate-pulse"],
+html[data-ct-window-inactive="true"] [class*="animate-ping"],
+html[data-ct-window-inactive="true"] [class*="animate-bounce"],
+html[data-ct-window-inactive="true"] [class*="animate-skeleton"],
+html[data-ct-window-inactive="true"] [class*="animate-status-pulse"],
+html[data-ct-window-inactive="true"] [class*="animate-status-ping"],
+html[data-ct-window-inactive="true"] .live-tool-shine,
+html[data-ct-window-inactive="true"] .live-activity-focus,
+html[data-ct-window-inactive="true"] .live-activity-focus-counter,
+html[data-ct-window-inactive="true"] .ct-set-spin,
+html[data-ct-window-inactive="true"] svg[data-icon-name="t3-tree-icon-loading"] {
   animation-play-state: paused !important;
 }
 
