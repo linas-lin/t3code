@@ -1,4 +1,4 @@
-import { secondTick } from "@t3tools/client-runtime/clock";
+import { activeSecondTick } from "./ctPowerSaver";
 
 /**
  * Ref callback that writes `format(Date.now())` into a node and, while `live`,
@@ -13,6 +13,6 @@ export function tickTextContent(format: (nowMs: number) => string, live: boolean
       if (node.textContent !== text) node.textContent = text;
     };
     write();
-    return live ? secondTick.subscribe(write) : undefined;
+    return live ? activeSecondTick.subscribe(write) : undefined;
   };
 }

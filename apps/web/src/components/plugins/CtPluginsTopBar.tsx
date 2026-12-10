@@ -49,7 +49,7 @@ export function CtPluginsTopBar({
     <header
       data-slot="ct-plugins-topbar"
       className={cn(
-        "drag-region relative z-30 flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 border-b border-border/70 bg-background/85 px-2.5 backdrop-blur-xs",
+        "drag-region relative z-30 flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 border-b border-border/70 bg-background/95 px-2.5",
         isElectron && "wco:pr-(--workspace-native-controls-inset)",
         COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
       )}

@@ -7,6 +7,7 @@ import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { memo } from "react";
 
 import { cn } from "~/lib/utils";
+import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { contextMenuSourceOf } from "../../../contextMenuSource";
 import { useUiStateStore } from "../../../uiStateStore";
 import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../../Sidebar.logic";
@@ -17,7 +18,7 @@ const GROUP_DOT_CLASS_NAME = {
   attention: "bg-warning",
   failed: "bg-error",
   unread: "bg-success",
-  working: "bg-info animate-pulse",
+  working: "bg-info motion-safe:animate-status-pulse",
 } as const;
 
 const GROUP_DOT_LABEL = {
@@ -115,7 +116,10 @@ export const SidebarThreadGroupHeader = memo(function SidebarThreadGroupHeader(p
           {props.groupName}
         </span>
         {dot ? (
-          <span className={cn("size-1.5 shrink-0 rounded-full", GROUP_DOT_CLASS_NAME[dot])}>
+          <span
+            ref={dot === "working" ? observeVisibleAnimation : undefined}
+            className={cn("size-1.5 shrink-0 rounded-full", GROUP_DOT_CLASS_NAME[dot])}
+          >
             <span className="sr-only">{m(GROUP_DOT_LABEL[dot])}</span>
           </span>
         ) : null}

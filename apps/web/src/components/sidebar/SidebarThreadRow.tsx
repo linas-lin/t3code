@@ -30,7 +30,8 @@ import {
   workingDurationShownMs,
 } from "@t3tools/client-runtime/state/models";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
+import { toServerClock } from "@t3tools/client-runtime/clock";
+import { activeSecondTick } from "~/lib/ctPowerSaver";
 import {
   AuthOrchestrationOperateScope,
   type ContextMenuSource,
@@ -232,9 +233,9 @@ function WorkingDuration(props: { environmentId: EnvironmentId; startedAt: strin
 function WorkingDurationLabel(props: { environmentId: EnvironmentId; startedMs: number }) {
   const readShownMs = () =>
     workingDurationShownMs(
-      toServerClock(props.environmentId, secondTick.getSnapshot()) - props.startedMs,
+      toServerClock(props.environmentId, activeSecondTick.getSnapshot()) - props.startedMs,
     );
-  const shownMs = useSyncExternalStore(secondTick.subscribe, readShownMs, readShownMs);
+  const shownMs = useSyncExternalStore(activeSecondTick.subscribe, readShownMs, readShownMs);
   const messages = useMessages();
   return <span className="tabular-nums">{formatWorkingDurationLabel(shownMs, messages)}</span>;
 }

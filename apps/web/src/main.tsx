@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 
 import "@fontsource-variable/inter";
 import "./index.css";
+import "./ct-power-saver.css";
 
 import { trackKeyboardLayout } from "./keyboardLayout";
 import { hasCloudPublicConfig, resolveCloudPublicConfig } from "./cloud/publicConfig";
@@ -11,9 +12,14 @@ import { startAppServices } from "./appInit";
 import { AppRoot } from "./AppRoot";
 import { whenLocaleReady } from "./i18n/runtime";
 import { chunkLoadState } from "./lib/chunkReloadGuard";
+import { startPowerSaverController } from "./lib/ctPowerSaver";
 
 const stopTrackingKeyboardLayout = trackKeyboardLayout();
-import.meta.hot?.dispose(stopTrackingKeyboardLayout);
+const stopPowerSaver = startPowerSaverController();
+import.meta.hot?.dispose(() => {
+  stopTrackingKeyboardLayout();
+  stopPowerSaver();
+});
 
 const router = startAppServices();
 

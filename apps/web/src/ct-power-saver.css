@@ -1,0 +1,95 @@
+/* CT Code GPU / WindowServer / battery power-saver overrides.
+   Kept in a standalone stylesheet imported after index.css to minimize upstream merge conflicts. */
+
+@keyframes ct-live-tool-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.52;
+  }
+}
+
+/* Lighter default dark-mode glass blur kernel (reduces GPU readback/blur area >50%). */
+:root.dark {
+  --glass-blur: 10px;
+}
+
+/* Replace main-thread background-position + background-clip:text paint animation on live-tool-shine
+   with compositor-only stepped opacity breathing (~3fps, zero main-thread Paint/Skia raster). */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .live-tool-shine {
+    color: var(--contrast-secondary-label);
+    background-image: none;
+    background-clip: border-box;
+    animation: ct-live-tool-pulse 2s steps(6, end) infinite;
+    animation-play-state: var(--visible-animation-state, paused);
+  }
+}
+
+/* Cap continuous spinners from 60-120fps down to 12fps stepped rotation. */
+.visible-animate-spin,
+.animate-spin {
+  animation-timing-function: steps(12, end);
+}
+
+/* Halve shimmer frame rate (~6.4fps instead of ~13.6fps). */
+.live-activity-focus,
+.live-activity-focus-counter {
+  animation-timing-function: steps(14, end);
+}
+
+/* Allow status pulses/pings attached to observeVisibleAnimation to pause offscreen,
+   while preserving default running behavior for unattached instances. */
+.animate-status-pulse,
+.animate-status-ping {
+  animation-play-state: var(--visible-animation-state, running);
+}
+
+/* When the window is unfocused (after brief debounce) or hidden, freeze every CSS animation to 0fps
+   so GPU compositor and WindowServer stop receiving idle frames. */
+html[data-ct-window-inactive="true"] *,
+html[data-ct-window-inactive="true"] *::before,
+html[data-ct-window-inactive="true"] *::after {
+  animation-play-state: paused !important;
+}
+
+/* On battery power or while unfocused, disable expensive backdrop-filter blur on persistent chrome
+   and composer surfaces, falling back to high-opacity solid surfaces with the same contrast outline. */
+html[data-ct-power-saver="true"],
+html.dark[data-ct-power-saver="true"],
+html[data-ct-window-inactive="true"],
+html.dark[data-ct-window-inactive="true"] {
+  --glass-blur: 0px;
+  --glass-opacity: 96%;
+}
+
+html[data-ct-power-saver="true"] [data-slot="composer-shell"]::before,
+html[data-ct-power-saver="true"] [data-slot="composer-host"]::before,
+html[data-ct-power-saver="true"] [data-slot="composer-host"] > *,
+html[data-ct-power-saver="true"] [data-slot="composer-context-strip"],
+html[data-ct-power-saver="true"] [data-composer-banner-surface]::before,
+html[data-ct-power-saver="true"] .surface-glass,
+html[data-ct-power-saver="true"] [data-slot="ct-plugins-topbar"],
+html[data-ct-window-inactive="true"] [data-slot="composer-shell"]::before,
+html[data-ct-window-inactive="true"] [data-slot="composer-host"]::before,
+html[data-ct-window-inactive="true"] [data-slot="composer-host"] > *,
+html[data-ct-window-inactive="true"] [data-slot="composer-context-strip"],
+html[data-ct-window-inactive="true"] [data-composer-banner-surface]::before,
+html[data-ct-window-inactive="true"] .surface-glass,
+html[data-ct-window-inactive="true"] [data-slot="ct-plugins-topbar"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* On battery power, disable the dual-layer mask-image shimmer overlay (underlying text remains visible). */
+html[data-ct-power-saver="true"] .live-activity-focus,
+html[data-ct-power-saver="true"] .live-activity-focus-counter {
+  animation-play-state: paused !important;
+  will-change: auto !important;
+}
+
+html[data-ct-power-saver="true"] .live-activity-focus {
+  opacity: 0;
+}
