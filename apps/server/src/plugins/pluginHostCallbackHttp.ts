@@ -20,6 +20,7 @@ import {
   type ChatImageAttachment,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
+  type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -88,6 +89,45 @@ function toEpochMillis(value: DateTime.Utc | string | null | undefined): number 
     return Number.isNaN(parsed) ? 0 : parsed;
   }
   return DateTime.toEpochMillis(value);
+}
+
+function summarizeThreadRunState(shell: OrchestrationV2ThreadShell): {
+  readonly status: "working" | "blocked" | "done" | "idle";
+  readonly isRunning: boolean;
+  readonly activeRunId: string | null;
+} {
+  const activeRunId =
+    typeof shell.activeRunId === "string" && shell.activeRunId.length > 0
+      ? shell.activeRunId
+      : null;
+  const isBlocked =
+    (shell.pendingRuntimeRequest != null && shell.pendingRuntimeRequest.blocking !== false) ||
+    shell.blockedOnThreadWait === true ||
+    shell.hasActionableProposedPlan === true ||
+    shell.activityRunStatus === "waiting" ||
+    shell.status === "waiting";
+  const isWorking =
+    activeRunId !== null ||
+    shell.activityRunStatus === "preparing" ||
+    shell.activityRunStatus === "starting" ||
+    shell.activityRunStatus === "running" ||
+    shell.status === "preparing" ||
+    shell.status === "starting" ||
+    shell.status === "running" ||
+    shell.status === "queued" ||
+    (shell.runningSubagentCount ?? 0) > 0 ||
+    (shell.pendingBackgroundTasks?.length ?? 0) > 0;
+
+  if (isBlocked) {
+    return { status: "blocked", isRunning: false, activeRunId };
+  }
+  if (isWorking) {
+    return { status: "working", isRunning: true, activeRunId };
+  }
+  if (shell.status === "completed") {
+    return { status: "done", isRunning: false, activeRunId: null };
+  }
+  return { status: "idle", isRunning: false, activeRunId: null };
 }
 
 function serializeThreadMessage(msg: OrchestrationV2ConversationMessage) {
@@ -1601,10 +1641,15 @@ export const layer = Layer.unwrap(
           serializedMessages = recordsResult.success.messages.map(serializeThreadMessage);
         }
 
+        const runState = summarizeThreadRunState(shell);
+
         return jsonNoStore({
           threadId: shell.id,
           projectId: shell.projectId,
           title: shell.title,
+          status: runState.status,
+          isRunning: runState.isRunning,
+          activeRunId: runState.activeRunId,
           worktreePath: shell.worktreePath ?? null,
           branch: shell.branch ?? null,
           ...(shell.createdAt !== undefined ? { createdAt: toIsoString(shell.createdAt) } : {}),

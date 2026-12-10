@@ -1046,6 +1046,9 @@ describe("pluginHostCallbackHttp", () => {
             threadId: "thread-wait-1",
             projectId: "proj-1",
             title: "Wait Thread",
+            status: "idle",
+            isRunning: false,
+            activeRunId: null,
             worktreePath: "/tmp/alpha/.worktrees/wt-wait",
             branch: "feat/wait",
           });
@@ -2059,7 +2062,46 @@ describe("pluginHostCallbackHttp", () => {
             const detailBody = (await detailRes.json()) as Record<string, unknown>;
             expect(detailBody.threadId).toBe("t-old");
             expect(detailBody.createdAt).toBe("2026-11-26T00:00:00.000Z");
+            expect(detailBody.status).toBe("idle");
+            expect(detailBody.isRunning).toBe(false);
+            expect(detailBody.activeRunId).toBeNull();
             expect("messages" in detailBody).toBe(false);
+
+            // Active run & subagent/background task state reports status="working" and isRunning=true
+            const existingOldShell = harness.state.threadShells.get(ThreadId.make("t-old"))!;
+            harness.state.threadShells.set(ThreadId.make("t-old"), {
+              ...existingOldShell,
+              activeRunId: RunId.make("run-active-1"),
+              status: "running",
+            });
+            const runningRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads/t-old", { headers }),
+            );
+            expect(runningRes.status).toBe(200);
+            expect(await runningRes.json()).toMatchObject({
+              threadId: "t-old",
+              status: "working",
+              isRunning: true,
+              activeRunId: "run-active-1",
+            });
+
+            // Waiting / pending approval reports status="blocked"
+            harness.state.threadShells.set(ThreadId.make("t-old"), {
+              ...existingOldShell,
+              activeRunId: RunId.make("run-active-1"),
+              status: "waiting",
+            });
+            const blockedRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads/t-old", { headers }),
+            );
+            expect(blockedRes.status).toBe(200);
+            expect(await blockedRes.json()).toMatchObject({
+              threadId: "t-old",
+              status: "blocked",
+              isRunning: false,
+              activeRunId: "run-active-1",
+            });
+            harness.state.threadShells.set(ThreadId.make("t-old"), existingOldShell);
 
             // GET /threads/:threadId?include=messages -> includes messages
             const withMsgsRes = await handler(
