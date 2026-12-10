@@ -399,6 +399,14 @@ export interface PluginHostThread {
   readonly updatedAt?: string | undefined;
 }
 
+export interface PluginHostAttachmentCapabilities {
+  readonly images: boolean;
+  readonly files: boolean;
+  readonly maxImageBytes?: number | undefined;
+  readonly maxFileBytes?: number | undefined;
+  readonly maxAttachments?: number | undefined;
+}
+
 export interface PluginHostWorkspaceSnapshot {
   readonly defaultProjectId?: string | undefined;
   readonly boundWorkspaceRoot?: string | undefined;
@@ -408,6 +416,13 @@ export interface PluginHostWorkspaceSnapshot {
     readonly available: boolean;
     readonly label?: string | undefined;
   };
+  readonly attachments?: PluginHostAttachmentCapabilities | undefined;
+}
+
+export interface PluginThreadAttachmentInput {
+  readonly file: File;
+  readonly name?: string | undefined;
+  readonly mimeType?: string | undefined;
 }
 
 export interface PluginModelSelectionInput {
@@ -432,6 +447,7 @@ export interface PluginStartThreadRequest {
     | undefined;
   readonly title: string;
   readonly prompt: string;
+  readonly attachments?: ReadonlyArray<PluginThreadAttachmentInput> | undefined;
   readonly modelSelection?: PluginModelSelectionInput | undefined;
   readonly interactionMode?: "default" | "plan" | undefined;
   readonly focus?: boolean | undefined;
@@ -454,6 +470,7 @@ export interface PluginSendThreadRequest {
   readonly threadId: string;
   readonly environmentId?: string | undefined;
   readonly prompt: string;
+  readonly attachments?: ReadonlyArray<PluginThreadAttachmentInput> | undefined;
   readonly title?: string | undefined;
   readonly focus?: boolean | undefined;
   readonly skipPersonalContext?: boolean | undefined;

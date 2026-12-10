@@ -33,7 +33,11 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useProjects, useThreadShells, waitForProject } from "~/state/entities";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { projectEnvironment } from "~/state/projects";
-import { primaryServerConfigAtom, primaryServerProvidersAtom } from "~/state/server";
+import {
+  environmentServerConfigsAtom,
+  primaryServerConfigAtom,
+  primaryServerProvidersAtom,
+} from "~/state/server";
 import { threadEnvironment, threadFamilies } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
@@ -51,10 +55,16 @@ import {
   type PluginStoreState,
 } from "./pluginStore";
 import {
+  cleanupPendingPluginAttachments,
+  resolvePluginAttachmentCapabilities,
+  uploadPluginThreadAttachments,
+} from "./pluginThreadAttachments";
+import {
   CT_PLUGIN_API_VERSION,
   type CtPluginHostSdk,
   type PluginAvailabilityInfo,
   type PluginHeaderInset,
+  type PluginHostAttachmentCapabilities,
   type PluginHostMcpServerSummary,
   type PluginHostModel,
   type PluginHostModelOption,
@@ -266,6 +276,7 @@ function buildPluginHostWorkspaceSnapshot(
   providers: ReadonlyArray<ServerProvider>,
   projects: ReadonlyArray<EnvironmentProject>,
   editor: { readonly available: boolean; readonly label?: string | undefined },
+  attachments?: PluginHostAttachmentCapabilities | undefined,
 ): PluginHostWorkspaceSnapshot {
   const visibleProviders = providers.filter(
     (provider) =>
@@ -360,6 +371,7 @@ function buildPluginHostWorkspaceSnapshot(
       available: editor.available,
       ...(editor.available && editor.label ? { label: editor.label } : {}),
     },
+    ...(attachments ? { attachments } : {}),
   };
 }
 
@@ -1280,6 +1292,14 @@ export function useSyncPluginHostBridge(options: {
         const threadId = newThreadId();
         const createdAt = new Date().toISOString();
 
+        const attachmentCaps = resolvePluginAttachmentCapabilities(primaryServerConfig);
+        const { attachments: uploadedAttachments, uploadedIds } =
+          await uploadPluginThreadAttachments({
+            environmentId: primaryEnvironmentId,
+            attachments: req.attachments,
+            maxFileBytes: attachmentCaps.maxFileBytes,
+          });
+
         const result = await startTurn({
           environmentId: primaryEnvironmentId,
           input: {
@@ -1291,7 +1311,7 @@ export function useSyncPluginHostBridge(options: {
               ),
               role: "user",
               text: req.prompt,
-              attachments: [],
+              attachments: [...uploadedAttachments],
             },
             modelSelection,
             runtimeMode,
@@ -1324,6 +1344,7 @@ export function useSyncPluginHostBridge(options: {
           },
         });
         if (result._tag === "Failure") {
+          cleanupPendingPluginAttachments(primaryEnvironmentId, uploadedIds);
           throw squashAtomCommandFailure(result);
         }
 
@@ -1372,6 +1393,15 @@ export function useSyncPluginHostBridge(options: {
           throw new Error(gt`Target thread was not found.`);
         }
         const createdAt = new Date().toISOString();
+        const targetServerConfig =
+          appAtomRegistry.get(environmentServerConfigsAtom).get(envId) ?? primaryServerConfig;
+        const attachmentCaps = resolvePluginAttachmentCapabilities(targetServerConfig);
+        const { attachments: uploadedAttachments, uploadedIds } =
+          await uploadPluginThreadAttachments({
+            environmentId: envId,
+            attachments: req.attachments,
+            maxFileBytes: attachmentCaps.maxFileBytes,
+          });
         const result = await startTurn({
           environmentId: envId,
           input: {
@@ -1380,7 +1410,7 @@ export function useSyncPluginHostBridge(options: {
               messageId: buildPluginThreadMessageId(sendOptions?.pluginId, req.skipPersonalContext),
               role: "user",
               text: req.prompt,
-              attachments: [],
+              attachments: [...uploadedAttachments],
             },
             modelSelection: existing.modelSelection,
             runtimeMode: existing.runtimeMode,
@@ -1389,6 +1419,7 @@ export function useSyncPluginHostBridge(options: {
           },
         });
         if (result._tag === "Failure") {
+          cleanupPendingPluginAttachments(envId, uploadedIds);
           throw squashAtomCommandFailure(result);
         }
         const nextTitle = req.title?.trim();
@@ -1729,12 +1760,25 @@ export function useSyncPluginHostBridge(options: {
         project.environmentId === primaryEnvironmentId && !project.archivedAt && !project.isScratch,
     );
     syncPluginWorkspaceSnapshot(
-      buildPluginHostWorkspaceSnapshot(providers, activeEnvProjects, {
-        available: editorAvailable,
-        ...(editorLabel ? { label: editorLabel } : {}),
-      }),
+      buildPluginHostWorkspaceSnapshot(
+        providers,
+        activeEnvProjects,
+        {
+          available: editorAvailable,
+          ...(editorLabel ? { label: editorLabel } : {}),
+        },
+        resolvePluginAttachmentCapabilities(primaryServerConfig),
+      ),
     );
-  }, [enabled, providers, allProjects, primaryEnvironmentId, editorAvailable, editorLabel]);
+  }, [
+    enabled,
+    providers,
+    allProjects,
+    primaryEnvironmentId,
+    primaryServerConfig,
+    editorAvailable,
+    editorLabel,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes credential-free global MCP server summaries to subscribed plugins
   useEffect(() => {
