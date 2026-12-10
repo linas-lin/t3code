@@ -61,6 +61,15 @@ const CAPABILITY_FORWARD_TIMEOUT_MS = 60_000;
 const DEFAULT_LIST_THREADS_LIMIT = 50;
 const MAX_LIST_THREADS_LIMIT = 200;
 
+// Providers without native JSON schema flags (e.g. ACP) validate raw text replies
+// against TranscriptionPostProcessingOutput ({ transcription: string }).
+const PLUGIN_TEXT_GENERATION_ENVELOPE_INSTRUCTION =
+  'Return only a JSON object with a single "transcription" string containing your full response to the prompt above (with newlines JSON-escaped as \\n). This JSON envelope overrides any plain-text or no-wrapper output-format instructions above; keep the requested content format inside the "transcription" string value. Do not include Markdown fences or commentary outside the JSON object.';
+
+function wrapPluginTextGenerationPrompt(prompt: string): string {
+  return `${prompt.trimEnd()}\n\n${PLUGIN_TEXT_GENERATION_ENVELOPE_INSTRUCTION}`;
+}
+
 function parseQueryParams(request: HttpServerRequest.HttpServerRequest): URLSearchParams {
   const { queryString } = extractRawPathnameAndQuery(request);
   return new URLSearchParams(queryString.startsWith("?") ? queryString.slice(1) : queryString);
@@ -1834,12 +1843,13 @@ export const layer = Layer.unwrap(
         const modelUsed = `${modelSelection.instanceId}/${modelSelection.model}`;
         const operation = typeof body.operation === "string" ? body.operation : undefined;
 
+        const wrappedPrompt = wrapPluginTextGenerationPrompt(body.prompt as string);
         const generatedResult = yield* Effect.scoped(
           Effect.gen(function* () {
             const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-plugin-textgen-" });
             return yield* textGeneration.value.generateTranscriptionPostProcessing({
               cwd,
-              prompt: body.prompt as string,
+              prompt: wrappedPrompt,
               modelSelection,
             });
           }),

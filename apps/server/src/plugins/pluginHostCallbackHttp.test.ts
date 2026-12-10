@@ -2192,7 +2192,8 @@ describe("pluginHostCallbackHttp", () => {
           const mockTextGenLayer = Layer.mock(TextGeneration.TextGeneration)({
             generateTranscriptionPostProcessing: (input) => {
               calls.push(input);
-              if (input.prompt === "trigger-error") {
+              const originalPrompt = input.prompt.split("\n\n")[0] ?? input.prompt;
+              if (originalPrompt === "trigger-error") {
                 return Effect.fail(
                   new TextGenerationError({
                     operation: "generateTranscriptionPostProcessing",
@@ -2201,7 +2202,7 @@ describe("pluginHostCallbackHttp", () => {
                 );
               }
               return Effect.succeed({
-                transcription: `Generated:${input.prompt}:${input.modelSelection.model}`,
+                transcription: `Generated:${originalPrompt}:${input.modelSelection.model}`,
               });
             },
           });
@@ -2241,6 +2242,8 @@ describe("pluginHostCallbackHttp", () => {
               modelUsed: "codex/gpt-6-astra",
             });
             expect(calls[0]?.cwd).toContain("t3-plugin-textgen-");
+            expect(calls[0]?.prompt).toContain("Hello");
+            expect(calls[0]?.prompt).toContain('"transcription"');
 
             // Explicit modelSelection override
             const explicitRes = await handler(
