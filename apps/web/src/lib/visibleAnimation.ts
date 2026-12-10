@@ -1,5 +1,3 @@
-import { isWindowActiveForEffects, subscribeWindowActiveForEffects } from "./ctPowerSaver";
-
 interface ObservedAnimation {
   element: HTMLElement | SVGElement;
   intersecting: boolean;
@@ -8,14 +6,10 @@ interface ObservedAnimation {
 const animations = new Map<Element, ObservedAnimation>();
 let observer: IntersectionObserver | null = null;
 let reducedMotion: MediaQueryList | null = null;
-let unsubscribeWindowActive: (() => void) | null = null;
 
 function updateAnimation(animation: ObservedAnimation) {
   const running =
-    animation.intersecting &&
-    document.visibilityState === "visible" &&
-    isWindowActiveForEffects() &&
-    !reducedMotion?.matches;
+    animation.intersecting && document.visibilityState === "visible" && !reducedMotion?.matches;
   animation.element.style.setProperty("--visible-animation-state", running ? "running" : "paused");
   animation.element.style.setProperty(
     "--visible-animation-will-change",
@@ -37,7 +31,6 @@ export function observeVisibleAnimation(element: HTMLElement | SVGElement | null
     reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     reducedMotion.addEventListener("change", updateAnimations);
     document.addEventListener("visibilitychange", updateAnimations);
-    unsubscribeWindowActive = subscribeWindowActiveForEffects(updateAnimations);
     observer = new IntersectionObserver((entries, source) => {
       if (source !== observer) return;
       for (const entry of entries) {
@@ -65,8 +58,6 @@ export function observeVisibleAnimation(element: HTMLElement | SVGElement | null
       reducedMotion?.removeEventListener("change", updateAnimations);
       reducedMotion = null;
       document.removeEventListener("visibilitychange", updateAnimations);
-      unsubscribeWindowActive?.();
-      unsubscribeWindowActive = null;
     }
   };
 }
