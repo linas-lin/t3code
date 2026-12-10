@@ -104,7 +104,7 @@ function makeManager(input?: { serverSettings?: Parameters<typeof ServerSettings
       runForThread: () => Effect.succeed({ status: "no-script" as const }),
     }),
     Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
-      resolveLink: () => undefined,
+      resolveLink: () => Effect.undefined,
     }),
     layerServerSettings,
   ).pipe(
