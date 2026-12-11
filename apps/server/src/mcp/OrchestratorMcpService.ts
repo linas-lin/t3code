@@ -1,4 +1,4 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- writes request_secret file delivery payloads with 0o600 permissions outside Effect FileSystem.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- canonicalizes requested worktreePath against git worktree paths without expanding OrchestratorMcpService.layer requirements.
 import * as NodeFSP from "node:fs/promises";
 import {
   CommandId,
