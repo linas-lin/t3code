@@ -13,7 +13,6 @@ import {
   MessageId,
   ProviderInstanceId,
   ThreadId,
-  toThreadGroupTag,
   type ModelSelection,
   type RuntimeMode,
   type ServerProvider,
@@ -22,6 +21,7 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 import { msg, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef } from "react";
 
+import { resolveNativeThreadGroup } from "~/components/sidebar/threadGrouping";
 import { useDiffPanelStore } from "~/diffPanelStore";
 import { editorLabelForPlatform } from "~/editorLabels";
 import { useOpenInPreferredEditor, usePreferredEditor } from "~/editorPreferences";
@@ -1157,7 +1157,9 @@ export function useSyncPluginHostBridge(options: {
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
-  const setThreadTag = useOrchestrationCommand(threadEnvironment.setTag, { reportFailure: false });
+  const setThreadGroup = useOrchestrationCommand(threadEnvironment.setGroup, {
+    reportFailure: false,
+  });
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
   const updateProject = useOrchestrationCommand(projectEnvironment.update, {
     reportFailure: false,
@@ -1348,14 +1350,16 @@ export function useSyncPluginHostBridge(options: {
           throw squashAtomCommandFailure(result);
         }
 
-        const groupTag = req.group?.trim() ? toThreadGroupTag(req.group.trim()) : null;
-        if (groupTag !== null) {
-          void setThreadTag({
+        const resolvedGroup = req.group?.trim()
+          ? resolveNativeThreadGroup(req.group.trim(), allThreadShells)
+          : null;
+        if (resolvedGroup !== null) {
+          void setThreadGroup({
             environmentId: primaryEnvironmentId,
             input: {
               threadId,
-              tag: groupTag,
-              tagged: true,
+              group: resolvedGroup,
+              expectedGroup: null,
             },
           });
         }

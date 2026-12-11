@@ -11,6 +11,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import { deterministicCtThreadGroupId, SCHEDULED_TASK_GROUP_NAME } from "../ctThreadGroups.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 
@@ -20,15 +21,14 @@ const threadShell = (
 ) => ({ projectId, archivedAt: null, deletedAt: null, ...state }) as never;
 
 it.effect(
-  "scheduled tasks tag newly created threads with the default scheduled group across thread modes",
+  "scheduled tasks assign newly created threads to the default native scheduled group across thread modes",
   () =>
     Effect.gen(function* () {
       const dispatched = yield* Ref.make<
         Array<{
           readonly type: string;
           readonly threadId?: string;
-          readonly tag?: string;
-          readonly tagged?: boolean;
+          readonly group?: { readonly id: string; readonly name: string } | null;
         }>
       >([]);
       const launchCount = yield* Ref.make(0);
@@ -55,12 +55,11 @@ it.effect(
               dispatch: (command) =>
                 Ref.update(dispatched, (all) => [
                   ...all,
-                  command.type === "thread.tag.set"
+                  command.type === "thread.group.set"
                     ? {
                         type: command.type,
                         threadId: command.threadId,
-                        tag: command.tag,
-                        tagged: command.tagged,
+                        group: command.group,
                       }
                     : { type: command.type },
                 ]).pipe(Effect.as({} as never)),
@@ -81,8 +80,7 @@ it.effect(
         const expectedDispatches: Array<{
           readonly type: string;
           readonly threadId: string;
-          readonly tag: string;
-          readonly tagged: boolean;
+          readonly group: { readonly id: string; readonly name: string };
         }> = [];
 
         for (const [index, threadMode] of modes.entries()) {
@@ -109,10 +107,12 @@ it.effect(
             threadMode === "new_thread" ? null : expectedThreadId,
           );
           expectedDispatches.push({
-            type: "thread.tag.set",
+            type: "thread.group.set",
             threadId: expectedThreadId,
-            tag: "group:定时任务",
-            tagged: true,
+            group: {
+              id: deterministicCtThreadGroupId(SCHEDULED_TASK_GROUP_NAME),
+              name: SCHEDULED_TASK_GROUP_NAME,
+            },
           });
 
           // Subsequent runs on a bound thread reuse it without re-dispatching the group tag.

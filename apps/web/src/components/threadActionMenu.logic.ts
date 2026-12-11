@@ -8,9 +8,6 @@ export type ThreadActionMenuId =
   | "find"
   | "popout"
   | "new-thread-on-branch"
-  | `group:set:${string}`
-  | "group:new"
-  | "group:clear"
   | "turn-into-project"
   | "project-settings"
   | "pin"
@@ -118,11 +115,6 @@ export interface ThreadActionMenuState {
   /** The groups this thread can join. */
   readonly groups?: ReadonlyArray<ThreadGroup>;
   readonly branch: string | null;
-  readonly threadGroup?: {
-    readonly currentGroup: string | null;
-    readonly availableGroups: ReadonlyArray<string>;
-    readonly suggestedGroup: string | null;
-  } | null;
   readonly isPinned: boolean;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
@@ -370,57 +362,6 @@ function lockForReadOnly(
   });
 }
 
-function buildCtThreadGroupMenuItems(
-  threadGroup: NonNullable<ThreadActionMenuState["threadGroup"]>,
-  resolve: MessageResolver,
-  includeIcons: boolean,
-): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
-  return [
-    {
-      id: "group",
-      label: threadGroup.currentGroup
-        ? resolve(msg`Group (${{ group: threadGroup.currentGroup }})`)
-        : resolve(msg("Move to group")),
-      ...(includeIcons ? { icon: "folder" } : {}),
-      children: [
-        ...threadGroup.availableGroups.map((groupName) => ({
-          id: `group:set:${groupName}` as const,
-          label: groupName,
-          checked: threadGroup.currentGroup === groupName,
-        })),
-        ...(threadGroup.suggestedGroup &&
-        !threadGroup.availableGroups.includes(threadGroup.suggestedGroup)
-          ? [
-              {
-                id: `group:set:${threadGroup.suggestedGroup}` as const,
-                label: resolve(msg`Create "${{ group: threadGroup.suggestedGroup }}"`),
-                ...(includeIcons ? { icon: "folder-plus" } : {}),
-                separatorBefore: threadGroup.availableGroups.length > 0,
-              },
-            ]
-          : []),
-        {
-          id: "group:new" as const,
-          label: resolve(msg("New group…")),
-          ...(includeIcons ? { icon: "folder-plus" } : {}),
-          separatorBefore:
-            threadGroup.availableGroups.length > 0 || Boolean(threadGroup.suggestedGroup),
-        },
-        ...(threadGroup.currentGroup !== null
-          ? [
-              {
-                id: "group:clear" as const,
-                label: resolve(msg("Remove from group")),
-                ...(includeIcons ? { icon: "folder-minus" } : {}),
-                separatorBefore: true,
-              },
-            ]
-          : []),
-      ],
-    },
-  ];
-}
-
 /**
  * The sidebar row menu: text only, in four groups (status, edit and organize, transfer and copy,
  * remove). Header-only actions such as New thread on branch and Auto-settle stay in the thread
@@ -545,7 +486,6 @@ export function buildSidebarThreadMenuItems(
         },
         organize,
       ),
-      ...(state.threadGroup ? buildCtThreadGroupMenuItems(state.threadGroup, resolve, false) : []),
     ],
     [
       ...(state.canPopout
@@ -622,7 +562,6 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
-    ...(state.threadGroup ? buildCtThreadGroupMenuItems(state.threadGroup, resolve, true) : []),
     ...(state.supports.pinning
       ? [
           state.isPinned

@@ -667,14 +667,16 @@ describe("pluginHostCallbackHttp", () => {
           expect(savedAttachment.name).toBe("screen.png");
           expect(savedAttachment.mimeType).toBe("image/png");
 
-          // Verify groupTag dispatched
+          // Verify groupTag dispatched as native ThreadGroup
           expect(harness.state.dispatchedCommands).toEqual([
             {
-              type: "thread.tag.set",
+              type: "thread.group.set",
               commandId: `${created.commandId}:group`,
               threadId: created.threadId,
-              tag: "group:Slack",
-              tagged: true,
+              group: {
+                id: expect.stringMatching(/^ct-group-[0-9a-f]{16}$/),
+                name: "Slack",
+              },
             },
           ]);
 

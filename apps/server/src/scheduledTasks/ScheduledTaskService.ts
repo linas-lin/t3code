@@ -4,11 +4,9 @@ import {
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ProjectId,
   ScheduledTask,
-  SCHEDULED_TASK_GROUP_NAME,
   ScheduledTaskError,
   ScheduledTaskId,
   ThreadId,
-  toThreadGroupTag,
   ScheduledTaskWebhookDeliveryId,
   type ScheduledTaskDeleteInput,
   type ScheduledTaskDeleteResult,
@@ -53,6 +51,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { resolveAndApplyThreadGroup, SCHEDULED_TASK_GROUP_NAME } from "../ctThreadGroups.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
@@ -1382,30 +1381,23 @@ export const layer = Layer.effect(
                   Effect.map((launched) => launched.threadId),
                   Effect.tap((threadId) =>
                     Effect.gen(function* () {
-                      const scheduledGroupTag = toThreadGroupTag(SCHEDULED_TASK_GROUP_NAME);
-                      if (scheduledGroupTag !== null) {
-                        yield* threadManagement
-                          .dispatch({
-                            type: "thread.tag.set",
-                            commandId: CommandId.make(`${commandId}:scheduled-group`),
-                            threadId,
-                            tag: scheduledGroupTag,
-                            tagged: true,
-                          })
-                          .pipe(
-                            Effect.asVoid,
-                            Effect.catchCause((tagCause) =>
-                              Effect.logWarning(
-                                "Failed to tag scheduled task thread with default group",
-                                {
-                                  taskId: active.id,
-                                  threadId,
-                                  error: errorMessage(tagCause),
-                                },
-                              ),
-                            ),
-                          );
-                      }
+                      yield* resolveAndApplyThreadGroup(threadManagement, {
+                        commandId: CommandId.make(`${commandId}:scheduled-group`),
+                        threadId,
+                        groupName: SCHEDULED_TASK_GROUP_NAME,
+                      }).pipe(
+                        Effect.asVoid,
+                        Effect.catchCause((tagCause) =>
+                          Effect.logWarning(
+                            "Failed to assign scheduled task thread to default group",
+                            {
+                              taskId: active.id,
+                              threadId,
+                              error: errorMessage(tagCause),
+                            },
+                          ),
+                        ),
+                      );
                       if (threadMode !== "new_thread") {
                         yield* bindThread(active, threadId);
                       }

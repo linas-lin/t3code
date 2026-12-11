@@ -15,7 +15,6 @@ import {
 function makeUiState(overrides: Partial<UiState> = {}): UiState {
   return {
     projectExpandedById: {},
-    threadGroupExpandedByKey: {},
     projectOrder: [],
     sidebarProjectScopeKeys: [],
     threadLastVisitedAtById: {},
@@ -82,7 +81,6 @@ describe("parsePersistedState", () => {
       projectExpandedById: {
         logical: false,
       },
-      threadGroupExpandedByKey: {},
       projectOrder: ["physical-b", "physical-a"],
       threadLastVisitedAtById: {
         "environment:thread-1": "2026-02-25T12:35:00.000Z",
@@ -148,7 +146,6 @@ describe("uiStateStore persistence", () => {
       projectExpandedById: {
         logical: false,
       },
-      threadGroupExpandedByKey: {},
       projectOrder: ["physical-b", "physical-a"],
       threadLastVisitedAtById: {
         "environment:thread-1": "2026-02-25T12:35:00.000Z",

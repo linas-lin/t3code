@@ -33,7 +33,6 @@ import {
   type ScopedThreadRef,
   type ThreadContextRecord,
   type ThreadId,
-  toThreadGroupTag,
   ProviderInteractionMode,
   RuntimeMode,
 } from "@t3tools/contracts";
@@ -78,7 +77,6 @@ import { newMessageId, newThreadId } from "~/lib/utils";
 import { planAdvanceToNextThread } from "../../advanceToNextThread";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
-import { useDraftThreadGroupStore } from "../sidebar/threadGrouping";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import {
   beginBackgroundDraftSubmissionByRef,
@@ -413,9 +411,6 @@ export function useComposerSend(input: ComposerSendInput) {
   const navigate = useNavigate();
   const clientSettingsHydrated = useClientSettingsHydrated();
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
-    reportFailure: false,
-  });
-  const setThreadTag = useOrchestrationCommand(threadEnvironment.setTag, {
     reportFailure: false,
   });
   const uploadThreadFeedback = useOrchestrationCommand(threadEnvironment.uploadFeedback, {
@@ -1660,9 +1655,6 @@ export function useComposerSend(input: ComposerSendInput) {
             draftId === null ? null : useComposerDraftStore.getState().getDraftSession(draftId),
           )
         : null;
-      const draftGroupName = isLocalDraftThread
-        ? useDraftThreadGroupStore.getState().getDraftGroupName(draftId)
-        : null;
       if (backgroundThreadRef) beginBackgroundDraftSubmissionByRef(backgroundThreadRef);
       const startPromise = startThreadTurn({
         environmentId,
@@ -1732,20 +1724,6 @@ export function useComposerSend(input: ComposerSendInput) {
             scopeThreadRef(environmentId, threadIdForSend),
             checkoutPullRequestUrl,
           );
-        }
-        if (draftGroupName) {
-          useDraftThreadGroupStore.getState().consumeDraftGroupName(draftId);
-          const groupTag = toThreadGroupTag(draftGroupName);
-          if (groupTag !== null) {
-            void setThreadTag({
-              environmentId,
-              input: {
-                threadId: threadIdForSend,
-                tag: groupTag,
-                tagged: true,
-              },
-            });
-          }
         }
         setKeepFullHistory(routeThreadKey, false);
         if (freshArm !== undefined) disarmFreshSession(routeThreadKey, freshArm);

@@ -16,7 +16,6 @@ import {
   RunId,
   RuntimeMode,
   ThreadId,
-  toThreadGroupTag,
   type ChatImageAttachment,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
@@ -38,6 +37,7 @@ import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts
 import * as ServerConfig from "../config.ts";
 import { ProjectionStoreThreadNotFoundError } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import { resolveAndApplyThreadGroup } from "../ctThreadGroups.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -959,18 +959,11 @@ export const layer = Layer.unwrap(
 
         const launchedThreadId = launchResult.success.threadId;
         if (body.groupTag !== undefined && body.groupTag.trim().length > 0) {
-          const normalizedTag = toThreadGroupTag(body.groupTag);
-          if (normalizedTag !== null) {
-            yield* threadManagement
-              .dispatch({
-                type: "thread.tag.set",
-                commandId: CommandId.make(`${commandId}:group`),
-                threadId: launchedThreadId,
-                tag: normalizedTag,
-                tagged: true,
-              })
-              .pipe(Effect.ignore);
-          }
+          yield* resolveAndApplyThreadGroup(threadManagement, {
+            commandId: CommandId.make(`${commandId}:group`),
+            threadId: launchedThreadId,
+            groupName: body.groupTag,
+          }).pipe(Effect.ignore);
         }
 
         const launchedShell = yield* threadManagement

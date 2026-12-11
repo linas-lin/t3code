@@ -1,7 +1,6 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ContextMenuSource } from "@t3tools/contracts";
-import { useDroppable } from "@dnd-kit/core";
 import { ChevronDownIcon, FolderIcon, FolderOpenIcon, SquarePenIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { memo } from "react";
@@ -27,24 +26,21 @@ const GROUP_DOT_LABEL = {
   working: msg({ context: "thread group status, read after its name" })`, working`,
 } as const;
 
-export const SidebarThreadGroupHeader = memo(function SidebarThreadGroupHeader(props: {
+export const ProjectFolderThreadGroupHeader = memo(function ProjectFolderThreadGroupHeader(props: {
   readonly projectKey: string;
   readonly groupName: string;
   readonly rowId: string;
-  readonly dropId: string;
-  readonly nested?: boolean;
+  readonly parentRowId: string;
   readonly collapsed: boolean;
   readonly containsActiveThread?: boolean;
   readonly totalCount: number;
   readonly hiddenThreads: readonly EnvironmentThreadShell[];
-  readonly isDropTarget?: boolean;
   readonly onToggle: () => void;
   readonly onNewThread: () => void;
   readonly onContextMenu: (position: { x: number; y: number }, source: ContextMenuSource) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { setNodeRef, isOver } = useDroppable({ id: props.dropId });
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const dot = props.collapsed
     ? resolveSidebarFolderDot(
@@ -59,23 +55,19 @@ export const SidebarThreadGroupHeader = memo(function SidebarThreadGroupHeader(p
         })),
       )
     : null;
-  const highlighted = isOver || props.isDropTarget === true;
   const showActiveBadge = props.collapsed && props.containsActiveThread === true;
 
   return (
     <li
-      ref={setNodeRef}
       data-testid="sidebar-thread-group"
       data-thread-group-name={props.groupName}
       data-thread-group-project={props.projectKey}
-      className={cn(
-        "group/thread-group relative list-none",
-        props.nested ? "mt-0.5 pl-3" : "mt-1.5 first:mt-0",
-      )}
+      className="group/thread-group relative mt-0.5 list-none pl-3"
     >
       <button
         type="button"
         data-sidebar-row={props.rowId}
+        data-sidebar-parent={props.parentRowId}
         aria-expanded={!props.collapsed}
         onClick={props.onToggle}
         onContextMenu={(event) => {
@@ -86,7 +78,6 @@ export const SidebarThreadGroupHeader = memo(function SidebarThreadGroupHeader(p
           "relative flex h-7 w-full cursor-pointer items-center gap-2 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           showActiveBadge &&
             "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70",
-          highlighted && "bg-sidebar-row-hover ring-1 ring-inset ring-primary/60",
         )}
       >
         {showActiveBadge ? (
@@ -154,34 +145,6 @@ export const SidebarThreadGroupHeader = memo(function SidebarThreadGroupHeader(p
           </TooltipPopup>
         </Tooltip>
       </span>
-    </li>
-  );
-});
-
-export const SidebarUngroupedDropZone = memo(function SidebarUngroupedDropZone(props: {
-  readonly dropId: string;
-  readonly visible: boolean;
-  readonly nested?: boolean;
-}) {
-  const gt = useGT();
-  const { setNodeRef, isOver } = useDroppable({ id: props.dropId });
-  if (!props.visible) return null;
-  return (
-    <li
-      ref={setNodeRef}
-      data-testid="sidebar-ungrouped-drop-zone"
-      className={cn("mt-1 list-none", props.nested ? "pl-3" : undefined)}
-    >
-      <div
-        className={cn(
-          "flex h-7 items-center rounded-(--control-radius) border border-dashed px-(--sidebar-row-content-inset) text-xs transition-colors",
-          isOver
-            ? "border-primary bg-primary/10 text-sidebar-foreground"
-            : "border-sidebar-border/70 text-sidebar-muted-foreground",
-        )}
-      >
-        {gt`Drop here to remove from group`}
-      </div>
     </li>
   );
 });
