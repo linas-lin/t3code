@@ -7,11 +7,15 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 
 import type * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import type * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
+import type * as ServerSettings from "./serverSettings.ts";
 
 export const SCHEDULED_TASK_GROUP_NAME = "定时任务";
+const CT_THREAD_GROUPS_ENABLED_MARKER = "ct-thread-groups-enabled-v1";
 
 const LEGACY_THREAD_GROUP_TAG_PREFIX = "group:";
 const MAX_THREAD_GROUP_NAME_LENGTH = 80;
@@ -256,4 +260,114 @@ export const migrateLegacyGroupTagsToNativeGroups = Effect.fn(
     yield* Effect.logInfo("Migrated legacy CT group tags to native thread groups", summary);
   }
   return summary;
+});
+
+type StartupServerSettings = Pick<
+  ServerSettings.ServerSettingsService["Service"],
+  "getSettings"
+> & {
+  readonly updateSettings?: ServerSettings.ServerSettingsService["Service"]["updateSettings"];
+};
+
+export interface CtThreadGroupsStartupSummary extends LegacyGroupTagMigrationSummary {
+  readonly autoEnabledThreadGroups: boolean;
+  readonly skippedBecauseDisabled: boolean;
+}
+
+const writeMarkerFile = Effect.fn("ctThreadGroups.writeMarkerFile")(function* (
+  fs: FileSystem.FileSystem,
+  stateDir: string,
+  markerPath: string,
+) {
+  yield* fs.makeDirectory(stateDir, { recursive: true }).pipe(
+    Effect.andThen(fs.writeFileString(markerPath, "1\n")),
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Failed to write CT thread groups initialization marker", {
+        markerPath,
+        cause: Cause.pretty(cause),
+      }),
+    ),
+  );
+});
+
+export const initializeCtThreadGroupsOnStartup = Effect.fn(
+  "ctThreadGroups.initializeCtThreadGroupsOnStartup",
+)(function* (input: {
+  readonly orchestrator: MigrationOrchestrator;
+  readonly serverSettings: StartupServerSettings;
+  readonly stateDir: string;
+}): Effect.fn.Return<CtThreadGroupsStartupSummary, never, FileSystem.FileSystem | Path.Path> {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const markerPath = path.join(input.stateDir, CT_THREAD_GROUPS_ENABLED_MARKER);
+  const markerExists = yield* fs.exists(markerPath).pipe(Effect.orElseSucceed(() => false));
+  const settings = yield* input.serverSettings.getSettings.pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Failed to read server settings during CT thread group initialization", {
+        cause: Cause.pretty(cause),
+      }).pipe(Effect.as(null)),
+    ),
+  );
+  if (settings === null) {
+    return {
+      autoEnabledThreadGroups: false,
+      skippedBecauseDisabled: true,
+      migratedThreadCount: 0,
+      clearedTagCount: 0,
+      failedCommandCount: 0,
+    };
+  }
+
+  let threadGroupsEnabled = settings.threadGroupsEnabled;
+  let autoEnabledThreadGroups = false;
+
+  if (!markerExists) {
+    if (!threadGroupsEnabled && typeof input.serverSettings.updateSettings === "function") {
+      const updated = yield* input.serverSettings
+        .updateSettings({ threadGroupsEnabled: true })
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to auto-enable Thread groups on first CT Code startup", {
+              cause: Cause.pretty(cause),
+            }).pipe(Effect.as(null)),
+          ),
+        );
+      if (updated?.threadGroupsEnabled === true) {
+        threadGroupsEnabled = true;
+        autoEnabledThreadGroups = true;
+        yield* writeMarkerFile(fs, input.stateDir, markerPath);
+      }
+    } else if (threadGroupsEnabled) {
+      yield* writeMarkerFile(fs, input.stateDir, markerPath);
+    }
+  }
+
+  if (!threadGroupsEnabled) {
+    return {
+      autoEnabledThreadGroups,
+      skippedBecauseDisabled: true,
+      migratedThreadCount: 0,
+      clearedTagCount: 0,
+      failedCommandCount: 0,
+    };
+  }
+
+  const migration = yield* migrateLegacyGroupTagsToNativeGroups(input.orchestrator).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Failed to migrate legacy CT group tags", {
+        cause: Cause.pretty(cause),
+      }).pipe(
+        Effect.as({
+          migratedThreadCount: 0,
+          clearedTagCount: 0,
+          failedCommandCount: 0,
+        }),
+      ),
+    ),
+  );
+  return {
+    autoEnabledThreadGroups,
+    skippedBecauseDisabled: false,
+    ...migration,
+  };
 });

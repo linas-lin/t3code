@@ -1,9 +1,12 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ThreadId, ThreadTag, type ThreadGroup } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS, ThreadId, ThreadTag, type ThreadGroup } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 
 import {
   deterministicCtThreadGroupId,
+  initializeCtThreadGroupsOnStartup,
   migrateLegacyGroupTagsToNativeGroups,
   normalizeCtThreadGroupName,
   resolveNativeThreadGroup,
@@ -145,5 +148,91 @@ describe("ctThreadGroups", () => {
           ],
         );
       }),
+  );
+
+  it.effect(
+    "auto-enables threadGroupsEnabled once on first startup and respects later manual disable",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "ct-thread-groups-test-" });
+        let threadGroupsEnabled = false;
+        let updateCalls = 0;
+        const dispatched: Array<Record<string, unknown>> = [];
+
+        const orchestrator = {
+          readShellSnapshot: () =>
+            Effect.succeed(
+              Effect.succeed({
+                threads: [
+                  {
+                    id: ThreadId.make("thread:legacy-1"),
+                    group: null,
+                    tags: [ThreadTag.make("group:Inbox")],
+                  },
+                ],
+                archivedThreads: [],
+              } as never),
+            ),
+          dispatch: (command: unknown) => {
+            dispatched.push(command as Record<string, unknown>);
+            return Effect.succeed({} as never);
+          },
+        };
+
+        const serverSettings = {
+          getSettings: Effect.sync(() => ({
+            ...DEFAULT_SERVER_SETTINGS,
+            threadGroupsEnabled,
+          })),
+          updateSettings: (patch: { readonly threadGroupsEnabled?: boolean }) =>
+            Effect.sync(() => {
+              updateCalls += 1;
+              if (patch.threadGroupsEnabled !== undefined) {
+                threadGroupsEnabled = patch.threadGroupsEnabled;
+              }
+              return {
+                ...DEFAULT_SERVER_SETTINGS,
+                threadGroupsEnabled,
+              };
+            }),
+        };
+
+        const firstBoot = yield* initializeCtThreadGroupsOnStartup({
+          orchestrator,
+          serverSettings,
+          stateDir: tempDir,
+        });
+        assert.deepEqual(firstBoot, {
+          autoEnabledThreadGroups: true,
+          skippedBecauseDisabled: false,
+          migratedThreadCount: 1,
+          clearedTagCount: 1,
+          failedCommandCount: 0,
+        });
+        assert.equal(updateCalls, 1);
+        assert.equal(threadGroupsEnabled, true);
+        assert.equal(dispatched.length, 2);
+
+        // User explicitly disables Thread groups in Settings -> Labs.
+        threadGroupsEnabled = false;
+        dispatched.length = 0;
+
+        const secondBoot = yield* initializeCtThreadGroupsOnStartup({
+          orchestrator,
+          serverSettings,
+          stateDir: tempDir,
+        });
+        assert.deepEqual(secondBoot, {
+          autoEnabledThreadGroups: false,
+          skippedBecauseDisabled: true,
+          migratedThreadCount: 0,
+          clearedTagCount: 0,
+          failedCommandCount: 0,
+        });
+        assert.equal(updateCalls, 1);
+        assert.equal(threadGroupsEnabled, false);
+        assert.equal(dispatched.length, 0);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
