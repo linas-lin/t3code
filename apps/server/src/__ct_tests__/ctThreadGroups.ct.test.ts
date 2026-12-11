@@ -1,8 +1,10 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { DEFAULT_SERVER_SETTINGS, ThreadId, ThreadTag, type ThreadGroup } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 
 import {
   deterministicCtThreadGroupId,
@@ -11,6 +13,8 @@ import {
   normalizeCtThreadGroupName,
   resolveNativeThreadGroup,
 } from "../ctThreadGroups.ts";
+
+const testLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom);
 
 describe("ctThreadGroups", () => {
   it("normalizes group names, strips legacy prefix, and truncates safely at 80 chars", () => {
@@ -147,7 +151,7 @@ describe("ctThreadGroups", () => {
             },
           ],
         );
-      }),
+      }).pipe(Effect.provide(testLayer)),
   );
 
   it.effect(
@@ -233,6 +237,55 @@ describe("ctThreadGroups", () => {
         assert.equal(updateCalls, 1);
         assert.equal(threadGroupsEnabled, false);
         assert.equal(dispatched.length, 0);
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.effect("uses fresh commandIds across retries so rejected receipts do not block recovery", () =>
+    Effect.gen(function* () {
+      const seenCommandIds = new Set<string>();
+      let allowGroupSet = false;
+
+      const orchestrator = {
+        readShellSnapshot: () =>
+          Effect.succeed(
+            Effect.succeed({
+              threads: [
+                {
+                  id: ThreadId.make("thread:retry-1"),
+                  group: null,
+                  tags: [ThreadTag.make("group:Inbox")],
+                },
+              ],
+              archivedThreads: [],
+            } as never),
+          ),
+        dispatch: (command: { readonly commandId: string; readonly type: string }) => {
+          if (seenCommandIds.has(command.commandId)) {
+            return Effect.fail(new Error(`Replayed commandId: ${command.commandId}`) as never);
+          }
+          seenCommandIds.add(command.commandId);
+          if (command.type === "thread.group.set" && !allowGroupSet) {
+            return Effect.fail(new Error("Thread groups is off") as never);
+          }
+          return Effect.succeed({} as never);
+        },
+      };
+
+      const failedAttempt = yield* migrateLegacyGroupTagsToNativeGroups(orchestrator);
+      assert.deepEqual(failedAttempt, {
+        migratedThreadCount: 0,
+        clearedTagCount: 0,
+        failedCommandCount: 1,
+      });
+
+      allowGroupSet = true;
+      const recoveredAttempt = yield* migrateLegacyGroupTagsToNativeGroups(orchestrator);
+      assert.deepEqual(recoveredAttempt, {
+        migratedThreadCount: 1,
+        clearedTagCount: 1,
+        failedCommandCount: 0,
+      });
+      assert.equal(seenCommandIds.size, 3);
+    }).pipe(Effect.provide(testLayer)),
   );
 });

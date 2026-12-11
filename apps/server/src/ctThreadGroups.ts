@@ -6,6 +6,7 @@ import {
   type ThreadTag,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -175,6 +176,7 @@ export interface LegacyGroupTagMigrationSummary {
 export const migrateLegacyGroupTagsToNativeGroups = Effect.fn(
   "ctThreadGroups.migrateLegacyGroupTagsToNativeGroups",
 )(function* (orchestrator: MigrationOrchestrator) {
+  const randomUUID = (yield* SecureRandom.SecureRandom).uuidV4();
   const snapshot = yield* Effect.flatten(orchestrator.readShellSnapshot());
   const knownGroups = collectGroupsFromThreads(snapshot.threads);
   let migratedThreadCount = 0;
@@ -194,7 +196,7 @@ export const migrateLegacyGroupTagsToNativeGroups = Effect.fn(
         const applied = yield* orchestrator
           .dispatch({
             type: "thread.group.set",
-            commandId: CommandId.make(`ct-migrate-group:${thread.id}`),
+            commandId: CommandId.make(`ct-migrate-group:${yield* randomUUID}`),
             threadId: thread.id,
             group: targetGroup,
           })
@@ -224,11 +226,11 @@ export const migrateLegacyGroupTagsToNativeGroups = Effect.fn(
       continue;
     }
 
-    for (const [index, legacyTag] of legacyTags.entries()) {
+    for (const legacyTag of legacyTags) {
       const cleared = yield* orchestrator
         .dispatch({
           type: "thread.tag.set",
-          commandId: CommandId.make(`ct-migrate-group-untag:${thread.id}:${index}`),
+          commandId: CommandId.make(`ct-migrate-group-untag:${yield* randomUUID}`),
           threadId: thread.id,
           tag: legacyTag,
           tagged: false,
@@ -296,7 +298,11 @@ export const initializeCtThreadGroupsOnStartup = Effect.fn(
   readonly orchestrator: MigrationOrchestrator;
   readonly serverSettings: StartupServerSettings;
   readonly stateDir: string;
-}): Effect.fn.Return<CtThreadGroupsStartupSummary, never, FileSystem.FileSystem | Path.Path> {
+}): Effect.fn.Return<
+  CtThreadGroupsStartupSummary,
+  never,
+  FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom
+> {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const markerPath = path.join(input.stateDir, CT_THREAD_GROUPS_ENABLED_MARKER);
