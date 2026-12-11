@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - Standalone CT i18n sync CLI.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- standalone CT i18n sync CLI.
 // Keeps upstream `apps/web/src/i18n/translations/*.json` untouched and syncs only CT-added keys
 // into `apps/web/src/i18n/ct-translations/{en,zh}.json`.
 import * as NodeChildProcess from "node:child_process";

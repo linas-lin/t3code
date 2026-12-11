@@ -1353,7 +1353,7 @@ export const layer = Layer.unwrap(
 
         const fetchResult = yield* Effect.tryPromise({
           try: async () => {
-            // @effect-diagnostics-next-line globalFetchInEffect:off -- loopback plugin capability proxy keeps PluginHostCallbackHttp free of an extra HttpClient layer requirement.
+            // oxlint-disable-next-line effecttsgo/global-fetch-in-effect -- loopback plugin capability proxy keeps PluginHostCallbackHttp free of an extra HttpClient layer requirement.
             const upstream = await globalThis.fetch(targetUrl, {
               method: input.method,
               headers: forwardHeaders,

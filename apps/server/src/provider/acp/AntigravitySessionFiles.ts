@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- node:sqlite reads the native session database read-only; node:module loads Electron's original-fs fallback.
 import * as NodeModule from "node:module";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";

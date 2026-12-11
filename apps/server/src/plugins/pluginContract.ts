@@ -410,6 +410,7 @@ export class PluginError extends Schema.TaggedError<PluginError>()("PluginError"
   code: PluginErrorCode,
   message: Schema.String,
   status: Schema.optional(Schema.Number),
+  cause: Schema.optional(Schema.Defect()),
 }) {}
 
 export function pluginErrorHttpStatus(error: PluginError): number {
@@ -531,11 +532,12 @@ export const resolveSafePluginSubpath = Effect.fn("plugins.resolveSafePluginSubp
 
   const realRoot = yield* fs.realPath(rootDir).pipe(
     Effect.mapError(
-      () =>
+      (cause) =>
         new PluginError({
           code: "not_found",
           message: `Plugin root directory does not exist: ${rootDir}`,
           status: 404,
+          cause,
         }),
     ),
   );
@@ -565,11 +567,12 @@ export const resolveSafePluginSubpath = Effect.fn("plugins.resolveSafePluginSubp
 
   const realCandidate = yield* fs.realPath(candidate).pipe(
     Effect.mapError(
-      () =>
+      (cause) =>
         new PluginError({
           code: "not_found",
           message: `${fieldName} could not be resolved: ${validated.normalized}`,
           status: 404,
+          cause,
         }),
     ),
   );

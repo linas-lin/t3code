@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- creates real git worktree fixtures on disk for integration tests.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

@@ -37,7 +37,7 @@ interface BusSubscription {
   active: boolean;
 }
 
-// @effect-diagnostics-next-line extendsNativeError:off - browser-side Promise/AbortError sentinel outside Effect.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- browser-side Promise/AbortError sentinel outside Effect.
 class PluginDeactivatedAbortError extends Error {
   constructor(pluginId: string) {
     super(`Target plugin "${pluginId}" was deactivated during service invocation.`);
@@ -45,7 +45,7 @@ class PluginDeactivatedAbortError extends Error {
   }
 }
 
-// @effect-diagnostics-next-line extendsNativeError:off - browser-side Promise/AbortError sentinel outside Effect.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- browser-side Promise/AbortError sentinel outside Effect.
 class PluginInvokeTimeoutError extends Error {
   constructor(pluginId: string, serviceName: string, timeoutMs: number) {
     super(`Plugin service "${pluginId}.${serviceName}" timed out after ${timeoutMs}ms.`);
@@ -53,7 +53,7 @@ class PluginInvokeTimeoutError extends Error {
   }
 }
 
-// @effect-diagnostics-next-line extendsNativeError:off - browser-side Promise/AbortError sentinel outside Effect.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- browser-side Promise/AbortError sentinel outside Effect.
 class PluginInvokeAbortedError extends Error {
   constructor(pluginId: string, serviceName: string) {
     super(`Plugin service "${pluginId}.${serviceName}" invocation was aborted.`);

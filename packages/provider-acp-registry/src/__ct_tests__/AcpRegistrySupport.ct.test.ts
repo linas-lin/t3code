@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- original-fs fallback test deletes temp files via Node fs/promises.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- original-fs fallback test deletes temp files via Node fs/promises.
 import * as NodeFSP from "node:fs/promises";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

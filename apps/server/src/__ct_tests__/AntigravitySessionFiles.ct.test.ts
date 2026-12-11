@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- fallback test exercises original-fs removal.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- fallback test exercises original-fs removal.
 import * as NodeFSP from "node:fs/promises";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";

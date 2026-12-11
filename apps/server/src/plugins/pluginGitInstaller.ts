@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- hashes repo keys with node:crypto and resolves plugin paths via node:path.
 import * as NodeCrypto from "node:crypto";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -478,11 +478,12 @@ export const validateLocalDirectory = Effect.fn("plugins.validateLocalDirectory"
 
   return yield* fs.realPath(resolved).pipe(
     Effect.mapError(
-      () =>
+      (cause) =>
         new PluginError({
           code: "invalid_request",
           message: `Could not resolve local plugin directory: ${resolved}`,
           status: 400,
+          cause,
         }),
     ),
   );

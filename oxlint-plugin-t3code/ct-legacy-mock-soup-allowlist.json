@@ -1,0 +1,18 @@
+[
+  "apps/server/src/__ct_tests__/GitManager.ct.test.ts",
+  "apps/server/src/__ct_tests__/McpHttpServerPluginBridge.ct.test.ts",
+  "apps/server/src/__ct_tests__/OrchestratorMcpService.ct.test.ts",
+  "apps/server/src/__ct_tests__/ScheduledTaskService.ct.test.ts",
+  "apps/server/src/plugins/pluginHostCallbackHttp.test.ts",
+  "apps/server/src/plugins/pluginMcpBridge.test.ts",
+  "apps/web/src/__ct_tests__/initializeI18n.ct.test.ts",
+  "apps/web/src/components/plugins/CtPluginsSearchBox.test.tsx",
+  "apps/web/src/components/plugins/CtPluginsTabBar.test.tsx",
+  "apps/web/src/components/plugins/CtPluginsWorkspaceShell.test.tsx",
+  "apps/web/src/components/plugins/PluginErrorBoundary.test.tsx",
+  "apps/web/src/components/plugins/PluginLightSlots.test.tsx",
+  "apps/web/src/components/plugins/PluginRightDrawer.test.tsx",
+  "apps/web/src/components/plugins/PluginSidebarEntries.test.tsx",
+  "apps/web/src/components/plugins/PluginThreadSlots.test.tsx",
+  "apps/web/src/components/plugins/PluginsSettingsPage.layout.test.tsx"
+]

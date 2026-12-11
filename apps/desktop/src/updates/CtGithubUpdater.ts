@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Launches detached OS installer scripts and streams downloaded installers to disk.
+// oxlint-disable effecttsgo/node-builtin-import -- launches detached OS installer scripts and streams downloaded installers to disk.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -258,7 +258,7 @@ function defaultFetch(): CtUpdaterFetch {
   if (typeof Electron.net?.fetch === "function") {
     return (input, init) => Electron.net.fetch(input, init);
   }
-  // @effect-diagnostics-next-line globalFetch:off -- Fallback outside Electron runtime; production uses Electron.net.fetch for OS proxy support.
+  // oxlint-disable-next-line effecttsgo/global-fetch -- fallback outside Electron runtime; production uses Electron.net.fetch for OS proxy support.
   return (input, init) => globalThis.fetch(input, init);
 }
 

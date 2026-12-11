@@ -2225,11 +2225,12 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
 
       const info = yield* fs.stat(resolved.resolvedPath).pipe(
         Effect.mapError(
-          () =>
+          (cause) =>
             new PluginError({
               code: "not_found",
               message: `Plugin asset not found: ${resolved.normalized}`,
               status: 404,
+              cause,
             }),
         ),
       );

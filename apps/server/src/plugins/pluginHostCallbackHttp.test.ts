@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - spins up a real loopback HTTP server to verify capability forwarding.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- spins up a real loopback HTTP server to verify capability forwarding.
 import * as NodeHttp from "node:http";
 import { it } from "@effect/vitest";
 import {
