@@ -7504,10 +7504,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           pathService.dirname(created.worktree.path),
           pathService.join(worktreesDirectory, pathService.basename(cwd)),
         );
-        assert.match(
-          pathService.basename(created.worktree.path),
-          /^feature-custom-dir-[0-9a-f]{16}$/,
-        );
+        assert.equal(pathService.basename(created.worktree.path), "feature-custom-dir");
         assert.equal(yield* fileSystem.exists(created.worktree.path), true);
 
         yield* git(cwd, ["worktree", "remove", "--force", created.worktree.path]);

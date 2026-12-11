@@ -65,6 +65,7 @@ import {
 import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
 import { copyWorktreeIgnoredFiles } from "./worktreeIgnoredFiles.ts";
 import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemoval.ts";
+import { buildWorktreeDirCandidates } from "../worktreeDirName.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
   parseRemoteNames,
@@ -8895,20 +8896,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }
       const identity = `${yield* resolveCommonDir}\0${targetBranch}`;
       const hash = yield* digest.digest(Digest.sha256, new TextEncoder().encode(identity));
-      // UTF-8 bytes bound UTF-16 length too, leaving room for files on Windows.
-      let prefix = "";
-      for (const character of targetBranch.replace(/\//g, "-")) {
-        if (Buffer.byteLength(prefix + character) > 23) break;
-        prefix += character;
+      const { clean, hashed } = buildWorktreeDirCandidates(targetBranch, Hex.encode(hash));
+      const repoDir = path.join(parentDir, repoName);
+      const exists = (target: string) =>
+        fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false));
+      if (clean !== null) {
+        const cleanPath = path.join(repoDir, clean);
+        if (!(yield* exists(cleanPath))) return cleanPath;
       }
-      const basePath = path.join(parentDir, repoName, `${prefix}-${Hex.encode(hash).slice(0, 16)}`);
+      const basePath = path.join(repoDir, hashed);
       // The name is stable per branch, so a folder left by an earlier worktree must not block it.
       let candidate = basePath;
-      for (
-        let suffix = 2;
-        yield* fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false));
-        suffix++
-      ) {
+      for (let suffix = 2; yield* exists(candidate); suffix++) {
         candidate = `${basePath}-${suffix}`;
       }
       return candidate;

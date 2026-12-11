@@ -52,6 +52,7 @@ import {
   removeEmptyDirectory,
   type RemoveEmptyDirectoryError,
 } from "../vcs/removeEmptyDirectory.ts";
+import { buildWorktreeDirCandidates } from "../worktreeDirName.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
@@ -919,25 +920,14 @@ const make = Effect.gen(function* () {
       Digest.sha256,
       new TextEncoder().encode(`${taskPlan.projectId}\0${taskPlan.anchor}\0${branch}`),
     );
-    // UTF-8 bytes bound UTF-16 length too, leaving room for files on Windows.
-    let prefix = "";
-    for (const character of branch.replace(/\//g, "-")) {
-      if (Buffer.byteLength(prefix + character) > 23) break;
-      prefix += character;
-    }
-    const base = path.join(
-      parent,
-      path.basename(taskPlan.anchor) || "workspace",
-      `${prefix}-${Hex.encode(hash).slice(0, 16)}`,
-    );
+    const { clean, hashed } = buildWorktreeDirCandidates(branch, Hex.encode(hash));
+    const repoDir = path.join(parent, path.basename(taskPlan.anchor) || "workspace");
     const allocateFailed = fail("create", "Could not create the worktree folder");
     yield* fileSystem
-      .makeDirectory(path.dirname(base), { recursive: true })
+      .makeDirectory(repoDir, { recursive: true })
       .pipe(Effect.mapError(allocateFailed));
-    // Made here, not just found free: two creations on one branch must not share a folder.
-    for (let suffix = 1; ; suffix++) {
-      const root = suffix === 1 ? base : `${base}-${suffix}`;
-      const claimed = yield* fileSystem.makeDirectory(root).pipe(
+    const claim = (root: string) =>
+      fileSystem.makeDirectory(root).pipe(
         Effect.as(true),
         Effect.catchIf(
           (cause) => cause.reason._tag === "AlreadyExists",
@@ -945,7 +935,15 @@ const make = Effect.gen(function* () {
         ),
         Effect.mapError(allocateFailed),
       );
-      if (claimed) return root;
+    // Made here, not just found free: two creations on one branch must not share a folder.
+    if (clean !== null) {
+      const cleanRoot = path.join(repoDir, clean);
+      if (yield* claim(cleanRoot)) return cleanRoot;
+    }
+    const base = path.join(repoDir, hashed);
+    for (let suffix = 1; ; suffix++) {
+      const root = suffix === 1 ? base : `${base}-${suffix}`;
+      if (yield* claim(root)) return root;
     }
   });
 
