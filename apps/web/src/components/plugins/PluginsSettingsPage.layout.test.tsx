@@ -1002,12 +1002,29 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
     (configureBtn?.props.onClick as (() => void) | undefined)?.();
 
     tree = renderPage();
+    const configureDialog = findFirstElement(
+      tree,
+      (el) =>
+        typeof el.props.className === "string" &&
+        el.props.className.includes("max-w-5xl") &&
+        el.props.className.includes("overflow-hidden"),
+    );
+    expect(configureDialog).toBeDefined();
+    expect(configureDialog?.props.style).toMatchObject({
+      background: "var(--background)",
+      backdropFilter: "none",
+      WebkitBackdropFilter: "none",
+      willChange: "auto",
+    });
+
     const scrollContainer = findFirstElement(
       tree,
       (el) =>
         el.type === "div" &&
         typeof el.props.className === "string" &&
         el.props.className.includes("h-[75vh]") &&
+        el.props.className.includes("bg-background") &&
+        el.props.className.includes("overscroll-contain") &&
         el.props.className.includes("[scrollbar-gutter:stable]"),
     );
     expect(scrollContainer).toBeDefined();

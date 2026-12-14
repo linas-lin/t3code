@@ -297,7 +297,7 @@ export function CtPluginsSettingsPanel({
           ) : null}
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both p-5">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-background scrollbar-gutter-both p-5">
           {effectiveSection.kind === "general" ? (
             <div data-slot="ct-plugins-settings-general" className="mx-auto max-w-5xl space-y-6">
               <section className="space-y-3 rounded-xl border border-border/70 bg-card/50 p-4">

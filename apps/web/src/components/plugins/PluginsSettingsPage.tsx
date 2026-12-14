@@ -1873,7 +1873,17 @@ export function PluginManagementSections({
         }}
       >
         {configureTarget ? (
-          <DialogPopup className={configureTarget.Section ? "max-w-5xl" : "max-w-xl"}>
+          <DialogPopup
+            className={cn("overflow-hidden", configureTarget.Section ? "max-w-5xl" : "max-w-xl")}
+            // Override dialog-glass backdrop-filter & will-change-transform so scrolling the 75vh
+            // plugin settings viewport does not trigger Chromium/Electron compositing flicker.
+            style={{
+              background: "var(--background)",
+              backdropFilter: "none",
+              WebkitBackdropFilter: "none",
+              willChange: "auto",
+            }}
+          >
             <DialogHeader>
               <div className="flex items-start gap-3 pr-8">
                 <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-muted/40 text-foreground">
@@ -1912,7 +1922,7 @@ export function PluginManagementSections({
                 </div>
               </div>
             </DialogHeader>
-            <div className="h-[75vh] overflow-y-auto [scrollbar-gutter:stable] border-t border-border/60 px-6 py-4">
+            <div className="h-[75vh] overflow-y-auto overscroll-contain bg-background [scrollbar-gutter:stable] border-t border-border/60 px-6 py-4">
               {configureTarget.Section && configureTarget.host ? (
                 <PluginErrorBoundary
                   pluginId={configureTarget.plugin.id}
