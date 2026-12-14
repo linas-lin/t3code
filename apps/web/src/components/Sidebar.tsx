@@ -4000,7 +4000,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                     <ul
                                       role="presentation"
                                       data-testid="sidebar-focus-scroll-list"
-                                      className="flex max-h-[45vh] flex-col gap-px overflow-y-auto overscroll-contain pr-0.5"
+                                      className="flex max-h-[45vh] flex-col gap-px overflow-y-auto overscroll-x-contain pr-0.5"
                                     >
                                       {visibleFocusThreads.map((thread) =>
                                         renderThreadRow(
