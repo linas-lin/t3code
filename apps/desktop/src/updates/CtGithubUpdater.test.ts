@@ -175,7 +175,7 @@ describe("CtGithubUpdater flow", () => {
                 });
               }
 
-              yield* updater.checkForUpdates;
+              yield* updater.checkForUpdates(false);
               const available = events.find((entry) => entry.name === "update-available");
               assert.isDefined(available);
               assert.deepEqual(available?.payload, {
@@ -274,7 +274,7 @@ describe("CtGithubUpdater flow", () => {
             yield* updater.on("update-not-available", () => {
               events.push("update-not-available");
             });
-            yield* updater.checkForUpdates;
+            yield* updater.checkForUpdates(false);
             assert.deepEqual(events, ["update-not-available"]);
           }),
         );

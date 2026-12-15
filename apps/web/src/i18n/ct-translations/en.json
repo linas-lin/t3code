@@ -176,7 +176,6 @@
   "70850a49be3ab447": ["No installed plugin matches ", ["id"], "."],
   "725f465f1e77bb69": "Flat list view",
   "733ec3a2a07db977": "Close drawer",
-  "7396d44bd1e6a2d7": "Clear search",
   "74901b7acfb6efd3": "Next change (F7 / Alt+↓)",
   "757a7fd55f26ddd6": "Toggle plugin drawer",
   "75b2ba59b06f0cc6": "IDE diff viewer (Monaco)",
@@ -326,6 +325,7 @@
   "e1cad0ed96049a7f": "Link folder",
   "e2d108f4dffdc2c0": "Switch to side-by-side diff",
   "e31fe3b76c386aef": "Install plugin",
+  "e383e5fef833243b": "Rename group",
   "e40ba4f8eda78c60": "Choose which plugin opens when clicking CT Plugins in the sidebar.",
   "e4184f786b0dc223": [
     "Uninstall ",

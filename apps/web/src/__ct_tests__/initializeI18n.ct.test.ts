@@ -12,8 +12,7 @@ describe("initializeI18n CT translation overlay", () => {
   it("returns an empty catalog for the default English locale", async () => {
     vi.resetModules();
     capturedLoadTranslations = undefined;
-    const { initializeI18n } = await import("../i18n/initializeI18n");
-    initializeI18n();
+    await import("../i18n/initializeI18n");
     expect(capturedLoadTranslations).toBeTypeOf("function");
 
     const catalog = await capturedLoadTranslations!("en");
@@ -23,8 +22,7 @@ describe("initializeI18n CT translation overlay", () => {
   it("merges CT zh translations on top of upstream zh translations", async () => {
     vi.resetModules();
     capturedLoadTranslations = undefined;
-    const { initializeI18n } = await import("../i18n/initializeI18n");
-    initializeI18n();
+    await import("../i18n/initializeI18n");
 
     const catalog = (await capturedLoadTranslations!("zh")) as Record<string, unknown>;
     const upstreamZh = (await import("../i18n/translations/zh.json")).default as Record<
@@ -47,8 +45,7 @@ describe("initializeI18n CT translation overlay", () => {
   it("loads upstream translations cleanly for locales without a CT overlay", async () => {
     vi.resetModules();
     capturedLoadTranslations = undefined;
-    const { initializeI18n } = await import("../i18n/initializeI18n");
-    initializeI18n();
+    await import("../i18n/initializeI18n");
 
     const catalog = (await capturedLoadTranslations!("fr")) as Record<string, unknown>;
     const upstreamFr = (await import("../i18n/translations/fr.json")).default as Record<

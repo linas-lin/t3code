@@ -179,6 +179,7 @@ function focusBucketForStatus(status: ThreadListStatus): "attention" | "working"
   switch (status) {
     case "approval":
     case "input":
+    case "action":
     case "request":
     case "failed":
     case "limited":

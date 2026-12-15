@@ -14,7 +14,7 @@ import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
 
 import { isSlashCommandMessage as defaultIsSlashCommandMessage } from "../orchestration-v2/ContextHandoffDelivery.ts";
-import type { ProjectOperationError } from "../project/ProjectService.ts";
+import type { ProjectStoreV2Error } from "../orchestration-v2/ProjectStore.ts";
 import type { PluginServiceShape } from "./PluginService.ts";
 
 const DEFAULT_PROJECT_SLUG = "general";
@@ -189,12 +189,12 @@ export interface ResolveTurnPluginContextInput {
     Pick<PluginServiceShape, "hasEnabledTurnContextPlugins" | "collectTurnContexts">
   >;
   readonly projects: {
-    readonly getById: (
+    readonly get: (
       projectId: ProjectId,
       options?: { readonly includeDeleted?: boolean },
     ) => Effect.Effect<
       Option.Option<Pick<Project, "title" | "workspaceRoot">>,
-      ProjectOperationError
+      ProjectStoreV2Error
     >;
   };
   readonly pathService: Pick<Path.Path, "basename">;
@@ -311,7 +311,7 @@ export const resolveTurnPluginContext = (
     }
 
     const projectOption = yield* input.projects
-      .getById(input.projection.thread.projectId, { includeDeleted: true })
+      .get(input.projection.thread.projectId, { includeDeleted: true })
       .pipe(Effect.catchCause(() => Effect.succeedNone));
     const project = Option.getOrUndefined(projectOption);
     const trimmedTitle = project?.title?.trim() ?? "";

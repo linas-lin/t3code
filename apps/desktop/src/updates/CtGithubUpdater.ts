@@ -509,9 +509,11 @@ export function makeCtGithubUpdater(
     setDisableDifferentialDownload: Effect.fn("CtGithubUpdater.setDisableDifferentialDownload")(
       () => Effect.void,
     ),
-    checkForUpdates: Effect.suspend(() => {
+    checkForUpdates: Effect.fn("CtGithubUpdater.checkForUpdates")(function* (
+      _manualInstall: boolean,
+    ) {
       const currentChannel = channel;
-      return Effect.tryPromise({
+      yield* Effect.tryPromise({
         try: async () => {
           emit("checking-for-update");
           const candidate = await resolveLatestCtRelease({
@@ -650,6 +652,7 @@ export function makeCtGithubUpdater(
           }),
       });
     }),
+    prepareInstall: Effect.void,
     quitAndInstall: Effect.fn("CtGithubUpdater.quitAndInstall")(function* ({
       isSilent,
       isForceRunAfter,

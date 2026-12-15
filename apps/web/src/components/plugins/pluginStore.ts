@@ -1,7 +1,7 @@
 import { msg } from "gt-react";
 import { create } from "zustand";
 
-import { m } from "~/i18n/messages";
+import { m } from "./pluginI18n";
 
 import {
   detectPluginWorkspace as detectPluginWorkspaceApi,

@@ -168,7 +168,6 @@
   "70850a49be3ab447": ["没有已安装插件匹配 ", ["id"], "。"],
   "725f465f1e77bb69": "Flat list view",
   "733ec3a2a07db977": "关闭抽屉",
-  "7396d44bd1e6a2d7": "清除搜索",
   "74901b7acfb6efd3": "Next change (F7 / Alt+↓)",
   "757a7fd55f26ddd6": "切换插件抽屉",
   "75b2ba59b06f0cc6": "IDE Diff 视图（Monaco）",
@@ -318,6 +317,7 @@
   "e1cad0ed96049a7f": "关联文件夹",
   "e2d108f4dffdc2c0": "切换到并排对比",
   "e31fe3b76c386aef": "安装插件",
+  "e383e5fef833243b": "重命名分组",
   "e40ba4f8eda78c60": "选择点击侧边栏 CT Plugins 时默认打开的插件。",
   "e4184f786b0dc223": [
     "确定卸载 ",

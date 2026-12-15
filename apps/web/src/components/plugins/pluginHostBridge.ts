@@ -18,6 +18,7 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
+import { Atom } from "effect/reactivity";
 import { msg, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef } from "react";
 
@@ -26,11 +27,11 @@ import { useDiffPanelStore } from "~/diffPanelStore";
 import { editorLabelForPlatform } from "~/editorLabels";
 import { useOpenInPreferredEditor, usePreferredEditor } from "~/editorPreferences";
 import { getRenderedAppearance, useTheme } from "~/hooks/useTheme";
-import { m } from "~/i18n/messages";
+import { m } from "./pluginI18n";
 import { newMessageId, newProjectId, newThreadId, randomUUID } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { useProjects, useThreadShells, waitForProject } from "~/state/entities";
+import { useProjects, waitForProject } from "~/state/entities";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { projectEnvironment } from "~/state/projects";
 import {
@@ -38,7 +39,7 @@ import {
   primaryServerConfigAtom,
   primaryServerProvidersAtom,
 } from "~/state/server";
-import { threadEnvironment, threadFamilies } from "~/state/threads";
+import { environmentThreadShells, threadEnvironment, threadFamilies } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { vcsEnvironment } from "~/state/vcs";
@@ -87,6 +88,10 @@ import {
   type PluginStartThreadResult,
   type PluginToastInput,
 } from "./pluginTypes";
+
+const EMPTY_PLUGIN_THREAD_SHELLS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>(
+  Object.freeze([]),
+).pipe(Atom.withLabel("web-plugin-thread-shells:empty"));
 
 const DRIVER_LABELS: Readonly<Record<string, string>> = {
   antigravity: "Antigravity",
@@ -1150,7 +1155,9 @@ export function useSyncPluginHostBridge(options: {
     (project) =>
       project.environmentId === primaryEnvironmentId && !project.archivedAt && !project.isScratch,
   );
-  const allThreadShells = useThreadShells(enabled);
+  const allThreadShells = useAtomValue(
+    enabled ? environmentThreadShells.threadShellsAtom : EMPTY_PLUGIN_THREAD_SHELLS_ATOM,
+  );
 
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
   const createThread = useOrchestrationCommand(threadEnvironment.create, { reportFailure: false });

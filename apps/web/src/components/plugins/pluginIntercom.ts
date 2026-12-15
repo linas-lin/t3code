@@ -1,6 +1,6 @@
 import { msg } from "gt-react";
 
-import { m } from "~/i18n/messages";
+import { m } from "./pluginI18n";
 
 import type {
   PluginBusEvent,

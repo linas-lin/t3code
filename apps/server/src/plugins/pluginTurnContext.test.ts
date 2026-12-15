@@ -215,7 +215,7 @@ describe("pluginTurnContext pure eligibility & resolution", () => {
         ) => ({
           pluginService,
           projects: {
-            getById: () => {
+            get: () => {
               projectLookupCalls += 1;
               return Effect.succeedSome({
                 title: "CT Studio",

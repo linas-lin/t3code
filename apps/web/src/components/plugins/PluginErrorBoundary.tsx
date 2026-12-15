@@ -2,7 +2,7 @@ import { msg, useGT } from "gt-react";
 import { AlertTriangleIcon, PowerOffIcon, RefreshCwIcon } from "lucide-react";
 import { Component, useState, type ErrorInfo, type ReactNode } from "react";
 
-import { m } from "~/i18n/messages";
+import { m } from "./pluginI18n";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { usePluginStore } from "./pluginStore";

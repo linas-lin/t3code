@@ -24,7 +24,7 @@ import {
   composerFileAttachmentMimeType,
   normalizeComposerImageFileMimeType,
 } from "~/components/chat/composerAttachmentFiles";
-import { m } from "~/i18n/messages";
+import { m } from "./pluginI18n";
 import { getFormattingLocale } from "~/i18n/runtime";
 import { prepareImageForAttachment } from "~/lib/imageCompression";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
