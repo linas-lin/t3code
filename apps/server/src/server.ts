@@ -117,6 +117,7 @@ import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
 import * as PluginHostCallbackHttp from "./plugins/pluginHostCallbackHttp.ts";
 import * as PluginHttp from "./plugins/pluginHttp.ts";
 import * as PluginService from "./plugins/PluginService.ts";
+import { PluginThreadSandboxStore } from "./plugins/pluginThreadSandbox.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerClientPairingHttp from "./peer/http.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
@@ -867,6 +868,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(
     layerOrchestrationApplication.pipe(
       Layer.provideMerge(PluginService.PluginService.layer.pipe(Layer.provide(NetService.layer))),
+      Layer.provideMerge(PluginThreadSandboxStore.layer),
     ),
   ),
   // One hub, which the feeders above and the workflow store inside the runtime publish to.

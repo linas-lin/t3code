@@ -354,6 +354,20 @@ const invokePluginMcpTool = Effect.fn("PluginMcpBridge.invoke")(function* (
   }
 
   const invocationOption = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+  if (Option.isSome(invocationOption) && invocationOption.value.thread?.readOnlySandbox === true) {
+    const toolDecl = owner.mcp.tools.find((tool) => tool.name === toolName);
+    if (toolDecl?.readOnly !== true || toolDecl?.destructive === true) {
+      return new McpSchema.CallToolResult({
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: `MCP tool "${toolName}" is blocked because this thread runs in a read-only sandbox.`,
+          },
+        ],
+      });
+    }
+  }
   let invocationContext: PluginService.PluginMcpInvocationContext | undefined;
   if (Option.isSome(invocationOption)) {
     const scope = invocationOption.value;

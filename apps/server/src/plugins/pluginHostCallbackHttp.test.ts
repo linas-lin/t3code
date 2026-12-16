@@ -44,6 +44,7 @@ import { resolveAttachmentPath } from "../attachmentStore.ts";
 import { PluginError, type PluginPermission } from "./pluginContract.ts";
 import * as PluginHostCallbackHttp from "./pluginHostCallbackHttp.ts";
 import * as PluginService from "./PluginService.ts";
+import { PluginThreadSandboxStore } from "./pluginThreadSandbox.ts";
 
 // Minimal 1x1 transparent PNG
 const ONE_PIXEL_PNG_BASE64 =
@@ -201,6 +202,8 @@ function createHarness(options?: {
   readonly resolveCapabilityBackend?: PluginService.PluginServiceShape["resolveCapabilityBackend"];
   readonly managedFoldersLayer?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
   readonly textGenerationLayer?: Layer.Layer<TextGeneration.TextGeneration>;
+  readonly sandboxStoreLayer?: Layer.Layer<PluginThreadSandboxStore> | null;
+  readonly onLaunch?: (input: ThreadLaunchService.ThreadLaunchInput) => void;
   readonly defaultModelSelection?: ModelSelection | null;
   readonly textGenerationModelSelection?: ModelSelection | null;
   readonly providers?: ReadonlyArray<ServerProvider>;
@@ -337,6 +340,7 @@ function createHarness(options?: {
   const mockThreadLaunch = Layer.mock(ThreadLaunchService.ThreadLaunchService)({
     launch: (input) => {
       state.launchedInputs.push(input);
+      options?.onLaunch?.(input);
       if (state.failLaunch) {
         return Effect.fail(
           new ThreadLaunchService.ThreadLaunchError({
@@ -510,6 +514,10 @@ function createHarness(options?: {
 
   const optionalManagedFoldersLayer = options?.managedFoldersLayer ?? Layer.empty;
   const optionalTextGenerationLayer = options?.textGenerationLayer ?? Layer.empty;
+  const optionalSandboxStoreLayer =
+    options?.sandboxStoreLayer === null
+      ? Layer.empty
+      : (options?.sandboxStoreLayer ?? PluginThreadSandboxStore.layerMemory());
 
   const appLayer = PluginHostCallbackHttp.layer.pipe(
     Layer.provide(Layer.succeed(PluginService.PluginService, mockPluginService)),
@@ -520,6 +528,7 @@ function createHarness(options?: {
     Layer.provide(mockServerSettings),
     Layer.provide(optionalManagedFoldersLayer),
     Layer.provide(optionalTextGenerationLayer),
+    Layer.provide(optionalSandboxStoreLayer),
     Layer.provide(configLayer),
     Layer.provide(baseLayer),
   );
@@ -618,6 +627,10 @@ describe("pluginHostCallbackHttp", () => {
                 models: [{ slug: "claude-opus-5-5", name: "Claude Opus 5.5" }],
               },
             ],
+            capabilities: {
+              readOnlySandbox: true,
+              sandboxModes: ["read_only"],
+            },
           });
 
           const forbiddenThread = await handler(
@@ -2615,6 +2628,245 @@ describe("pluginHostCallbackHttp", () => {
               modelSelection: defaultModel,
               modelUsed: "codex/gpt-6-astra",
             });
+          });
+        }),
+      ),
+  );
+
+  it.live(
+    "advertises readOnlySandbox capabilities and enforces sandboxMode on thread creation and follow-ups",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const cursorProvider: ServerProvider = {
+            ...PROVIDER_1,
+            instanceId: ProviderInstanceId.make("cursor"),
+            driver: ProviderDriverKind.make("cursor"),
+            displayName: "Cursor",
+            models: [
+              { slug: "auto", name: "Auto", isDefault: true, isCustom: false, capabilities: null },
+            ],
+          };
+          const headers = {
+            "content-type": "application/json",
+            "x-ct-plugin-id": "ct-slack-relay",
+            "x-ct-plugin-token": "valid-secret-token",
+          };
+
+          // 1. Unsupported-only provider reports readOnlySandbox: false
+          const cursorOnlyHarness = createHarness({ providers: [cursorProvider] });
+          const { handler: cursorOnlyHandler } = yield* cursorOnlyHarness.acquire();
+          yield* Effect.promise(async () => {
+            const res = await cursorOnlyHandler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/providers", { headers }),
+            );
+            expect(res.status).toBe(200);
+            expect((await res.json()) as { capabilities: unknown }).toMatchObject({
+              capabilities: { readOnlySandbox: false, sandboxModes: [] },
+            });
+          });
+
+          // 2. Missing PluginThreadSandboxStore reports readOnlySandbox: false and fails closed
+          const noStoreHarness = createHarness({ sandboxStoreLayer: null });
+          const { handler: noStoreHandler } = yield* noStoreHarness.acquire();
+          yield* Effect.promise(async () => {
+            const provRes = await noStoreHandler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/providers", { headers }),
+            );
+            expect(provRes.status).toBe(200);
+            expect((await provRes.json()) as { capabilities: unknown }).toMatchObject({
+              capabilities: { readOnlySandbox: false, sandboxModes: [] },
+            });
+
+            const threadRes = await noStoreHandler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Read-only analysis without store",
+                  sandboxMode: "read_only",
+                }),
+              }),
+            );
+            expect(threadRes.status).toBe(400);
+            expect(await threadRes.json()).toMatchObject({ code: "read_only_sandbox_unsupported" });
+            expect(noStoreHarness.state.launchedInputs).toHaveLength(0);
+          });
+
+          // 3. Shared store verifies pre-launch persistence, runtimeMode forcing, rollback, and follow-up guard
+          const persistedMap = new Map<ThreadId, "read_only" | "workspace_write" | "full_access">();
+          const observedReadOnlyAtLaunch: boolean[] = [];
+          const sharedSandboxStore = PluginThreadSandboxStore.of({
+            get: (threadId) => Effect.sync(() => persistedMap.get(threadId)),
+            isReadOnly: (threadId) => Effect.sync(() => persistedMap.get(threadId) === "read_only"),
+            set: (threadId, mode) =>
+              Effect.sync(() => {
+                persistedMap.set(threadId, mode);
+              }),
+            remove: (threadId) =>
+              Effect.sync(() => {
+                persistedMap.delete(threadId);
+              }),
+          });
+          const harness = createHarness({
+            providers: [cursorProvider, PROVIDER_1],
+            sandboxStoreLayer: Layer.succeed(PluginThreadSandboxStore, sharedSandboxStore),
+            onLaunch: (input) => {
+              observedReadOnlyAtLaunch.push(
+                input.threadId !== undefined && persistedMap.get(input.threadId) === "read_only",
+              );
+            },
+          });
+          const { handler } = yield* harness.acquire();
+
+          yield* Effect.promise(async () => {
+            // Invalid sandboxMode value -> 400 invalid_sandbox_mode
+            const invalidRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Bad sandbox mode",
+                  sandboxMode: "readOnly",
+                }),
+              }),
+            );
+            expect(invalidRes.status).toBe(400);
+            expect(await invalidRes.json()).toMatchObject({ code: "invalid_sandbox_mode" });
+
+            // Unimplemented sandboxMode -> 400 sandbox_mode_unsupported
+            const unimplRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Workspace write mode",
+                  sandboxMode: "workspace_write",
+                }),
+              }),
+            );
+            expect(unimplRes.status).toBe(400);
+            expect(await unimplRes.json()).toMatchObject({ code: "sandbox_mode_unsupported" });
+
+            // Unsupported provider for read_only -> 400 read_only_sandbox_unsupported
+            const badProviderRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Cursor read-only",
+                  sandboxMode: "read_only",
+                  modelSelection: { provider: "cursor", model: "auto" },
+                }),
+              }),
+            );
+            expect(badProviderRes.status).toBe(400);
+            expect(await badProviderRes.json()).toMatchObject({
+              code: "read_only_sandbox_unsupported",
+            });
+
+            // Unsafe options.mode override -> 400 read_only_sandbox_unsupported
+            const unsafeModeRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Unsafe options mode",
+                  sandboxMode: "read_only",
+                  modelSelection: {
+                    provider: "codex",
+                    model: "gpt-6-astra",
+                    options: { mode: "autopilot" },
+                  },
+                }),
+              }),
+            );
+            expect(unsafeModeRes.status).toBe(400);
+            expect(await unsafeModeRes.json()).toMatchObject({
+              code: "read_only_sandbox_unsupported",
+            });
+            expect(harness.state.launchedInputs).toHaveLength(0);
+
+            // Valid read_only launch: prefers read-only-capable provider (codex over cursor),
+            // forces runtimeMode="approval-required", persists sandbox BEFORE launch runs.
+            const okRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Analyze PR safely",
+                  sandboxMode: "read_only",
+                  runtimeMode: "full-access",
+                }),
+              }),
+            );
+            expect(okRes.status).toBe(200);
+            const okBody = (await okRes.json()) as { threadId: string };
+            expect(harness.state.launchedInputs).toHaveLength(1);
+            expect(harness.state.launchedInputs[0]?.runtimeMode).toBe("approval-required");
+            expect(harness.state.launchedInputs[0]?.modelSelection.instanceId).toBe("codex");
+            expect(observedReadOnlyAtLaunch).toEqual([true]);
+            expect(persistedMap.get(ThreadId.make(okBody.threadId))).toBe("read_only");
+
+            // Follow-up message on read_only thread rejects unsupported provider switch
+            const badFollowUp = await handler(
+              new Request(
+                `http://127.0.0.1:3773/api/plugins/_host/threads/${okBody.threadId}/messages`,
+                {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({
+                    prompt: "Switch to cursor",
+                    modelSelection: { provider: "cursor", model: "auto" },
+                  }),
+                },
+              ),
+            );
+            expect(badFollowUp.status).toBe(400);
+            expect(await badFollowUp.json()).toMatchObject({
+              code: "read_only_sandbox_unsupported",
+            });
+            expect(harness.state.sentInputs).toHaveLength(0);
+
+            // Follow-up message on read_only thread succeeds with supported provider
+            const okFollowUp = await handler(
+              new Request(
+                `http://127.0.0.1:3773/api/plugins/_host/threads/${okBody.threadId}/messages`,
+                {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({
+                    prompt: "Continue read-only analysis",
+                    modelSelection: { provider: "codex", model: "gpt-6-astra" },
+                  }),
+                },
+              ),
+            );
+            expect(okFollowUp.status).toBe(200);
+            expect(harness.state.sentInputs).toHaveLength(1);
+
+            // Launch failure removes persisted read_only entry cleanly
+            harness.state.failLaunch = true;
+            const sizeBeforeFail = persistedMap.size;
+            const failRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Trigger launch failure",
+                  sandboxMode: "read_only",
+                }),
+              }),
+            );
+            expect(failRes.status).toBe(500);
+            expect(persistedMap.size).toBe(sizeBeforeFail);
           });
         }),
       ),

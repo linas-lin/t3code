@@ -53,6 +53,14 @@ import {
   type PluginPermission,
 } from "./pluginContract.ts";
 import * as PluginService from "./PluginService.ts";
+import {
+  computeHostRunnerCapabilities,
+  hasUnsafeReadOnlyModelOptions,
+  isPluginHostProviderAvailable,
+  parsePluginHostSandboxMode,
+  PluginThreadSandboxStore,
+  supportsReadOnlySandboxDriver,
+} from "./pluginThreadSandbox.ts";
 
 const ROUTE_PREFIX = "/api/plugins/_host";
 const MAX_WAIT_TIMEOUT_MS = 15 * 60 * 1000;
@@ -645,6 +653,7 @@ export const layer = Layer.unwrap(
     const fs = yield* FileSystem.FileSystem;
     const managedFolders = yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders);
     const textGeneration = yield* Effect.serviceOption(TextGeneration.TextGeneration);
+    const sandboxStoreOption = yield* Effect.serviceOption(PluginThreadSandboxStore);
 
     const authenticateHostCallback = Effect.fn("PluginHostCallbackHttp.authenticate")(function* (
       requiredPermission?: PluginPermission,
@@ -709,11 +718,7 @@ export const layer = Layer.unwrap(
           id: provider.instanceId,
           driverKind: provider.driver,
           name: provider.displayName ?? PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.driver,
-          available:
-            provider.enabled &&
-            provider.installed &&
-            provider.status !== "disabled" &&
-            provider.availability !== "unavailable",
+          available: isPluginHostProviderAvailable(provider),
           models: provider.models.map((model) => ({
             slug: model.slug,
             name: model.name,
@@ -726,8 +731,13 @@ export const layer = Layer.unwrap(
         }));
 
         const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+        const capabilities = computeHostRunnerCapabilities(rawProviders, {
+          settings,
+          sandboxStoreAvailable: Option.isSome(sandboxStoreOption),
+        });
         return jsonNoStore({
           providers,
+          capabilities,
           ...(settings?.defaultModelSelection != null
             ? { defaultModelSelection: settings.defaultModelSelection }
             : {}),
@@ -838,6 +848,12 @@ export const layer = Layer.unwrap(
         }
         const workspaceStrategy = parsedWorkspaceStrategy.value;
 
+        const parsedSandboxMode = parsePluginHostSandboxMode(body.sandboxMode);
+        if (!parsedSandboxMode.ok) {
+          return jsonNoStore({ error: parsedSandboxMode.error, code: "invalid_sandbox_mode" }, 400);
+        }
+        const sandboxMode = parsedSandboxMode.mode;
+
         const parsedAttachments = parseAttachmentsInput(body.attachments);
         if (!parsedAttachments.ok) {
           return jsonNoStore({ error: parsedAttachments.error, code: "invalid_request" }, 400);
@@ -886,6 +902,27 @@ export const layer = Layer.unwrap(
         }
         const project = projectOptResult.success.value;
 
+        const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+        const rawProviders = yield* providerRegistry.getProviders.pipe(
+          Effect.orElseSucceed(() => []),
+        );
+        const hostCapabilities = computeHostRunnerCapabilities(rawProviders, {
+          settings,
+          sandboxStoreAvailable: Option.isSome(sandboxStoreOption),
+        });
+
+        if (sandboxMode === "workspace_write" || sandboxMode === "full_access") {
+          if (!hostCapabilities.sandboxModes.includes(sandboxMode)) {
+            return jsonNoStore(
+              {
+                error: `Host does not support sandboxMode "${sandboxMode}".`,
+                code: "sandbox_mode_unsupported",
+              },
+              400,
+            );
+          }
+        }
+
         let modelSelection: ModelSelection | null = null;
         if (body.modelSelection !== undefined) {
           const decoded = decodeModelSelection(body.modelSelection);
@@ -900,17 +937,22 @@ export const layer = Layer.unwrap(
           }
           modelSelection = decoded.value;
         } else {
-          const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
           if (settings) {
             modelSelection =
               resolveProjectSettings(settings, project.id, project).settings
                 .defaultModelSelection ?? null;
           }
           if (!modelSelection) {
-            const providers = yield* providerRegistry.getProviders.pipe(
-              Effect.orElseSucceed(() => []),
-            );
-            const firstReady = providers.find((p) => p.enabled && p.models.length > 0);
+            const firstReady =
+              sandboxMode === "read_only"
+                ? (rawProviders.find(
+                    (p) =>
+                      p.enabled &&
+                      p.models.length > 0 &&
+                      isPluginHostProviderAvailable(p) &&
+                      supportsReadOnlySandboxDriver(p.driver, p.instanceId, settings),
+                  ) ?? rawProviders.find((p) => p.enabled && p.models.length > 0))
+                : rawProviders.find((p) => p.enabled && p.models.length > 0);
             if (firstReady && firstReady.models[0]) {
               modelSelection = {
                 instanceId: firstReady.instanceId,
@@ -928,6 +970,35 @@ export const layer = Layer.unwrap(
             },
             400,
           );
+        }
+
+        if (sandboxMode === "read_only") {
+          const selectedProvider = rawProviders.find(
+            (provider) => provider.instanceId === modelSelection.instanceId,
+          );
+          const supported =
+            Option.isSome(sandboxStoreOption) &&
+            selectedProvider !== undefined &&
+            isPluginHostProviderAvailable(selectedProvider) &&
+            supportsReadOnlySandboxDriver(
+              selectedProvider.driver,
+              selectedProvider.instanceId,
+              settings,
+            ) &&
+            !hasUnsafeReadOnlyModelOptions(modelSelection.options);
+          if (!supported) {
+            return jsonNoStore(
+              {
+                error:
+                  selectedProvider === undefined
+                    ? `Provider "${modelSelection.instanceId}" is unavailable and cannot enforce sandboxMode "read_only".`
+                    : `Provider "${selectedProvider.instanceId}" (driver "${selectedProvider.driver}") does not support enforced sandboxMode "read_only" with the requested options.`,
+                code: "read_only_sandbox_unsupported",
+              },
+              400,
+            );
+          }
+          runtimeMode = "approval-required";
         }
 
         const threadId = ThreadId.make(yield* randomUuidV4);
@@ -955,6 +1026,26 @@ export const layer = Layer.unwrap(
         }
         const { attachments, savedPaths } = persistedResult.success;
 
+        if (sandboxMode === "read_only" && Option.isSome(sandboxStoreOption)) {
+          const sandboxPersistResult = yield* sandboxStoreOption.value
+            .set(threadId, "read_only")
+            .pipe(Effect.result);
+          if (sandboxPersistResult._tag === "Failure") {
+            yield* Effect.forEach(
+              savedPaths,
+              (filePath) => fs.remove(filePath, { force: true }).pipe(Effect.ignore),
+              { discard: true },
+            );
+            return jsonNoStore(
+              {
+                error: `Failed to persist read_only sandbox state: ${sandboxPersistResult.failure.message}`,
+                code: "internal_error",
+              },
+              500,
+            );
+          }
+        }
+
         const trimmedTitle = body.title?.trim() ?? "";
         const launchResult = yield* threadLaunch
           .launch({
@@ -978,6 +1069,9 @@ export const layer = Layer.unwrap(
           .pipe(Effect.result);
 
         if (launchResult._tag === "Failure") {
+          if (sandboxMode === "read_only" && Option.isSome(sandboxStoreOption)) {
+            yield* sandboxStoreOption.value.remove(threadId).pipe(Effect.ignore);
+          }
           yield* Effect.forEach(
             savedPaths,
             (filePath) => fs.remove(filePath, { force: true }).pipe(Effect.ignore),
@@ -993,6 +1087,14 @@ export const layer = Layer.unwrap(
         }
 
         const launchedThreadId = launchResult.success.threadId;
+        if (
+          sandboxMode === "read_only" &&
+          Option.isSome(sandboxStoreOption) &&
+          launchedThreadId !== threadId
+        ) {
+          yield* sandboxStoreOption.value.set(launchedThreadId, "read_only").pipe(Effect.ignore);
+          yield* sandboxStoreOption.value.remove(threadId).pipe(Effect.ignore);
+        }
         if (body.groupTag !== undefined && body.groupTag.trim().length > 0) {
           yield* resolveAndApplyThreadGroup(threadManagement, {
             commandId: CommandId.make(`${commandId}:group`),
@@ -1114,6 +1216,41 @@ export const layer = Layer.unwrap(
             { error: `Thread "${threadId}" was not found.`, code: "not_found" },
             404,
           );
+        }
+
+        const existingSandboxMode = Option.isSome(sandboxStoreOption)
+          ? yield* sandboxStoreOption.value.get(threadId)
+          : undefined;
+        if (existingSandboxMode === "read_only") {
+          const effectiveSelection = modelSelection ?? shell.modelSelection;
+          const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+          const rawProviders = yield* providerRegistry.getProviders.pipe(
+            Effect.orElseSucceed(() => []),
+          );
+          const selectedProvider = rawProviders.find(
+            (provider) => provider.instanceId === effectiveSelection.instanceId,
+          );
+          const supported =
+            selectedProvider !== undefined &&
+            isPluginHostProviderAvailable(selectedProvider) &&
+            supportsReadOnlySandboxDriver(
+              selectedProvider.driver,
+              selectedProvider.instanceId,
+              settings,
+            ) &&
+            !hasUnsafeReadOnlyModelOptions(effectiveSelection.options);
+          if (!supported) {
+            return jsonNoStore(
+              {
+                error:
+                  selectedProvider === undefined
+                    ? `Provider "${effectiveSelection.instanceId}" is unavailable and cannot preserve sandboxMode "read_only" for thread "${threadId}".`
+                    : `Provider "${selectedProvider.instanceId}" (driver "${selectedProvider.driver}") does not support enforced sandboxMode "read_only" for thread "${threadId}".`,
+                code: "read_only_sandbox_unsupported",
+              },
+              400,
+            );
+          }
         }
 
         const sendUuid = yield* randomUuidV4;

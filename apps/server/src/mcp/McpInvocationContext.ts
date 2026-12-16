@@ -35,6 +35,8 @@ export interface McpThreadCaller {
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
+  /** Enforced read-only sandbox for plugin-launched threads. */
+  readonly readOnlySandbox?: boolean;
 }
 
 export interface McpClientCaller {

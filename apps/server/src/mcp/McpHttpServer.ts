@@ -88,6 +88,7 @@ import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
 import * as PluginMcpBridge from "../plugins/pluginMcpBridge.ts";
+import { PluginThreadSandboxStore } from "../plugins/pluginThreadSandbox.ts";
 import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
 import * as HomeWidgetHandlers from "./toolkits/homeWidgets/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
@@ -349,6 +350,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
+  const pluginThreadSandbox = yield* Effect.serviceOption(PluginThreadSandboxStore);
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
   // `notifications/events/terminated`, which cutting the body here would lose.
@@ -439,8 +441,15 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.map(Option.getOrUndefined),
           );
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
+    const readOnlySandbox =
+      limited.thread !== undefined && Option.isSome(pluginThreadSandbox)
+        ? yield* pluginThreadSandbox.value.isReadOnly(limited.thread.threadId)
+        : false;
     return {
       ...limited,
+      ...(limited.thread !== undefined && readOnlySandbox
+        ? { thread: { ...limited.thread, readOnlySandbox: true } }
+        : {}),
       questionCursor:
         limited.client?.linked === true
           ? request.headers[McpInvocationContext.QUESTION_CURSOR_HEADER]
