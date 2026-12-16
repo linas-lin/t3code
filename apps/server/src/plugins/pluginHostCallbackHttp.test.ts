@@ -184,7 +184,11 @@ interface MockState {
   readonly threadRuns: Map<string, OrchestrationV2Run[]>;
   readonly threadMessages: Map<string, OrchestrationV2ConversationMessage[]>;
   readonly interruptCalls: ThreadManagementService.ThreadManagementInterruptInput[];
-  readonly forceStopCalls: Array<{ readonly threadId: ThreadId }>;
+  readonly forceStopCalls: Array<{
+    readonly threadId: ThreadId;
+    readonly runId?: RunId | undefined;
+    readonly reason?: string | undefined;
+  }>;
   pollHook?: ((pollCount: number) => void) | undefined;
 }
 
@@ -407,7 +411,7 @@ function createHarness(options?: {
       });
     },
     forceStopThread: (input) => {
-      state.forceStopCalls.push({ threadId: input.threadId });
+      state.forceStopCalls.push(input);
       if (options?.forceStopThread) {
         return options.forceStopThread(input);
       }
@@ -1094,8 +1098,18 @@ describe("pluginHostCallbackHttp", () => {
           expect(failedBody.assistantText).toBeNull();
           expect(failedBody.error).toContain("failed");
 
-          // Timeout returns status "timeout"
+          // Timeout returns status "timeout" with lastActivityAt and threadStatus
           const stuckRunId = RunId.make("run-stuck-1");
+          harness.state.threadShells.set(threadId, {
+            id: threadId,
+            projectId: PROJECT_1.id,
+            title: "Wait Thread",
+            status: "running",
+            activeRunId: stuckRunId,
+            worktreePath: "/tmp/alpha/.worktrees/wt-wait",
+            branch: "feat/wait",
+            updatedAt: DateTime.makeUnsafe("2026-11-27T02:34:56.000Z"),
+          } as OrchestrationV2ThreadShell);
           harness.state.threadRuns.set(threadId, [
             makeRun({ id: stuckRunId, threadId, status: "running" }),
           ]);
@@ -1114,11 +1128,15 @@ describe("pluginHostCallbackHttp", () => {
             runId: string | null;
             assistantText: string | null;
             error: string | null;
+            lastActivityAt?: string;
+            threadStatus?: string;
           };
           expect(timeoutBody.status).toBe("timeout");
           expect(timeoutBody.runId).toBe("run-stuck-1");
           expect(timeoutBody.assistantText).toBeNull();
           expect(timeoutBody.error).toContain("Timed out");
+          expect(timeoutBody.lastActivityAt).toBe("2026-11-27T02:34:56.000Z");
+          expect(timeoutBody.threadStatus).toBe("working");
         }),
       ),
   );
@@ -2166,19 +2184,28 @@ describe("pluginHostCallbackHttp", () => {
             expect(await stopFallbackRes.json()).toEqual({ ok: true, outcome: "force_stopped" });
             expect(harness.state.forceStopCalls).toHaveLength(1);
 
-            // POST /threads/:threadId/stop with force:true -> skips interruptThread
+            // POST /threads/:threadId/stop with force:true -> skips interruptThread and forwards runId + reason
             const interruptCountBeforeForce = harness.state.interruptCalls.length;
             const forceRes = await handler(
               new Request("http://127.0.0.1:3773/api/plugins/_host/threads/t-old/stop", {
                 method: "POST",
                 headers,
-                body: JSON.stringify({ force: true }),
+                body: JSON.stringify({
+                  force: true,
+                  runId: "run-force-1",
+                  reason: "deep analysis timed out",
+                }),
               }),
             );
             expect(forceRes.status).toBe(200);
             expect(await forceRes.json()).toEqual({ ok: true, outcome: "force_stopped" });
             expect(harness.state.interruptCalls.length).toBe(interruptCountBeforeForce);
             expect(harness.state.forceStopCalls).toHaveLength(2);
+            expect(harness.state.forceStopCalls.at(-1)).toMatchObject({
+              threadId: "t-old",
+              runId: "run-force-1",
+              reason: "deep analysis timed out",
+            });
 
             // Missing thread -> 404
             expect(

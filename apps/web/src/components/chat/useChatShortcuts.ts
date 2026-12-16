@@ -52,7 +52,7 @@ const OPEN_LAYER = `:is(${TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR}):not([data-slot
 // The mobile sidebar is a layer of the app, not a popup a chat opened.
 const PORTALLED_POPUP = `${OPEN_LAYER}:not([data-slot="sidebar"])`;
 
-const ESCAPE_LAYER = `${TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR},[data-composer-stash-drawer="true"],[data-mcp-app-fullscreen]`;
+const ESCAPE_LAYER = `${TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR},[data-composer-stash-drawer="true"],[data-mcp-app-fullscreen],[data-slot="plugin-right-drawer"][data-open="true"][data-mode="sheet"]`;
 
 // Popups portal out of the side chat pane, so DOM ancestry cannot name their chat;
 // the embedded pane that last took focus or a pointer press owns them instead.
@@ -143,6 +143,8 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       event.isComposing ||
       event.keyCode === 229 ||
       owner.querySelector(ESCAPE_LAYER) ||
+      (isElementOfAnyWindow(event.target) &&
+        event.target.closest('[data-slot="plugin-right-drawer"]') !== null) ||
       input.getShortcutContext(event.target).modelPickerOpen
     )
       return true;

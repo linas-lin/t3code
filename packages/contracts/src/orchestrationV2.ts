@@ -4978,6 +4978,8 @@ export const OrchestrationV2ForceStopThreadInput = Schema.Struct({
   threadId: ThreadId,
   /** The run the user saw ignore Stop; Force stop refuses once a newer run has started. */
   runId: Schema.optionalKey(RunId),
+  /** Optional caller-supplied reason (defaults to `"Force stopped by user"` when omitted). */
+  reason: Schema.optionalKey(Schema.String),
 });
 export type OrchestrationV2ForceStopThreadInput = typeof OrchestrationV2ForceStopThreadInput.Type;
 

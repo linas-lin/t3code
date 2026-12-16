@@ -1838,6 +1838,10 @@ const make = Effect.gen(function* () {
             : [],
         ),
       );
+      const stopReason =
+        typeof input.reason === "string" && input.reason.trim().length > 0
+          ? input.reason.trim()
+          : FORCE_STOP_REASON;
       // A run that already ended may still hold background work; settling it is a no-op otherwise.
       const run = target;
       if (run !== undefined) {
@@ -1853,7 +1857,7 @@ const make = Effect.gen(function* () {
                 commandId,
                 threadId: input.threadId,
                 runId: run.id,
-                reason: FORCE_STOP_REASON,
+                reason: stopReason,
                 allowAlreadySettled: true,
               })
             : orchestrator.dispatch({
@@ -1862,7 +1866,7 @@ const make = Effect.gen(function* () {
                 threadId: input.threadId,
                 providerThreadId: providerTurn.providerThreadId,
                 providerTurnId: providerTurn.id,
-                reason: FORCE_STOP_REASON,
+                reason: stopReason,
               });
       }
       const ownProviderThreadIds = providerThreads.flatMap((providerThread) =>
@@ -1895,17 +1899,15 @@ const make = Effect.gen(function* () {
             Effect.orElseSucceed(() => true),
           );
       const detach = (providerSessionId: ProviderSessionId) =>
-        sessions
-          .detach({ providerSessionId, threadId: input.threadId, detail: FORCE_STOP_REASON })
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("orchestration-v2.force-stop-detach-failed", {
-                threadId: input.threadId,
-                cause,
-              }),
-            ),
-            Effect.forkIn(layerScope),
-          );
+        sessions.detach({ providerSessionId, threadId: input.threadId, detail: stopReason }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("orchestration-v2.force-stop-detach-failed", {
+              threadId: input.threadId,
+              cause,
+            }),
+          ),
+          Effect.forkIn(layerScope),
+        );
       let shared = false;
       const sharedWith = new Set<ThreadId>();
       const releases: Array<{

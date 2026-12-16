@@ -91,6 +91,36 @@ function toEpochMillis(value: DateTime.Utc | string | null | undefined): number 
   return DateTime.toEpochMillis(value);
 }
 
+function resolveThreadLastActivityAt(
+  shell: OrchestrationV2ThreadShell | null | undefined,
+  extraCandidates?: ReadonlyArray<DateTime.Utc | string | null | undefined>,
+): string | null {
+  const candidates: Array<DateTime.Utc | string | null | undefined> = [];
+  if (shell) {
+    candidates.push(
+      shell.updatedAt,
+      shell.latestVisibleMessage?.updatedAt,
+      shell.latestUserMessageAt,
+    );
+  }
+  if (extraCandidates) {
+    candidates.push(...extraCandidates);
+  }
+  let bestIso: string | null = null;
+  let bestMs = 0;
+  for (const candidate of candidates) {
+    const ms = toEpochMillis(candidate);
+    if (ms > bestMs) {
+      const iso = toIsoString(candidate);
+      if (iso !== null) {
+        bestMs = ms;
+        bestIso = iso;
+      }
+    }
+  }
+  return bestIso;
+}
+
 function summarizeThreadRunState(shell: OrchestrationV2ThreadShell): {
   readonly status: "working" | "blocked" | "done" | "idle";
   readonly isRunning: boolean;
@@ -1282,6 +1312,12 @@ export const layer = Layer.unwrap(
             const latestShell = yield* threadManagement
               .getThreadShell(threadId)
               .pipe(Effect.orElseSucceed(() => shellResult.success));
+            const latestRunState = latestShell ? summarizeThreadRunState(latestShell) : null;
+            const latestMessageAt =
+              recordsResult._tag === "Success"
+                ? recordsResult.success.messages.flatMap((msg) => [msg.updatedAt, msg.createdAt])
+                : [];
+            const lastActivityAt = resolveThreadLastActivityAt(latestShell, latestMessageAt);
             return jsonNoStore({
               status: "timeout",
               runId: lastSeenRun?.id ?? requestedRunId ?? null,
@@ -1289,6 +1325,8 @@ export const layer = Layer.unwrap(
               error: "Timed out waiting for run completion.",
               worktreePath: latestShell?.worktreePath ?? null,
               branch: latestShell?.branch ?? null,
+              ...(lastActivityAt !== null ? { lastActivityAt } : {}),
+              ...(latestRunState !== null ? { threadStatus: latestRunState.status } : {}),
             });
           }
 
@@ -1635,6 +1673,7 @@ export const layer = Layer.unwrap(
         }
 
         const runState = summarizeThreadRunState(shell);
+        const lastActivityAt = resolveThreadLastActivityAt(shell);
 
         return jsonNoStore({
           threadId: shell.id,
@@ -1645,6 +1684,7 @@ export const layer = Layer.unwrap(
           activeRunId: runState.activeRunId,
           worktreePath: shell.worktreePath ?? null,
           branch: shell.branch ?? null,
+          ...(lastActivityAt !== null ? { lastActivityAt } : {}),
           ...(shell.createdAt !== undefined ? { createdAt: toIsoString(shell.createdAt) } : {}),
           ...(shell.updatedAt !== undefined ? { updatedAt: toIsoString(shell.updatedAt) } : {}),
           ...(shell.archivedAt !== undefined ? { archivedAt: toIsoString(shell.archivedAt) } : {}),
@@ -1760,7 +1800,11 @@ export const layer = Layer.unwrap(
 
         if (typeof threadManagement.forceStopThread === "function") {
           const forceRes = yield* threadManagement
-            .forceStopThread({ threadId })
+            .forceStopThread({
+              threadId,
+              ...(requestedRunId !== undefined ? { runId: requestedRunId } : {}),
+              ...(reason !== undefined ? { reason } : {}),
+            })
             .pipe(Effect.result);
           if (forceRes._tag === "Success") {
             return jsonNoStore({ ok: true, outcome: "force_stopped" });
