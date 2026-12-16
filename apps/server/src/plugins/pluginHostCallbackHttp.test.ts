@@ -13,10 +13,12 @@ import {
   type ModelSelection,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
   type OrchestrationV2ThreadShell,
   type Project,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentProjection";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@t3tools/shared/Net";
@@ -183,6 +185,8 @@ interface MockState {
   readonly archivedThreadShells: Map<string, OrchestrationV2ThreadShell>;
   readonly threadRuns: Map<string, OrchestrationV2Run[]>;
   readonly threadMessages: Map<string, OrchestrationV2ConversationMessage[]>;
+  readonly threadSubagents: Map<string, OrchestrationV2Subagent[]>;
+  readonly waitForThreadCalls: ThreadManagementService.ThreadManagementWaitInput[];
   readonly interruptCalls: ThreadManagementService.ThreadManagementInterruptInput[];
   readonly forceStopCalls: Array<{
     readonly threadId: ThreadId;
@@ -200,6 +204,7 @@ function createHarness(options?: {
   readonly defaultModelSelection?: ModelSelection | null;
   readonly textGenerationModelSelection?: ModelSelection | null;
   readonly providers?: ReadonlyArray<ServerProvider>;
+  readonly waitForThread?: ThreadManagementService.ThreadManagementServiceShape["waitForThread"];
   readonly interruptThread?: ThreadManagementService.ThreadManagementServiceShape["interruptThread"];
   readonly forceStopThread?: ThreadManagementService.ThreadManagementServiceShape["forceStopThread"];
 }) {
@@ -238,6 +243,8 @@ function createHarness(options?: {
     archivedThreadShells: new Map(),
     threadRuns: new Map(),
     threadMessages: new Map(),
+    threadSubagents: new Map(),
+    waitForThreadCalls: [],
     interruptCalls: [],
     forceStopCalls: [],
   };
@@ -440,6 +447,38 @@ function createHarness(options?: {
         delivery: "queued",
       });
     },
+    waitForThread: (input) => {
+      state.waitForThreadCalls.push(input);
+      if (options?.waitForThread) {
+        return options.waitForThread(input);
+      }
+      const terminalStatuses = new Set(["completed", "failed", "interrupted", "cancelled"]);
+      return Effect.sync(() => {
+        pollCount += 1;
+        state.pollHook?.(pollCount);
+        const runs = state.threadRuns.get(input.threadId) ?? [];
+        const run =
+          input.runId !== undefined
+            ? (runs.find((candidate) => candidate.id === input.runId) ?? null)
+            : (runs.toSorted((left, right) => right.ordinal - left.ordinal)[0] ?? null);
+        const subagents = state.threadSubagents.get(input.threadId) ?? [];
+        const hasPendingChildren =
+          input.untilDelegatedWorkSettled === true &&
+          subagents.some((subagent) => subagentHoldsCompletion(subagent));
+        if (run !== null && terminalStatuses.has(run.status) && !hasPendingChildren) {
+          return {
+            threadId: input.threadId,
+            run,
+            timedOut: false,
+          };
+        }
+        return {
+          threadId: input.threadId,
+          run,
+          timedOut: true,
+        };
+      });
+    },
     getThreadRecords: ((threadId: ThreadId) =>
       Effect.sync(() => {
         pollCount += 1;
@@ -447,6 +486,7 @@ function createHarness(options?: {
         return {
           runs: state.threadRuns.get(threadId) ?? [],
           messages: state.threadMessages.get(threadId) ?? [],
+          subagents: state.threadSubagents.get(threadId) ?? [],
         };
       })) as unknown as ThreadManagementService.ThreadManagementServiceShape["getThreadRecords"],
   });
@@ -1137,6 +1177,200 @@ describe("pluginHostCallbackHttp", () => {
           expect(timeoutBody.error).toContain("Timed out");
           expect(timeoutBody.lastActivityAt).toBe("2026-11-27T02:34:56.000Z");
           expect(timeoutBody.threadStatus).toBe("working");
+        }),
+      ),
+  );
+
+  it.live(
+    "waits for delegated subagents and wake resultRun before reporting completion, and surfaces child activity on timeout",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const parentThreadId = ThreadId.make("thread-parent-delegated");
+          const childThreadId = ThreadId.make("thread-child-delegated");
+          const msgId = MessageId.make("plugin:ct-flow:msg:deliver-1");
+          const parentRunId = RunId.make("run-parent-1");
+          const wakeRunId = RunId.make("run-wake-2");
+
+          let shouldSettle = false;
+
+          const harness = createHarness({
+            waitForThread: (input) =>
+              Effect.succeed(
+                shouldSettle
+                  ? {
+                      threadId: input.threadId,
+                      run: makeRun({
+                        id: parentRunId,
+                        threadId: parentThreadId,
+                        userMessageId: msgId,
+                        ordinal: 1,
+                        status: "completed",
+                      }),
+                      resultRun: makeRun({
+                        id: wakeRunId,
+                        threadId: parentThreadId,
+                        ordinal: 2,
+                        status: "completed",
+                      }),
+                      timedOut: false,
+                    }
+                  : {
+                      threadId: input.threadId,
+                      run: makeRun({
+                        id: parentRunId,
+                        threadId: parentThreadId,
+                        userMessageId: msgId,
+                        ordinal: 1,
+                        status: "completed",
+                      }),
+                      timedOut: true,
+                    },
+              ),
+          });
+          const { handler } = yield* harness.acquire();
+
+          const headers = {
+            "x-ct-plugin-id": "ct-slack-relay",
+            "x-ct-plugin-token": "valid-secret-token",
+            "content-type": "application/json",
+          };
+
+          harness.state.threadShells.set(parentThreadId, {
+            id: parentThreadId,
+            projectId: PROJECT_1.id,
+            title: "Parent Delegated Thread",
+            status: "idle",
+            activeRunId: null,
+            runningSubagentCount: 1,
+            worktreePath: "/tmp/alpha/.worktrees/wt-deliver",
+            branch: "feat/deliver",
+            updatedAt: DateTime.makeUnsafe("2026-11-27T02:00:00.000Z"),
+          } as OrchestrationV2ThreadShell);
+          harness.state.threadShells.set(childThreadId, {
+            id: childThreadId,
+            projectId: PROJECT_1.id,
+            title: "Child Build Thread",
+            status: "running",
+            activeRunId: RunId.make("run-child-1"),
+            worktreePath: "/tmp/alpha/.worktrees/wt-deliver",
+            branch: "feat/deliver",
+            updatedAt: DateTime.makeUnsafe("2026-11-27T02:18:45.000Z"),
+          } as OrchestrationV2ThreadShell);
+          harness.state.threadRuns.set(parentThreadId, [
+            makeRun({
+              id: parentRunId,
+              threadId: parentThreadId,
+              userMessageId: msgId,
+              ordinal: 1,
+              status: "completed",
+            }),
+          ]);
+          harness.state.threadMessages.set(parentThreadId, [
+            makeMessage({
+              id: MessageId.make("assistant-parent-1"),
+              threadId: parentThreadId,
+              runId: parentRunId,
+              text: "Delegated conflict resolution to child agent.",
+            }),
+          ]);
+          harness.state.threadSubagents.set(parentThreadId, [
+            {
+              id: "subagent-1",
+              threadId: parentThreadId,
+              parentRunId,
+              childThreadId,
+              status: "running",
+              startedAt: DateTime.makeUnsafe("2026-11-27T02:00:10.000Z"),
+              updatedAt: DateTime.makeUnsafe("2026-11-27T02:01:00.000Z"),
+              completionDelivery: null,
+            } as unknown as OrchestrationV2Subagent,
+          ]);
+
+          // Slice 1: parent turn already ended, child still running -> timeout with child activity & working status
+          const slice1Res = yield* Effect.promise(() =>
+            handler(
+              new Request(
+                `http://127.0.0.1:3773/api/plugins/_host/threads/${parentThreadId}/runs/wait`,
+                {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({ afterMessageId: msgId, timeoutMs: 40 }),
+                },
+              ),
+            ),
+          );
+          expect(slice1Res.status).toBe(200);
+          expect(harness.state.waitForThreadCalls[0]).toMatchObject({
+            projectId: PROJECT_1.id,
+            threadId: parentThreadId,
+            runId: parentRunId,
+            untilDelegatedWorkSettled: true,
+          });
+          const slice1Body = (yield* Effect.promise(() => slice1Res.json())) as {
+            status: string;
+            runId: string | null;
+            lastActivityAt?: string;
+            threadStatus?: string;
+          };
+          expect(slice1Body.status).toBe("timeout");
+          expect(slice1Body.runId).toBe(parentRunId);
+          expect(slice1Body.lastActivityAt).toBe("2026-11-27T02:18:45.000Z");
+          expect(slice1Body.threadStatus).toBe("working");
+
+          // Slice 2: child finishes and parent wake run completes -> returns wake runId and its reply
+          shouldSettle = true;
+          harness.state.threadRuns.set(parentThreadId, [
+            makeRun({
+              id: parentRunId,
+              threadId: parentThreadId,
+              userMessageId: msgId,
+              ordinal: 1,
+              status: "completed",
+            }),
+            makeRun({
+              id: wakeRunId,
+              threadId: parentThreadId,
+              ordinal: 2,
+              status: "completed",
+            }),
+          ]);
+          harness.state.threadMessages.set(parentThreadId, [
+            makeMessage({
+              id: MessageId.make("assistant-parent-1"),
+              threadId: parentThreadId,
+              runId: parentRunId,
+              text: "Delegated conflict resolution to child agent.",
+            }),
+            makeMessage({
+              id: MessageId.make("assistant-wake-2"),
+              threadId: parentThreadId,
+              runId: wakeRunId,
+              text: "Child succeeded and ct_flow_submit was submitted.",
+            }),
+          ]);
+
+          const slice2Res = yield* Effect.promise(() =>
+            handler(
+              new Request(
+                `http://127.0.0.1:3773/api/plugins/_host/threads/${parentThreadId}/runs/wait`,
+                {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({ afterMessageId: msgId, timeoutMs: 1_000 }),
+                },
+              ),
+            ),
+          );
+          expect(slice2Res.status).toBe(200);
+          expect(yield* Effect.promise(() => slice2Res.json())).toEqual({
+            status: "completed",
+            runId: wakeRunId,
+            assistantText: "Child succeeded and ct_flow_submit was submitted.",
+            error: null,
+            worktreePath: "/tmp/alpha/.worktrees/wt-deliver",
+            branch: "feat/deliver",
+          });
         }),
       ),
   );

@@ -22,6 +22,7 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
+import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentProjection";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -559,7 +560,11 @@ function followRestartContinuation(
 function findTargetRun(
   runs: ReadonlyArray<OrchestrationV2Run>,
   options: { readonly runId?: string | undefined; readonly afterMessageId?: string | undefined },
-): { readonly finalRun: OrchestrationV2Run; readonly chainIds: ReadonlySet<string> } | null {
+): {
+  readonly baseRun: OrchestrationV2Run;
+  readonly finalRun: OrchestrationV2Run;
+  readonly chainIds: ReadonlySet<string>;
+} | null {
   if (runs.length === 0) {
     return null;
   }
@@ -579,7 +584,7 @@ function findTargetRun(
   if (!baseRun) {
     return null;
   }
-  return followRestartContinuation(runs, baseRun);
+  return { baseRun, ...followRestartContinuation(runs, baseRun) };
 }
 
 function findAssistantReplyText(
@@ -1263,39 +1268,86 @@ export const layer = Layer.unwrap(
         const afterMessageId = body.afterMessageId?.trim();
         const startMs = yield* Clock.currentTimeMillis;
         const deadlineMs = startMs + timeoutMs;
-        let lastSeenRun: OrchestrationV2Run | null = null;
 
-        while (true) {
+        const buildTimeoutResponse = Effect.fn("PluginHostCallbackHttp.waitForRunTimeoutResponse")(
+          function* (lastSeenRunId: string | null) {
+            const latestShell = yield* threadManagement
+              .getThreadShell(threadId)
+              .pipe(Effect.orElseSucceed(() => shellResult.success));
+            const activityRecords = yield* threadManagement
+              .getThreadRecords(threadId, ["messages", "subagents"])
+              .pipe(Effect.orElseSucceed(() => null));
+            const subagents = activityRecords?.subagents ?? [];
+            const activeSubagents = subagents.filter((subagent) =>
+              subagentHoldsCompletion(subagent),
+            );
+            const activeChildThreadIds = activeSubagents.flatMap((subagent) =>
+              subagent.childThreadId !== null ? [subagent.childThreadId] : [],
+            );
+            const childShells =
+              activeChildThreadIds.length === 0
+                ? []
+                : yield* Effect.forEach(
+                    activeChildThreadIds,
+                    (childThreadId) =>
+                      threadManagement
+                        .getThreadShell(childThreadId)
+                        .pipe(Effect.orElseSucceed(() => null)),
+                    { concurrency: "unbounded" },
+                  );
+            const extraActivityTimestamps: Array<DateTime.Utc | string | null | undefined> = [
+              ...(activityRecords?.messages.flatMap((msg) => [msg.updatedAt, msg.createdAt]) ?? []),
+              ...subagents.flatMap((subagent) => [subagent.updatedAt, subagent.startedAt]),
+              ...childShells.flatMap((child) =>
+                child
+                  ? [
+                      child.updatedAt,
+                      child.latestVisibleMessage?.updatedAt,
+                      child.latestUserMessageAt,
+                    ]
+                  : [],
+              ),
+            ];
+            const lastActivityAt = resolveThreadLastActivityAt(
+              latestShell,
+              extraActivityTimestamps,
+            );
+            const latestRunState = latestShell ? summarizeThreadRunState(latestShell) : null;
+            const threadStatus =
+              activeSubagents.length > 0 &&
+              (latestRunState === null ||
+                latestRunState.status === "idle" ||
+                latestRunState.status === "done")
+                ? "working"
+                : (latestRunState?.status ?? null);
+
+            return jsonNoStore({
+              status: "timeout",
+              runId: lastSeenRunId ?? requestedRunId ?? null,
+              assistantText: null,
+              error: "Timed out waiting for run completion.",
+              worktreePath: latestShell?.worktreePath ?? null,
+              branch: latestShell?.branch ?? null,
+              ...(lastActivityAt !== null ? { lastActivityAt } : {}),
+              ...(threadStatus !== null ? { threadStatus } : {}),
+            });
+          },
+        );
+
+        let targetRun: OrchestrationV2Run | null = null;
+        while (targetRun === null) {
           const recordsResult = yield* threadManagement
-            .getThreadRecords(threadId, ["runs", "messages"])
+            .getThreadRecords(threadId, ["runs"])
             .pipe(Effect.result);
 
           if (recordsResult._tag === "Success") {
-            const { runs, messages } = recordsResult.success;
-            const resolved = findTargetRun(runs, {
+            const resolved = findTargetRun(recordsResult.success.runs, {
               runId: requestedRunId,
               afterMessageId,
             });
             if (resolved !== null) {
-              lastSeenRun = resolved.finalRun;
-              if (TERMINAL_RUN_STATUSES.has(resolved.finalRun.status)) {
-                const assistantText = findAssistantReplyText(messages, resolved.chainIds);
-                const error =
-                  resolved.finalRun.status === "completed"
-                    ? null
-                    : `Run ended with status "${resolved.finalRun.status}".`;
-                const latestShell = yield* threadManagement
-                  .getThreadShell(threadId)
-                  .pipe(Effect.orElseSucceed(() => shellResult.success));
-                return jsonNoStore({
-                  status: resolved.finalRun.status,
-                  runId: resolved.finalRun.id,
-                  assistantText,
-                  error,
-                  worktreePath: latestShell?.worktreePath ?? null,
-                  branch: latestShell?.branch ?? null,
-                });
-              }
+              targetRun = resolved.baseRun;
+              break;
             }
           } else if (
             recordsResult.failure._tag === "OrchestratorProjectionError" &&
@@ -1309,30 +1361,78 @@ export const layer = Layer.unwrap(
 
           const nowMs = yield* Clock.currentTimeMillis;
           if (nowMs >= deadlineMs) {
-            const latestShell = yield* threadManagement
-              .getThreadShell(threadId)
-              .pipe(Effect.orElseSucceed(() => shellResult.success));
-            const latestRunState = latestShell ? summarizeThreadRunState(latestShell) : null;
-            const latestMessageAt =
-              recordsResult._tag === "Success"
-                ? recordsResult.success.messages.flatMap((msg) => [msg.updatedAt, msg.createdAt])
-                : [];
-            const lastActivityAt = resolveThreadLastActivityAt(latestShell, latestMessageAt);
-            return jsonNoStore({
-              status: "timeout",
-              runId: lastSeenRun?.id ?? requestedRunId ?? null,
-              assistantText: null,
-              error: "Timed out waiting for run completion.",
-              worktreePath: latestShell?.worktreePath ?? null,
-              branch: latestShell?.branch ?? null,
-              ...(lastActivityAt !== null ? { lastActivityAt } : {}),
-              ...(latestRunState !== null ? { threadStatus: latestRunState.status } : {}),
-            });
+            return yield* buildTimeoutResponse(null);
           }
 
           const sleepMs = Math.min(WAIT_POLL_INTERVAL_MS, Math.max(10, deadlineMs - nowMs));
           yield* Effect.sleep(Duration.millis(sleepMs));
         }
+
+        const nowBeforeWait = yield* Clock.currentTimeMillis;
+        const remainingMs = Math.max(1, deadlineMs - nowBeforeWait);
+        const waitResult = yield* threadManagement
+          .waitForThread({
+            projectId: shellResult.success.projectId,
+            threadId,
+            runId: targetRun.id,
+            timeoutMs: remainingMs,
+            untilDelegatedWorkSettled: true,
+          })
+          .pipe(Effect.result);
+
+        if (waitResult._tag === "Failure") {
+          if (waitResult.failure._tag === "ThreadManagementThreadNotFoundError") {
+            return jsonNoStore(
+              { error: `Thread "${threadId}" was not found.`, code: "not_found" },
+              404,
+            );
+          }
+          return jsonNoStore(
+            {
+              error: `Failed while waiting for thread run: ${waitResult.failure.message}`,
+              code: "internal_error",
+            },
+            500,
+          );
+        }
+
+        const waited = waitResult.success;
+        const settledRun = waited.resultRun ?? waited.run;
+        if (
+          !waited.timedOut &&
+          settledRun !== null &&
+          TERMINAL_RUN_STATUSES.has(settledRun.status)
+        ) {
+          const records = yield* threadManagement
+            .getThreadRecords(threadId, ["runs", "messages"])
+            .pipe(Effect.orElseSucceed(() => null));
+          let assistantText: string | null = null;
+          if (records !== null) {
+            const settledChain = followRestartContinuation(records.runs, settledRun).chainIds;
+            assistantText = findAssistantReplyText(records.messages, settledChain);
+            if (assistantText === null && waited.run !== null && waited.run.id !== settledRun.id) {
+              const initialChain = followRestartContinuation(records.runs, waited.run).chainIds;
+              assistantText = findAssistantReplyText(records.messages, initialChain);
+            }
+          }
+          const error =
+            settledRun.status === "completed"
+              ? null
+              : `Run ended with status "${settledRun.status}".`;
+          const latestShell = yield* threadManagement
+            .getThreadShell(threadId)
+            .pipe(Effect.orElseSucceed(() => shellResult.success));
+          return jsonNoStore({
+            status: settledRun.status,
+            runId: settledRun.id,
+            assistantText,
+            error,
+            worktreePath: latestShell?.worktreePath ?? null,
+            branch: latestShell?.branch ?? null,
+          });
+        }
+
+        return yield* buildTimeoutResponse(settledRun?.id ?? targetRun.id);
       }),
     );
 
