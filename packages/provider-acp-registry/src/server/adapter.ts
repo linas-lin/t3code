@@ -13,6 +13,7 @@ import { extractOpenCodeElicitationForm } from "./opencodeAcp.ts";
 import { extractAcpSubagentSessionEvent } from "./subagentSessions.ts";
 import {
   copilotClientCapabilitiesMeta,
+  copilotSessionConfigForPolicy,
   extractCopilotSubagentUpdate,
   isCopilotLostSessionError,
   makeCopilotSubagentRouting,
@@ -345,6 +346,7 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
           enablePostSettleContinuation: true,
           // session/new reports a built-in default, not the model Copilot runs (github/copilot-cli#5363).
           alwaysSetModel: true,
+          sessionConfigForPolicy: copilotSessionConfigForPolicy,
         }),
     mcpOverHttp: useHttpMcpServers,
     makeRuntime: options.makeRuntime ?? makeAcpRegistryRuntime(runtimeOptions, catalog),

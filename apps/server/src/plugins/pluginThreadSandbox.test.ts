@@ -27,11 +27,13 @@ import * as ServerSettings from "../serverSettings.ts";
 import {
   applyReadOnlySandboxPolicy,
   computeHostRunnerCapabilities,
+  findUnsafeReadOnlyModelOptionIds,
   hasUnsafeReadOnlyModelOptions,
   layerRuntimePolicyWithPluginSandbox,
   parsePluginHostSandboxMode,
   PluginThreadSandboxStore,
   READ_ONLY_SANDBOX_POLICY,
+  stripUnsafeReadOnlyModelOptions,
   supportsReadOnlySandboxDriver,
 } from "./pluginThreadSandbox.ts";
 
@@ -151,6 +153,53 @@ describe("pluginThreadSandbox", () => {
     expect(hasUnsafeReadOnlyModelOptions([{ id: "reasoningEffort", value: "high" }])).toBe(false);
     expect(hasUnsafeReadOnlyModelOptions([{ id: "mode", value: "autopilot" }])).toBe(true);
     expect(hasUnsafeReadOnlyModelOptions([{ id: "mode", value: "   " }])).toBe(false);
+    expect(
+      findUnsafeReadOnlyModelOptionIds([
+        { id: "mode", value: "https://agentclientprotocol.com/protocol/session-modes#agent" },
+        { id: "allow_all", value: "on" },
+        { id: "_t3/session-mode", value: "yolo" },
+        { id: "reasoning_effort", value: "xhigh" },
+      ]),
+    ).toEqual(["mode", "allow_all", "_t3/session-mode"]);
+    expect(hasUnsafeReadOnlyModelOptions([{ id: "allow_all", value: "auto" }])).toBe(true);
+    expect(hasUnsafeReadOnlyModelOptions([{ id: "allow_all", value: "off" }])).toBe(false);
+    expect(hasUnsafeReadOnlyModelOptions({ autopilot: "on" })).toBe(true);
+    expect(hasUnsafeReadOnlyModelOptions({ autopilot: "off", fastMode: true })).toBe(false);
+    expect(hasUnsafeReadOnlyModelOptions({ yolo: true })).toBe(true);
+    expect(hasUnsafeReadOnlyModelOptions({ permission_mode: "bypass" })).toBe(true);
+
+    expect(
+      stripUnsafeReadOnlyModelOptions({
+        instanceId: ProviderInstanceId.make("acpRegistry_github_copilot"),
+        model: "gemini-4-neon",
+        options: [
+          { id: "mode", value: "https://agentclientprotocol.com/protocol/session-modes#agent" },
+          { id: "allow_all", value: "on" },
+          { id: "reasoning_effort", value: "xhigh" },
+          { id: "contextTier", value: "default" },
+        ],
+      }),
+    ).toEqual({
+      instanceId: ProviderInstanceId.make("acpRegistry_github_copilot"),
+      model: "gemini-4-neon",
+      options: [
+        { id: "reasoning_effort", value: "xhigh" },
+        { id: "contextTier", value: "default" },
+      ],
+    });
+    expect(
+      stripUnsafeReadOnlyModelOptions({
+        instanceId: ProviderInstanceId.make("acpRegistry_github_copilot"),
+        model: "gemini-4-neon",
+        options: [
+          { id: "mode", value: "https://agentclientprotocol.com/protocol/session-modes#agent" },
+          { id: "allow_all", value: "on" },
+        ],
+      }),
+    ).toEqual({
+      instanceId: ProviderInstanceId.make("acpRegistry_github_copilot"),
+      model: "gemini-4-neon",
+    });
   });
 
   it("computes host runner capabilities accurately", () => {
@@ -194,6 +243,7 @@ describe("pluginThreadSandbox", () => {
     });
     const enforced = applyReadOnlySandboxPolicy(basePolicy);
     expect(enforced.runtimeMode).toBe("approval-required");
+    expect(enforced.maxRuntimeMode).toBe("approval-required");
     expect(enforced.approvalPolicy).toBe("never");
     expect(enforced.sandboxPolicy).toEqual(READ_ONLY_SANDBOX_POLICY);
 

@@ -2769,7 +2769,7 @@ describe("pluginHostCallbackHttp", () => {
               code: "read_only_sandbox_unsupported",
             });
 
-            // Unsafe options.mode override -> 400 read_only_sandbox_unsupported
+            // Unsafe options.mode / allow_all overrides -> 400 read_only_sandbox_unsupported
             const unsafeModeRes = await handler(
               new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
                 method: "POST",
@@ -2781,15 +2781,19 @@ describe("pluginHostCallbackHttp", () => {
                   modelSelection: {
                     provider: "codex",
                     model: "gpt-6-astra",
-                    options: { mode: "autopilot" },
+                    options: { mode: "autopilot", allow_all: "on" },
                   },
                 }),
               }),
             );
             expect(unsafeModeRes.status).toBe(400);
-            expect(await unsafeModeRes.json()).toMatchObject({
-              code: "read_only_sandbox_unsupported",
-            });
+            const unsafeModeBody = (await unsafeModeRes.json()) as {
+              code: string;
+              error: string;
+            };
+            expect(unsafeModeBody.code).toBe("read_only_sandbox_unsupported");
+            expect(unsafeModeBody.error).toContain("mode");
+            expect(unsafeModeBody.error).toContain("allow_all");
             expect(harness.state.launchedInputs).toHaveLength(0);
 
             // Valid read_only launch: prefers read-only-capable provider (codex over cursor),
@@ -2867,6 +2871,71 @@ describe("pluginHostCallbackHttp", () => {
             );
             expect(failRes.status).toBe(500);
             expect(persistedMap.size).toBe(sizeBeforeFail);
+          });
+
+          // 4. Omitted modelSelection on read_only strips unsafe options from settings.defaultModelSelection
+          //    and preserves benign options like reasoning_effort; unsupported default provider falls back to first read-only provider.
+          const sanitizedDefaultHarness = createHarness({
+            providers: [cursorProvider, PROVIDER_1],
+            defaultModelSelection: {
+              instanceId: PROVIDER_1.instanceId,
+              model: "gpt-6-astra",
+              options: [
+                {
+                  id: "mode",
+                  value: "https://agentclientprotocol.com/protocol/session-modes#agent",
+                },
+                { id: "allow_all", value: "on" },
+                { id: "reasoning_effort", value: "xhigh" },
+              ],
+            },
+          });
+          const { handler: sanitizedDefaultHandler } = yield* sanitizedDefaultHarness.acquire();
+          yield* Effect.promise(async () => {
+            const res = await sanitizedDefaultHandler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Inherited default with unsafe options",
+                  sandboxMode: "read_only",
+                }),
+              }),
+            );
+            expect(res.status).toBe(200);
+            expect(sanitizedDefaultHarness.state.launchedInputs[0]?.modelSelection).toEqual({
+              instanceId: PROVIDER_1.instanceId,
+              model: "gpt-6-astra",
+              options: [{ id: "reasoning_effort", value: "xhigh" }],
+            });
+          });
+
+          const cursorDefaultHarness = createHarness({
+            providers: [cursorProvider, PROVIDER_1],
+            defaultModelSelection: {
+              instanceId: cursorProvider.instanceId,
+              model: "auto",
+            },
+          });
+          const { handler: cursorDefaultHandler } = yield* cursorDefaultHarness.acquire();
+          yield* Effect.promise(async () => {
+            const res = await cursorDefaultHandler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Inherited default on unsupported cursor falls back to codex",
+                  sandboxMode: "read_only",
+                }),
+              }),
+            );
+            expect(res.status).toBe(200);
+            expect(cursorDefaultHarness.state.launchedInputs[0]?.modelSelection).toEqual({
+              instanceId: PROVIDER_1.instanceId,
+              model: "gpt-6-astra",
+            });
           });
         }),
       ),

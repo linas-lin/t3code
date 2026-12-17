@@ -12,6 +12,19 @@ import type {
 
 const COPILOT_META_KEY = "github.com/copilot";
 const COPILOT_SESSION_EVENT = "github.com/copilot/sessionEvent";
+const COPILOT_ALLOW_ALL_CONFIG_ID = "allow_all";
+
+/**
+ * Forces Copilot CLI's `allow_all` permission option to `"off"` when running under a
+ * `readOnly` sandbox policy so every mutating tool call must pass T3's permission gate.
+ */
+export function copilotSessionConfigForPolicy(policy: {
+  readonly sandboxPolicy?: unknown;
+}): ReadonlyArray<{ readonly id: string; readonly value: string }> {
+  return record(policy.sandboxPolicy)?.type === "readOnly"
+    ? [{ id: COPILOT_ALLOW_ALL_CONFIG_ID, value: "off" }]
+    : [];
+}
 
 export const copilotClientCapabilitiesMeta = {
   [COPILOT_META_KEY]: {

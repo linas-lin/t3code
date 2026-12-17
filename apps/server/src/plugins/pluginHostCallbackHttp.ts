@@ -55,10 +55,11 @@ import {
 import * as PluginService from "./PluginService.ts";
 import {
   computeHostRunnerCapabilities,
-  hasUnsafeReadOnlyModelOptions,
+  findUnsafeReadOnlyModelOptionIds,
   isPluginHostProviderAvailable,
   parsePluginHostSandboxMode,
   PluginThreadSandboxStore,
+  stripUnsafeReadOnlyModelOptions,
   supportsReadOnlySandboxDriver,
 } from "./pluginThreadSandbox.ts";
 
@@ -938,9 +939,29 @@ export const layer = Layer.unwrap(
           modelSelection = decoded.value;
         } else {
           if (settings) {
-            modelSelection =
+            const projectDefault =
               resolveProjectSettings(settings, project.id, project).settings
                 .defaultModelSelection ?? null;
+            if (projectDefault) {
+              if (sandboxMode === "read_only") {
+                const defaultProvider = rawProviders.find(
+                  (provider) => provider.instanceId === projectDefault.instanceId,
+                );
+                if (
+                  defaultProvider !== undefined &&
+                  isPluginHostProviderAvailable(defaultProvider) &&
+                  supportsReadOnlySandboxDriver(
+                    defaultProvider.driver,
+                    defaultProvider.instanceId,
+                    settings,
+                  )
+                ) {
+                  modelSelection = stripUnsafeReadOnlyModelOptions(projectDefault);
+                }
+              } else {
+                modelSelection = projectDefault;
+              }
+            }
           }
           if (!modelSelection) {
             const firstReady =
@@ -976,6 +997,7 @@ export const layer = Layer.unwrap(
           const selectedProvider = rawProviders.find(
             (provider) => provider.instanceId === modelSelection.instanceId,
           );
+          const unsafeOptionIds = findUnsafeReadOnlyModelOptionIds(modelSelection.options);
           const supported =
             Option.isSome(sandboxStoreOption) &&
             selectedProvider !== undefined &&
@@ -985,14 +1007,16 @@ export const layer = Layer.unwrap(
               selectedProvider.instanceId,
               settings,
             ) &&
-            !hasUnsafeReadOnlyModelOptions(modelSelection.options);
+            unsafeOptionIds.length === 0;
           if (!supported) {
             return jsonNoStore(
               {
                 error:
                   selectedProvider === undefined
                     ? `Provider "${modelSelection.instanceId}" is unavailable and cannot enforce sandboxMode "read_only".`
-                    : `Provider "${selectedProvider.instanceId}" (driver "${selectedProvider.driver}") does not support enforced sandboxMode "read_only" with the requested options.`,
+                    : unsafeOptionIds.length > 0
+                      ? `Provider "${selectedProvider.instanceId}" (driver "${selectedProvider.driver}") cannot enforce sandboxMode "read_only" with unsafe model options: ${unsafeOptionIds.join(", ")}.`
+                      : `Provider "${selectedProvider.instanceId}" (driver "${selectedProvider.driver}") does not support enforced sandboxMode "read_only" with the requested options.`,
                 code: "read_only_sandbox_unsupported",
               },
               400,
@@ -1230,6 +1254,7 @@ export const layer = Layer.unwrap(
           const selectedProvider = rawProviders.find(
             (provider) => provider.instanceId === effectiveSelection.instanceId,
           );
+          const unsafeOptionIds = findUnsafeReadOnlyModelOptionIds(effectiveSelection.options);
           const supported =
             selectedProvider !== undefined &&
             isPluginHostProviderAvailable(selectedProvider) &&
@@ -1238,14 +1263,16 @@ export const layer = Layer.unwrap(
               selectedProvider.instanceId,
               settings,
             ) &&
-            !hasUnsafeReadOnlyModelOptions(effectiveSelection.options);
+            unsafeOptionIds.length === 0;
           if (!supported) {
             return jsonNoStore(
               {
                 error:
                   selectedProvider === undefined
                     ? `Provider "${effectiveSelection.instanceId}" is unavailable and cannot preserve sandboxMode "read_only" for thread "${threadId}".`
-                    : `Provider "${selectedProvider.instanceId}" (driver "${selectedProvider.driver}") does not support enforced sandboxMode "read_only" for thread "${threadId}".`,
+                    : unsafeOptionIds.length > 0
+                      ? `Provider "${selectedProvider.instanceId}" (driver "${selectedProvider.driver}") cannot preserve sandboxMode "read_only" for thread "${threadId}" with unsafe model options: ${unsafeOptionIds.join(", ")}.`
+                      : `Provider "${selectedProvider.instanceId}" (driver "${selectedProvider.driver}") does not support enforced sandboxMode "read_only" for thread "${threadId}".`,
                 code: "read_only_sandbox_unsupported",
               },
               400,

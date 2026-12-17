@@ -299,27 +299,115 @@ export function supportsReadOnlySandboxDriver(
   return true;
 }
 
+const UNSAFE_READ_ONLY_MODE_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "mode",
+  "sessionmode",
+  "t3sessionmode",
+  "permissionmode",
+  "approvalmode",
+  "collaborationmode",
+]);
+
+const UNSAFE_READ_ONLY_PERMISSION_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "allowall",
+  "allowalltools",
+  "autopilot",
+  "yolo",
+  "autoapprove",
+  "bypasspermissions",
+  "dangerouslyskippermissions",
+  "trustalltools",
+  "permissions",
+]);
+
+const SAFE_OFF_PERMISSION_OPTION_VALUES: ReadonlySet<string> = new Set([
+  "",
+  "off",
+  "false",
+  "none",
+  "0",
+  "no",
+  "disabled",
+  "never",
+]);
+
+function normalizeReadOnlyOptionKey(rawKey: string): string {
+  return rawKey
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+function isUnsafeReadOnlyModelOptionEntry(rawKey: string, value: unknown): boolean {
+  const normalized = normalizeReadOnlyOptionKey(rawKey);
+  if (UNSAFE_READ_ONLY_MODE_OPTION_KEYS.has(normalized)) {
+    if (typeof value === "string") return value.trim().length > 0;
+    return value !== undefined && value !== null && value !== false;
+  }
+  if (UNSAFE_READ_ONLY_PERMISSION_OPTION_KEYS.has(normalized)) {
+    if (value === undefined || value === null || value === false) return false;
+    if (typeof value === "string") {
+      return !SAFE_OFF_PERMISSION_OPTION_VALUES.has(value.trim().toLowerCase());
+    }
+    return true;
+  }
+  return false;
+}
+
+export function findUnsafeReadOnlyModelOptionIds(
+  options:
+    | ReadonlyArray<{ readonly id: string; readonly value: unknown }>
+    | Record<string, unknown>
+    | undefined,
+): ReadonlyArray<string> {
+  if (!options) return [];
+  const unsafe: Array<string> = [];
+  const seen = new Set<string>();
+  const recordUnsafe = (id: string) => {
+    const trimmed = id.trim();
+    if (trimmed.length === 0 || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    unsafe.push(trimmed);
+  };
+  if (Array.isArray(options)) {
+    for (const entry of options) {
+      if (!isRecord(entry) || typeof entry.id !== "string") continue;
+      if (isUnsafeReadOnlyModelOptionEntry(entry.id, entry.value)) {
+        recordUnsafe(entry.id);
+      }
+    }
+    return unsafe;
+  }
+  for (const [key, value] of Object.entries(options)) {
+    if (isUnsafeReadOnlyModelOptionEntry(key, value)) {
+      recordUnsafe(key);
+    }
+  }
+  return unsafe;
+}
+
 export function hasUnsafeReadOnlyModelOptions(
   options:
     | ReadonlyArray<{ readonly id: string; readonly value: unknown }>
     | Record<string, unknown>
     | undefined,
 ): boolean {
-  if (!options) return false;
-  if (Array.isArray(options)) {
-    return options.some((entry) => {
-      if (!isRecord(entry) || typeof entry.id !== "string") return false;
-      if (entry.id.trim().toLowerCase() !== "mode") return false;
-      if (typeof entry.value === "string") return entry.value.trim().length > 0;
-      return entry.value !== undefined && entry.value !== null && entry.value !== false;
-    });
-  }
-  for (const [key, value] of Object.entries(options)) {
-    if (key.trim().toLowerCase() !== "mode") continue;
-    if (typeof value === "string" && value.trim().length > 0) return true;
-    if (typeof value === "boolean" && value) return true;
-  }
-  return false;
+  return findUnsafeReadOnlyModelOptionIds(options).length > 0;
+}
+
+export function stripUnsafeReadOnlyModelOptions<
+  T extends {
+    readonly options?: ReadonlyArray<{ readonly id: string; readonly value: unknown }> | undefined;
+  },
+>(selection: T): T {
+  const options = selection.options;
+  if (!options || options.length === 0) return selection;
+  const filtered = options.filter(
+    (entry) => !isUnsafeReadOnlyModelOptionEntry(entry.id, entry.value),
+  );
+  if (filtered.length === options.length) return selection;
+  const { options: _omitted, ...rest } = selection;
+  return (filtered.length > 0 ? { ...rest, options: filtered } : rest) as T;
 }
 
 export function computeHostRunnerCapabilities(
@@ -357,6 +445,7 @@ export function applyReadOnlySandboxPolicy(
   return {
     ...policy,
     runtimeMode: "approval-required",
+    maxRuntimeMode: "approval-required",
     approvalPolicy: "never",
     sandboxPolicy: READ_ONLY_SANDBOX_POLICY,
   };
@@ -393,6 +482,7 @@ export const layerRuntimePolicyWithPluginSandbox: Layer.Layer<
         }
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
         const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+        const unsafeOptionIds = findUnsafeReadOnlyModelOptionIds(input.modelSelection.options);
         if (
           instance === undefined ||
           !supportsReadOnlySandboxDriver(
@@ -400,13 +490,15 @@ export const layerRuntimePolicyWithPluginSandbox: Layer.Layer<
             input.modelSelection.instanceId,
             settings,
           ) ||
-          hasUnsafeReadOnlyModelOptions(input.modelSelection.options)
+          unsafeOptionIds.length > 0
         ) {
+          const optionSuffix =
+            unsafeOptionIds.length > 0 ? ` (unsafe options: ${unsafeOptionIds.join(", ")})` : "";
           return yield* new RuntimePolicy.RuntimePolicyResolveError({
             projectId: input.thread.projectId,
             providerInstanceId: input.modelSelection.instanceId,
             cause: new Error(
-              `read_only_sandbox_unsupported: provider instance "${input.modelSelection.instanceId}"${instance ? ` (driver "${instance.driverKind}")` : ""} cannot enforce read_only sandbox.`,
+              `read_only_sandbox_unsupported: provider instance "${input.modelSelection.instanceId}"${instance ? ` (driver "${instance.driverKind}")` : ""} cannot enforce read_only sandbox${optionSuffix}.`,
             ),
           });
         }
