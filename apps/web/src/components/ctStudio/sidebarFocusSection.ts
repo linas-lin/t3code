@@ -1,3 +1,4 @@
+import { minuteTick } from "@t3tools/client-runtime/clock";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { toSortableTimestamp } from "@t3tools/client-runtime/state/thread-sort";
@@ -33,6 +34,8 @@ const BUCKET_PRIORITY: Record<SidebarFocusBucket, number> = {
 
 const EMPTY_THREADS: readonly EnvironmentThreadShell[] = [];
 const EMPTY_KEY_SET: ReadonlySet<string> = new Set();
+const noopSubscribe = () => () => {};
+const getUndefinedSnapshot = () => undefined;
 
 const focusTopListeners = new Set<() => void>();
 const focusRecentMinutesListeners = new Set<() => void>();
@@ -474,7 +477,16 @@ export function useSidebarFocusPartition(input: {
     readonly sticky: StickySidebarFocus | null;
   }>({ routeKey: input.routeRowThreadKey, sticky: null });
 
-  const nowMs = parseNowMinuteMs(input.nowMinute);
+  const subscribeTick =
+    input.nowMinute === undefined && input.enabled && recentWindowMinutes > 0
+      ? minuteTick.subscribe
+      : noopSubscribe;
+  const getTickSnapshot =
+    input.nowMinute === undefined && input.enabled && recentWindowMinutes > 0
+      ? minuteTick.getSnapshot
+      : getUndefinedSnapshot;
+  const liveNowMinute = useSyncExternalStore(subscribeTick, getTickSnapshot, getTickSnapshot);
+  const nowMs = parseNowMinuteMs(input.nowMinute ?? liveNowMinute);
 
   // If the user just navigated into a thread that already had an unsent draft, anchor it
   // in the draft bucket immediately so clicking it in the focus shelf doesn't drop it out.
