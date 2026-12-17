@@ -19,6 +19,36 @@ const COPILOT_META_KEY = "github.com/copilot";
 const COPILOT_SESSION_EVENT = "github.com/copilot/sessionEvent";
 const COPILOT_ALLOW_ALL_CONFIG_ID = "allow_all";
 
+/** Allowlists read-only tools + `t3-code` MCP under headless `readOnly` so blocked tools never abort a turn. */
+export const COPILOT_READ_ONLY_SANDBOX_ARGS: ReadonlyArray<string> = [
+  "--no-ask-user",
+  "--disable-builtin-mcps",
+  "--available-tools",
+  "view",
+  "grep",
+  "glob",
+  "t3-code",
+  "--deny-tool",
+  "shell",
+  "write",
+  "url",
+  "memory",
+];
+
+function isHeadlessReadOnlyPolicy(policy: {
+  readonly approvalPolicy?: unknown;
+  readonly sandboxPolicy?: unknown;
+}): boolean {
+  return policy.approvalPolicy === "never" && record(policy.sandboxPolicy)?.type === "readOnly";
+}
+
+export function copilotReadOnlySpawnArgs(policy: {
+  readonly approvalPolicy?: unknown;
+  readonly sandboxPolicy?: unknown;
+}): ReadonlyArray<string> {
+  return isHeadlessReadOnlyPolicy(policy) ? COPILOT_READ_ONLY_SANDBOX_ARGS : [];
+}
+
 /**
  * Forces Copilot CLI's `allow_all` permission option to `"off"` when running under a
  * `readOnly` sandbox policy so every mutating tool call must pass T3's permission gate.

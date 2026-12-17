@@ -13,6 +13,7 @@ import { extractOpenCodeElicitationForm } from "./opencodeAcp.ts";
 import { extractAcpSubagentSessionEvent } from "./subagentSessions.ts";
 import {
   copilotClientCapabilitiesMeta,
+  copilotReadOnlySpawnArgs,
   copilotSessionConfigForPolicy,
   extractCopilotSubagentUpdate,
   isCopilotLostSessionError,
@@ -138,6 +139,7 @@ export function acpRegistryPromptFailure(agentId: string, cause: unknown) {
 function makeAcpRegistryRuntime(
   options: AcpRegistryAdapterOptions,
   catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"],
+  isCopilot: boolean,
 ) {
   return (
     input: AcpAdapterRuntimeInput,
@@ -159,16 +161,21 @@ function makeAcpRegistryRuntime(
               }),
           ),
         );
+      const extraArgs = isCopilot ? copilotReadOnlySpawnArgs(input.runtimePolicy) : [];
+      const baseSpawn =
+        extraArgs.length === 0
+          ? resolved.spawn
+          : { ...resolved.spawn, args: [...resolved.spawn.args, ...extraArgs] };
       const context = yield* Layer.build(
         AcpSessionRuntime.layer({
           ...runtimeInput,
           clientCapabilities: { ...runtimeInput.clientCapabilities, plan: {} },
           spawn:
             processEnvironment === undefined
-              ? resolved.spawn
+              ? baseSpawn
               : {
-                  ...resolved.spawn,
-                  env: { ...resolved.spawn.env, ...processEnvironment },
+                  ...baseSpawn,
+                  env: { ...baseSpawn.env, ...processEnvironment },
                 },
           ...(options.settings.authMethodId ? { authMethodId: options.settings.authMethodId } : {}),
           customModels: readCustomModelEntries(options.settings.customModels).map(
@@ -350,7 +357,7 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
           sessionConfigForPolicy: copilotSessionConfigForPolicy,
         }),
     mcpOverHttp: useHttpMcpServers,
-    makeRuntime: options.makeRuntime ?? makeAcpRegistryRuntime(runtimeOptions, catalog),
+    makeRuntime: options.makeRuntime ?? makeAcpRegistryRuntime(runtimeOptions, catalog, isCopilot),
     ...(runtimeCoordinator === undefined
       ? {}
       : {

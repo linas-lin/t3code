@@ -7,7 +7,12 @@ import {
   type AcpRuntimePolicy,
 } from "@t3tools/provider-acp/server/clientPolicy";
 import { withTrackedPermissionToolCall } from "@t3tools/provider-acp/server/runtimeModel";
-import { copilotSessionConfigForPolicy, makeCopilotSubagentRouting } from "../server/copilotAcp.ts";
+import {
+  COPILOT_READ_ONLY_SANDBOX_ARGS,
+  copilotReadOnlySpawnArgs,
+  copilotSessionConfigForPolicy,
+  makeCopilotSubagentRouting,
+} from "../server/copilotAcp.ts";
 
 const HEADLESS_READ_ONLY_POLICY: AcpRuntimePolicy = {
   runtimeMode: "approval-required",
@@ -36,6 +41,30 @@ describe("copilotSessionConfigForPolicy", () => {
     expect(copilotSessionConfigForPolicy({ sandboxPolicy: { type: "dangerFullAccess" } })).toEqual(
       [],
     );
+  });
+
+  it("appends strict read-only tool allowlist spawn args only for headless readOnly sandbox policies", () => {
+    expect(copilotReadOnlySpawnArgs(HEADLESS_READ_ONLY_POLICY)).toEqual(
+      COPILOT_READ_ONLY_SANDBOX_ARGS,
+    );
+    expect(COPILOT_READ_ONLY_SANDBOX_ARGS).toContain("--available-tools");
+    expect(COPILOT_READ_ONLY_SANDBOX_ARGS).toContain("t3-code");
+    expect(COPILOT_READ_ONLY_SANDBOX_ARGS).toContain("--disable-builtin-mcps");
+    expect(COPILOT_READ_ONLY_SANDBOX_ARGS).not.toContain("bash");
+
+    expect(copilotReadOnlySpawnArgs({})).toEqual([]);
+    expect(
+      copilotReadOnlySpawnArgs({
+        approvalPolicy: "on-request",
+        sandboxPolicy: { type: "readOnly" },
+      }),
+    ).toEqual([]);
+    expect(
+      copilotReadOnlySpawnArgs({
+        approvalPolicy: "never",
+        sandboxPolicy: { type: "workspaceWrite" },
+      }),
+    ).toEqual([]);
   });
 });
 
