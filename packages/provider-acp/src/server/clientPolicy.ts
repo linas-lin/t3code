@@ -306,14 +306,63 @@ function isAcpMutationKind(toolKind: string): boolean {
   return toolKind === "edit" || toolKind === "delete" || toolKind === "move";
 }
 
+const QUALIFIED_T3_MCP_TOOL_NAME_RE = /^mcp__t3-code__[A-Za-z0-9_]+$/;
+
+/**
+ * Returns true only when an ACP permission request carries structured, server-qualified
+ * evidence that it targets T3 Code's own authenticated `t3-code` MCP server (which enforces
+ * `readOnlySandbox` on every tool call), never a shell command, file mutation, or external MCP.
+ */
+export function isVerifiedT3CodeMcpPermissionRequest(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): boolean {
+  if (request.subject?.type === "command") return false;
+  const kind = request.toolCall.kind;
+  if (kind === "execute" || kind === "edit" || kind === "delete" || kind === "move") {
+    return false;
+  }
+  const rawInput = unknownRecord(request.toolCall.rawInput);
+  if (typeof rawInput?.CommandLine === "string" || typeof rawInput?.command === "string") {
+    return false;
+  }
+
+  const meta = unknownRecord(request.toolCall._meta);
+  const metaServerId = typeof meta?.serverId === "string" ? meta.serverId.trim() : "";
+  const metaToolName = typeof meta?.toolName === "string" ? meta.toolName.trim() : "";
+  if (metaServerId === "t3-code" && metaToolName.length > 0) {
+    return true;
+  }
+
+  const kiroMeta = unknownRecord(meta?.kiro);
+  const kiroToolId = typeof rawInput?.tool_id === "string" ? rawInput.tool_id.trim() : "";
+  if (kiroMeta?.serverName === "t3-code" && kiroToolId.startsWith("t3-code::")) {
+    return true;
+  }
+
+  const claudeMeta = unknownRecord(meta?.claudeCode);
+  const candidates = [request.toolCall.name, claudeMeta?.toolName, request.toolCall.title];
+  return candidates.some(
+    (value) => typeof value === "string" && QUALIFIED_T3_MCP_TOOL_NAME_RE.test(value.trim()),
+  );
+}
+
 export function acpPermissionDisposition(
   runtimePolicy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
 ): AcpPermissionDisposition {
-  return acpOperationDisposition(runtimePolicy, {
+  const disposition = acpOperationDisposition(runtimePolicy, {
     kind: request.subject?.type === "command" ? "execute" : request.toolCall.kind,
     changedPaths: acpChangedPathsOfToolCall(request.toolCall),
   });
+  if (
+    disposition === "deny" &&
+    runtimePolicy.approvalPolicy === "never" &&
+    unknownRecord(runtimePolicy.sandboxPolicy)?.type === "readOnly" &&
+    isVerifiedT3CodeMcpPermissionRequest(request)
+  ) {
+    return "allow";
+  }
+  return disposition;
 }
 
 export function acpMcpToolApprovalElicitationDisposition(

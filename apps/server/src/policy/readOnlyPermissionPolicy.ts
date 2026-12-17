@@ -27,6 +27,9 @@ function isPolicyEligibleForReadOnlyAutoAllow(policy: ReadOnlyPolicyInput): bool
     return false;
   }
   const sandboxType = unknownRecord(policy.sandboxPolicy)?.type;
+  if (sandboxType === "readOnly") {
+    return policy.approvalPolicy === "never";
+  }
   if (
     sandboxType !== undefined &&
     sandboxType !== "dangerFullAccess" &&
@@ -38,6 +41,7 @@ function isPolicyEligibleForReadOnlyAutoAllow(policy: ReadOnlyPolicyInput): bool
 }
 
 const READ_ONLY_T3_CODE_TOOLS = new Set([
+  TOOL_SEARCH,
   "ci_logs",
   "list_issues",
   "list_scheduled_tasks",
@@ -48,15 +52,37 @@ const READ_ONLY_T3_CODE_TOOLS = new Set([
   "pull_request_read",
   "read_issue",
   "read_pull_request_guide",
+  "t3_background_wait",
+  "t3_environment_links",
   "t3_environment_read",
+  "t3_mcp_servers_read",
   "t3_project_list",
   "t3_project_read",
+  "t3_theme_read",
   "t3_thread_list",
   "t3_thread_read",
   "t3_thread_search",
+  "t3_thread_wait",
+  "t3_widget_list",
   "t3_worktree_list",
   "t3_worktree_status",
 ]);
+
+export function isToolAllowedInReadOnlySandbox(
+  toolName: string,
+  options?: {
+    readonly snapshot?: ReadOnlyPolicySnapshot | undefined;
+    readonly allowToolCallProxy?: boolean | undefined;
+  },
+): boolean {
+  const tool = toolName.trim();
+  if (!tool) return false;
+  if (tool === TOOL_CALL) {
+    return options?.allowToolCallProxy === true;
+  }
+  const snapshot = options?.snapshot ?? getReadOnlyPolicySnapshot();
+  return READ_ONLY_T3_CODE_TOOLS.has(tool) || snapshot.pluginReadOnlyMcpTools.has(tool);
+}
 
 function isSafeT3CodeMcpTool(
   tool: string,

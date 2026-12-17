@@ -89,6 +89,7 @@ import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
 import * as PluginMcpBridge from "../plugins/pluginMcpBridge.ts";
 import { PluginThreadSandboxStore } from "../plugins/pluginThreadSandbox.ts";
+import { isToolAllowedInReadOnlySandbox } from "../policy/readOnlyPermissionPolicy.ts";
 import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
 import * as HomeWidgetHandlers from "./toolkits/homeWidgets/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
@@ -1774,6 +1775,7 @@ const layerToolExposure = Layer.effect(
               ? {
                   pluginId: pluginMeta.pluginId,
                   pluginLabel: pluginMeta.pluginName,
+                  pluginReadOnly: pluginMeta.readOnly,
                   searchContext: `${pluginMeta.pluginId} ${pluginMeta.pluginName} ${pluginMeta.hint}`,
                   ...(pluginMeta.keywords !== undefined ? { keywords: pluginMeta.keywords } : {}),
                 }
@@ -1862,6 +1864,23 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
             new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),
           );
         }
+        if (
+          invocation.thread.readOnlySandbox === true &&
+          !PluginMcpBridge.isPluginToolReadOnly(server, name) &&
+          !isToolAllowedInReadOnlySandbox(name)
+        ) {
+          return Effect.succeed(
+            new McpSchema.CallToolResult({
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: `MCP tool "${name}" is blocked because this thread runs in a read-only sandbox.`,
+                },
+              ],
+            }),
+          );
+        }
         const rawArgs = record?.arguments;
         if (
           rawArgs !== undefined &&
@@ -1944,12 +1963,14 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
  */
 const layerDeferredListing = McpServer.visibility(
   Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
     const exposure = yield* McpToolExposure.McpToolExposure;
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
+      const thread = Option.getOrUndefined(scope)?.thread;
+      const providerSessionId = thread?.providerSessionId;
       if (
         providerSessionId !== undefined &&
         headers[MCP_DIRECT_TOOLS_HEADER]?.trim() === "1" &&
@@ -1958,6 +1979,15 @@ const layerDeferredListing = McpServer.visibility(
         return false;
       }
       const mode = parseMcpToolExposureMode(headers[MCP_TOOL_EXPOSURE_HEADER]);
+      if (
+        thread?.readOnlySandbox === true &&
+        !PluginMcpBridge.isPluginToolReadOnly(server, target) &&
+        !isToolAllowedInReadOnlySandbox(target, {
+          allowToolCallProxy: mode === "deferred-proxy",
+        })
+      ) {
+        return false;
+      }
       if (mode === undefined || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
       }

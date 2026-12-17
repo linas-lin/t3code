@@ -2,6 +2,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as AcpSchema from "effect-acp/compat";
 import * as AcpErrors from "effect-acp/errors";
+import {
+  acpPermissionDisposition,
+  type AcpPermissionDisposition,
+  type AcpRuntimePolicy,
+} from "@t3tools/provider-acp/server/clientPolicy";
 import type { AcpToolCallState } from "@t3tools/provider-acp/server/runtimeModel";
 import type {
   AcpAdapterExtensionContext,
@@ -249,7 +254,37 @@ export function makeCopilotSubagentRouting() {
     return task === undefined ? normalized : { ...normalized, sessionId: childSessionId(task) };
   };
 
-  return { registerExtensions, normalizeSessionUpdate };
+  /**
+   * Stamps Copilot's native `tool.execution_start` MCP server identity onto `request_permission`
+   * before evaluating `acpPermissionDisposition`, so headless `readOnly` threads allow verified
+   * `t3-code` MCP calls (enforced server-side by `McpHttpServer`) even if `request_permission`
+   * arrives before `tool_call`, while continuing to deny shell execution, writes, and external MCPs.
+   */
+  const permissionDisposition = (
+    policy: AcpRuntimePolicy,
+    request: AcpSchema.RequestPermissionRequest,
+  ): AcpPermissionDisposition => {
+    const identity = sessions
+      .get(request.sessionId)
+      ?.toolIdentityByCallId.get(request.toolCall.toolCallId);
+    const enrichedRequest =
+      identity?.kind === "mcp" && request.toolCall._meta?.serverId === undefined
+        ? {
+            ...request,
+            toolCall: {
+              ...request.toolCall,
+              _meta: {
+                ...request.toolCall._meta,
+                serverId: identity.server,
+                toolName: identity.tool,
+              },
+            },
+          }
+        : request;
+    return acpPermissionDisposition(policy, enrichedRequest);
+  };
+
+  return { registerExtensions, normalizeSessionUpdate, permissionDisposition };
 }
 
 export function extractCopilotSubagentUpdate(

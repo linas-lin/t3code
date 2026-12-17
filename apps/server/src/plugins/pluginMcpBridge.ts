@@ -26,6 +26,7 @@ interface PluginToolSearchMetadata {
   readonly pluginId: string;
   readonly pluginName: string;
   readonly hint: string;
+  readonly readOnly: boolean;
   readonly keywords?: ReadonlyArray<string> | undefined;
 }
 
@@ -306,6 +307,17 @@ export function getPluginToolSearchMetadata(
   return state?.activeToolMetadata.get(toolName);
 }
 
+/**
+ * Reports whether `toolName` is an active plugin MCP tool explicitly declared `readOnly: true`
+ * and non-destructive. Returns `false` for built-in tools and mutating/unannotated plugin tools.
+ */
+export function isPluginToolReadOnly(
+  server: McpServer.McpServer["Service"],
+  toolName: string,
+): boolean {
+  return getPluginToolSearchMetadata(server, toolName)?.readOnly === true;
+}
+
 function stringifyMcpValue(value: unknown): string {
   if (typeof value === "string") return value;
   try {
@@ -568,6 +580,7 @@ export const attach = Effect.gen(function* () {
               pluginId: plugin.pluginId,
               pluginName,
               hint,
+              readOnly: decl.readOnly === true && decl.destructive !== true,
               ...(decl.keywords !== undefined ? { keywords: decl.keywords } : {}),
             });
           }
@@ -650,8 +663,19 @@ export const layerVisibility = McpServer.visibility(
       if (Option.isNone(pluginServiceOption)) {
         return false;
       }
+      const invocationOption = yield* Effect.serviceOption(
+        McpInvocationContext.McpInvocationContext,
+      );
+      const readOnlySandbox =
+        Option.isSome(invocationOption) && invocationOption.value.thread?.readOnlySandbox === true;
       const enabled = yield* pluginServiceOption.value.listEnabledMcpPlugins();
-      return enabled.some((plugin) => plugin.mcp.tools.some((tool) => tool.name === target));
+      return enabled.some((plugin) =>
+        plugin.mcp.tools.some(
+          (tool) =>
+            tool.name === target &&
+            (!readOnlySandbox || (tool.readOnly === true && tool.destructive !== true)),
+        ),
+      );
     });
   }),
   { global: true },

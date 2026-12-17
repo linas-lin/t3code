@@ -74,6 +74,7 @@ import {
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import { PluginThreadSandboxStore } from "../plugins/pluginThreadSandbox.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import {
@@ -523,6 +524,7 @@ export const layerWithOptions = (
       /** Unreadable settings must preserve explicit browser-access opt-outs. */
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
+      const pluginThreadSandbox = yield* Effect.serviceOption(PluginThreadSandboxStore);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
       const withEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
@@ -593,6 +595,27 @@ export const layerWithOptions = (
           );
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
         function* (threadId: ThreadId) {
+          const readOnlySandbox = Option.isSome(pluginThreadSandbox)
+            ? yield* pluginThreadSandbox.value
+                .isReadOnly(threadId)
+                .pipe(Effect.catchCause(() => Effect.succeed(false)))
+            : false;
+          if (readOnlySandbox) {
+            // Read-only sandbox threads withhold browser, device, and external user MCP servers;
+            // only T3's own read-only-filtered `t3-code` MCP server remains available.
+            const settings = Option.isSome(serverSettings)
+              ? yield* serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+              : null;
+            const resolved = settings
+              ? resolveAgentTools(settings, null)
+              : EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+            return {
+              mcpProject: undefined,
+              browser: false,
+              device: false,
+              tools: agentTools([], resolved.disabledSkills, resolved.disabledAgentMcpServers),
+            };
+          }
           if (Option.isNone(serverSettings))
             return {
               mcpProject: undefined,

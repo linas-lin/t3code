@@ -1,6 +1,7 @@
 import * as Layer from "effect/Layer";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { isSafeReadOnlyClaudeTool } from "../../policy/readOnlyPermissionPolicy.ts";
+import { getReadOnlyPolicySnapshot } from "../../policy/readOnlyPolicyRegistry.ts";
 import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
@@ -3055,8 +3056,14 @@ export function claudeMcpQueryOverrides(input: {
     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
   }
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+  const pluginReadOnlyMcpTools = input.readOnlySandbox
+    ? Array.from(
+        getReadOnlyPolicySnapshot().pluginReadOnlyMcpTools,
+        (toolName) => `mcp__${CLAUDE_T3_MCP_SERVER}__${toolName}`,
+      )
+    : [];
   const mcpAllowedTools = input.readOnlySandbox
-    ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
+    ? [...CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS, ...pluginReadOnlyMcpTools]
     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
   // The user's servers are not pre-approved: full access already skips the
   // prompt, so an allow rule would only bypass the modes that ask to approve.

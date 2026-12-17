@@ -812,6 +812,8 @@ function openCodeRuntimePermissionRules(
     if (recordString(access, "type") === "fullAccess") {
       rules.push({ permission: "external_directory", pattern: "*", action: "allow" });
     }
+    // T3's authenticated `t3-code` MCP server enforces readOnlySandbox on tools/list and tools/call.
+    rules.push({ permission: "t3-code_*", pattern: "*", action: "allow" });
   }
 
   if (!requiresApproval && sandboxType === "workspaceWrite") {

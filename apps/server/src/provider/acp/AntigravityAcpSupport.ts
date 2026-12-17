@@ -267,7 +267,16 @@ export function antigravityPermissionDisposition(
   request: EffectAcpSchema.RequestPermissionRequest,
 ) {
   const disposition = acpPermissionDisposition(policy, request);
-  if (disposition === "deny") return "deny";
+  if (disposition === "deny") {
+    if (
+      policy.approvalPolicy === "never" &&
+      unknownRecord(policy.sandboxPolicy)?.type === "readOnly" &&
+      isSafeReadOnlyAcpRequest(policy, request)
+    ) {
+      return "allow";
+    }
+    return "deny";
+  }
   // T3 authorizes its own MCP server, so Auto and Auto-accept edits run it unasked, as Claude does.
   if (
     (policy.runtimeMode === "auto" || policy.runtimeMode === "auto-accept-edits") &&

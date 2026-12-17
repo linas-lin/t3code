@@ -37,6 +37,7 @@ export interface SearchableTool {
   readonly isEnabled?: () => boolean;
   readonly pluginId?: string | undefined;
   readonly pluginLabel?: string | undefined;
+  readonly pluginReadOnly?: boolean | undefined;
   readonly searchContext?: string | undefined;
   readonly keywords?: ReadonlyArray<string> | undefined;
 }
@@ -48,7 +49,10 @@ export class McpToolExposure extends Context.Service<
     readonly search: (
       providerSessionId: string,
       query: string,
-      options?: { readonly mode?: McpToolExposureMode | undefined },
+      options?: {
+        readonly mode?: McpToolExposureMode | undefined;
+        readonly allowTool?: ((tool: SearchableTool) => boolean) | undefined;
+      },
     ) => Effect.Effect<ReadonlyArray<ListedTool>>;
     readonly isListed: (
       providerSessionId: string,
@@ -149,7 +153,8 @@ export const make = (
         (tool) =>
           tool.name !== TOOL_SEARCH &&
           tool.name !== TOOL_CALL &&
-          (tool.isEnabled === undefined || tool.isEnabled()),
+          (tool.isEnabled === undefined || tool.isEnabled()) &&
+          (options?.allowTool === undefined || options.allowTool(tool)),
       );
 
       if (CATALOG_PLUGIN_QUERIES.has(normalizedQuery) || CATALOG_ALL_QUERIES.has(normalizedQuery)) {

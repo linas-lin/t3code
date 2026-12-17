@@ -209,6 +209,7 @@ it.live(
 
         const serverLayer = McpHttpServer.layerMcpTransport(
           probeRegistration.pipe(
+            Layer.merge(McpHttpServer.layerToolSearch),
             Layer.tap(() => PluginMcpBridge.attach),
             Layer.merge(PluginMcpBridge.layerVisibility),
             Layer.provide(ToolFailures.layer),
@@ -240,11 +241,12 @@ it.live(
         });
         yield* Effect.addFinalizer(() => Effect.promise(() => dispose()));
 
-        const connect = async (token: string) => {
+        const connect = async (token: string, extraHeaders?: Readonly<Record<string, string>>) => {
           const baseHeaders = {
             "content-type": "application/json",
             accept: "application/json, text/event-stream",
             authorization: `Bearer ${token}`,
+            ...extraHeaders,
           };
           const initRes = await handler(
             new Request("http://127.0.0.1/mcp", {
@@ -265,7 +267,7 @@ it.live(
           expect(initRes.status).toBe(200);
           const sessionId = initRes.headers.get("mcp-session-id")!;
           let nextId = 2;
-          return async (toolName: string) => {
+          const rpc = async <T>(method: string, params: Record<string, unknown>) => {
             const response = await handler(
               new Request("http://127.0.0.1/mcp", {
                 method: "POST",
@@ -277,8 +279,8 @@ it.live(
                 body: JSON.stringify({
                   jsonrpc: "2.0",
                   id: nextId++,
-                  method: "tools/call",
-                  params: { name: toolName, arguments: {} },
+                  method,
+                  params,
                 }),
               }),
             );
@@ -291,34 +293,76 @@ it.live(
               (line) =>
                 JSON.parse(line.replace(/^data: /u, "")) as {
                   id?: number;
-                  result?: {
-                    isError?: boolean;
-                    content?: ReadonlyArray<{ text?: string }>;
-                  };
+                  result?: T;
                 },
             );
             return payloads.find((entry) => typeof entry.id === "number")?.result;
           };
+          return {
+            call: (toolName: string, args: Record<string, unknown> = {}) =>
+              rpc<{
+                isError?: boolean;
+                content?: ReadonlyArray<{ text?: string }>;
+              }>("tools/call", { name: toolName, arguments: args }),
+            list: () => rpc<{ tools?: ReadonlyArray<{ name: string }> }>("tools/list", {}),
+          };
         };
 
         yield* Effect.promise(async () => {
-          const callAsReadOnly = await connect("roToken");
-          const callAsNormal = await connect("normalToken");
+          const roClient = await connect("roToken");
+          const roDeferredClient = await connect("roToken", {
+            "t3-tool-exposure": "deferred",
+          });
+          const normalClient = await connect("normalToken");
+
+          // tools/list on read_only thread hides mutating/unannotated/destructive plugin tools
+          const roListedNames = (await roClient.list())?.tools?.map((t) => t.name) ?? [];
+          expect(roListedNames).toContain("plugin_ro_query");
+          expect(roListedNames).not.toContain("plugin_mutating");
+          expect(roListedNames).not.toContain("plugin_unspecified");
+          expect(roListedNames).not.toContain("plugin_destructive");
+          expect(roListedNames).not.toContain("probe_write");
+
+          // deferred tools/list + tool_search on read_only thread exposes tool_search and returns only read-only tools
+          const roDeferredNames = (await roDeferredClient.list())?.tools?.map((t) => t.name) ?? [];
+          expect(roDeferredNames).toContain("tool_search");
+          expect(roDeferredNames).not.toContain("delegate_task");
+          const searchRes = await roDeferredClient.call("tool_search", { query: "plugin" });
+          expect(searchRes?.isError).toBe(false);
+          const searchText = JSON.stringify(searchRes?.content ?? []);
+          expect(searchText).toContain("plugin_ro_query");
+          expect(searchText).not.toContain("plugin_mutating");
+          expect(searchText).not.toContain("plugin_destructive");
+          expect(searchText).not.toContain("plugin_unspecified");
+
+          // tool_call proxy blocks mutating tools on read_only threads and allows read-only plugin tools
+          const proxyBlocked = await roClient.call("tool_call", {
+            name: "plugin_mutating",
+            arguments: {},
+          });
+          expect(proxyBlocked?.isError).toBe(true);
+          expect(JSON.stringify(proxyBlocked?.content ?? [])).toContain("read-only sandbox");
+
+          const proxyAllowed = await roClient.call("tool_call", {
+            name: "plugin_ro_query",
+            arguments: {},
+          });
+          expect(proxyAllowed?.isError).toBe(false);
 
           // Built-in tools from read_only thread: reads allowed, writes & actsAsCaller blocked
-          const roRead = await callAsReadOnly("probe_read");
+          const roRead = await roClient.call("probe_read");
           expect(roRead?.isError).toBe(false);
 
-          const roWrite = await callAsReadOnly("probe_write");
+          const roWrite = await roClient.call("probe_write");
           expect(roWrite?.isError).toBe(true);
           expect(JSON.stringify(roWrite?.content ?? [])).toContain("read-only sandbox");
 
-          const roAct = await callAsReadOnly("probe_act");
+          const roAct = await roClient.call("probe_act");
           expect(roAct?.isError).toBe(true);
           expect(JSON.stringify(roAct?.content ?? [])).toContain("read-only sandbox");
 
           // Plugin MCP tools from read_only thread: only readOnly: true && !destructive allowed
-          const roPluginOk = await callAsReadOnly("plugin_ro_query");
+          const roPluginOk = await roClient.call("plugin_ro_query");
           expect(roPluginOk?.isError).toBe(false);
 
           for (const blockedTool of [
@@ -326,26 +370,26 @@ it.live(
             "plugin_unspecified",
             "plugin_destructive",
           ]) {
-            const res = await callAsReadOnly(blockedTool);
+            const res = await roClient.call(blockedTool);
             expect(res?.isError).toBe(true);
             expect(JSON.stringify(res?.content ?? [])).toContain("read-only sandbox");
           }
 
           expect(builtinCallLog).toEqual(["probe_read"]);
-          expect(pluginCallLog).toEqual(["plugin_ro_query"]);
+          expect(pluginCallLog).toEqual(["plugin_ro_query", "plugin_ro_query"]);
 
           // Normal thread can call mutating built-in and plugin tools without restriction
-          const normalWrite = await callAsNormal("probe_write");
+          const normalWrite = await normalClient.call("probe_write");
           expect(normalWrite?.isError).toBe(false);
 
-          const normalAct = await callAsNormal("probe_act");
+          const normalAct = await normalClient.call("probe_act");
           expect(normalAct?.isError).toBe(false);
 
-          const normalPluginWrite = await callAsNormal("plugin_mutating");
+          const normalPluginWrite = await normalClient.call("plugin_mutating");
           expect(normalPluginWrite?.isError).toBe(false);
 
           expect(builtinCallLog).toEqual(["probe_read", "probe_write", "probe_act"]);
-          expect(pluginCallLog).toEqual(["plugin_ro_query", "plugin_mutating"]);
+          expect(pluginCallLog).toEqual(["plugin_ro_query", "plugin_ro_query", "plugin_mutating"]);
         });
       }),
     ).pipe(Effect.provide(McpProviderSessions.layer)),

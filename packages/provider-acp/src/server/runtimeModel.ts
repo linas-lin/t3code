@@ -1336,6 +1336,9 @@ export function withTrackedPermissionToolCall(
       ...(inheritedContent.length > 0
         ? { content: inheritedContent as ReadonlyArray<EffectAcpSchema.ToolCallContent> }
         : {}),
+      ...(params.toolCall._meta === undefined && isRecord(tracked.data._meta)
+        ? { _meta: tracked.data._meta as NonNullable<EffectAcpSchema.ToolCallUpdate["_meta"]> }
+        : {}),
     },
   };
 }
