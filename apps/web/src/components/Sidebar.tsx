@@ -305,6 +305,8 @@ import {
 } from "./sidebar/SidebarListMarkers";
 import { CollapsibleSectionHeader } from "./ui/collapsible-section-header";
 import {
+  useMirrorRouteRevealGuard,
+  useMirrorThreadHandlers,
   useSidebarFocusExpanded,
   useSidebarFocusPartition,
   useSidebarFocusTopEnabled,
@@ -1274,9 +1276,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     routeThreadRef === null
       ? null
       : scopedThreadKey(resolveListedAncestorThreadRef(routeThreadRef, threads));
+  const mirrorRouteReveal = useMirrorRouteRevealGuard({
+    routeRowThreadKey,
+    resolveListedThreadKey: (threadRef) =>
+      scopedThreadKey(resolveListedAncestorThreadRef(threadRef, threads)),
+    readLandedRouteKey: () => readRouteThreadKey(router),
+  });
   // The open draft's first send names its thread in place; a finalized draft reached by
   // navigation resolves through its redirect instead, and still reveals.
-  const routeKeyInPlace = routeDraftThread?.promotedTo != null;
+  const routeKeyInPlace = routeDraftThread?.promotedTo != null || mirrorRouteReveal.isInPlace;
   // An unsent draft or a utility page such as Pull Requests lists no row but is
   // still a route, so returning to the previous thread counts as a new route;
   // null is left for Settings' gap.
@@ -1325,6 +1333,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setPersistedProjectScopeKeys([]);
   }, [clearSelection, revealWidensScope, setPersistedProjectScopeKeys]);
   const revealActiveRow = useActiveRowReveal(routeReveal, routeRevealKey, routeKeyInPlace);
+  mirrorRouteReveal.consume();
   const [departingThreadKey, setDepartingThreadKey] = useState<string | null>(null);
   if (departingThreadKey !== null && departingThreadKey !== routeThreadKey) {
     setDepartingThreadKey(null);
@@ -1877,6 +1886,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     doc.addEventListener("pointerdown", disarm, true);
   };
   const handleThreadClickStable = useStableCallback(handleThreadClick);
+  const {
+    onMirrorThreadClick: handleMirrorThreadClickStable,
+    onMirrorThreadActivate: activateMirrorThreadStable,
+  } = useMirrorThreadHandlers(mirrorRouteReveal, handleThreadClickStable, navigateToThread);
 
   // Snapshot navigation before partition mutation; background parks use a null plan.
   const planForwardNavigation = (
@@ -4216,8 +4229,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             EMPTY_PROVIDER_ENTRIES
                           }
                           timestampFormat={timestampFormat}
-                          onThreadClick={handleThreadClickStable}
-                          onThreadActivate={navigateToThread}
+                          onThreadClick={
+                            isMirror ? handleMirrorThreadClickStable : handleThreadClickStable
+                          }
+                          onThreadActivate={
+                            isMirror ? activateMirrorThreadStable : navigateToThread
+                          }
                           onStartRename={startThreadRename}
                           onRenameTitleChange={setRenamingTitle}
                           onCommitRename={commitThreadRename}

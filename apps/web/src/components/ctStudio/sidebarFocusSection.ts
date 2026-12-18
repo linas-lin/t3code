@@ -7,11 +7,13 @@ import {
   resolveThreadListRowStatus,
   type ThreadListStatus,
 } from "@t3tools/client-runtime/state/thread-status";
-import { useState, useSyncExternalStore } from "react";
+import type { ScopedThreadRef } from "@t3tools/contracts";
+import { type MouseEvent as ReactMouseEvent, useState, useSyncExternalStore } from "react";
 
 import { composerDraftHasUserContent, useComposerDraftStore } from "../../composerDraftStore";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { useUiStateStore } from "../../uiStateStore";
-import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
+import { isSidebarNestedLinkClick, resolveThreadLastVisitedAt } from "../Sidebar.logic";
 
 const SIDEBAR_FOCUS_TOP_STORAGE_KEY = "t3code:ct-studio:sidebar-focus-top";
 const SIDEBAR_FOCUS_EXPANDED_STORAGE_KEY = "t3code:ct-studio:sidebar-focus-expanded";
@@ -453,6 +455,104 @@ function useUnsentDraftThreadKeys(enabled: boolean): ReadonlySet<string> {
   });
 
   return serialized === "" ? EMPTY_KEY_SET : new Set(serialized.split("\n"));
+}
+
+export interface MirrorRouteRevealIntent {
+  readonly fromKey: string | null;
+  readonly targetKey: string;
+}
+
+export function isMirrorRouteRevealInPlace(
+  intent: MirrorRouteRevealIntent | null,
+  routeRowThreadKey: string | null,
+): boolean {
+  return intent !== null && routeRowThreadKey !== null && intent.targetKey === routeRowThreadKey;
+}
+
+export function shouldClearMirrorRouteRevealIntent(
+  intent: MirrorRouteRevealIntent | null,
+  routeRowThreadKey: string | null,
+): boolean {
+  return intent !== null && routeRowThreadKey !== intent.fromKey;
+}
+
+export interface MirrorRouteRevealGuard {
+  readonly isInPlace: boolean;
+  readonly consume: () => void;
+  readonly arm: (
+    threadRef: ScopedThreadRef,
+  ) => { readonly targetKey: string; readonly listedTargetKey: string } | null;
+  readonly disarmIfUnlanded: (
+    armed: { readonly targetKey: string; readonly listedTargetKey: string } | null,
+  ) => void;
+}
+
+export function useMirrorRouteRevealGuard(input: {
+  readonly routeRowThreadKey: string | null;
+  readonly resolveListedThreadKey: (threadRef: ScopedThreadRef) => string;
+  readonly readLandedRouteKey: () => string | null;
+}): MirrorRouteRevealGuard {
+  const [intent, setIntent] = useState<MirrorRouteRevealIntent | null>(null);
+  const isInPlace = isMirrorRouteRevealInPlace(intent, input.routeRowThreadKey);
+
+  const consume = () => {
+    if (shouldClearMirrorRouteRevealIntent(intent, input.routeRowThreadKey)) {
+      setIntent(null);
+    }
+  };
+
+  const arm = useStableCallback((threadRef: ScopedThreadRef) => {
+    const listedTargetKey = input.resolveListedThreadKey(threadRef);
+    if (listedTargetKey === input.routeRowThreadKey) return null;
+    setIntent({
+      fromKey: input.routeRowThreadKey,
+      targetKey: listedTargetKey,
+    });
+    return { targetKey: scopedThreadKey(threadRef), listedTargetKey };
+  });
+
+  const disarmIfUnlanded = useStableCallback(
+    (armed: { readonly targetKey: string; readonly listedTargetKey: string } | null) => {
+      if (armed === null) return;
+      const landedKey = input.readLandedRouteKey();
+      if (landedKey !== armed.targetKey && landedKey !== armed.listedTargetKey) {
+        setIntent((current) => (current?.targetKey === armed.listedTargetKey ? null : current));
+      }
+    },
+  );
+
+  return { isInPlace, consume, arm, disarmIfUnlanded };
+}
+
+export function useMirrorThreadHandlers(
+  guard: MirrorRouteRevealGuard,
+  onThreadClick: (event: ReactMouseEvent, threadRef: ScopedThreadRef) => void,
+  onThreadActivate: (threadRef: ScopedThreadRef) => Promise<void> | void,
+) {
+  const onMirrorThreadClick = useStableCallback(
+    (event: ReactMouseEvent, threadRef: ScopedThreadRef) => {
+      if (
+        !isSidebarNestedLinkClick(event.target) &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.shiftKey
+      ) {
+        guard.arm(threadRef);
+      }
+      onThreadClick(event, threadRef);
+    },
+  );
+
+  const onMirrorThreadActivate = useStableCallback((threadRef: ScopedThreadRef) => {
+    const armed = guard.arm(threadRef);
+    const navigation = onThreadActivate(threadRef);
+    if (armed !== null) {
+      void Promise.resolve(navigation).finally(() => guard.disarmIfUnlanded(armed));
+    }
+    return navigation;
+  });
+
+  return { onMirrorThreadClick, onMirrorThreadActivate };
 }
 
 /**

@@ -4,14 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import {
   classifySidebarFocusBucket,
+  isMirrorRouteRevealInPlace,
   parseNowMinuteMs,
   partitionSidebarFocusThreads,
   readSidebarFocusRecentMinutes,
   readSidebarFocusTopEnabled,
+  shouldClearMirrorRouteRevealIntent,
   sliceSidebarFocusVisibleThreads,
   writeSidebarFocusRecentMinutes,
   writeSidebarFocusTopEnabled,
 } from "./sidebarFocusSection";
+import { resolveSidebarRouteReveal, type SidebarRouteReveal } from "../sidebar/routeReveal";
 
 function makeThread(
   id: string,
@@ -471,5 +474,78 @@ describe("sidebarFocusSection", () => {
     expect(result.remainingActiveThreads).toBe(activeThreads);
     expect(result.remainingPinnedThreads.map((t) => t.id)).toEqual(["pinned"]);
     expect(result.remainingActiveThreads.map((t) => t.id)).toEqual(["working"]);
+  });
+
+  it("marks only the clicked focus-mirror target as in-place and clears once route leaves origin", () => {
+    const intent = { fromKey: "env-1:thread-a", targetKey: "env-1:thread-b" };
+
+    // Before the router commits the navigation, route stays on origin.
+    expect(isMirrorRouteRevealInPlace(intent, "env-1:thread-a")).toBe(false);
+    expect(shouldClearMirrorRouteRevealIntent(intent, "env-1:thread-a")).toBe(false);
+
+    // Once the route lands on the mirror target, reveal stays in place and clears the intent.
+    expect(isMirrorRouteRevealInPlace(intent, "env-1:thread-b")).toBe(true);
+    expect(shouldClearMirrorRouteRevealIntent(intent, "env-1:thread-b")).toBe(true);
+
+    // Navigating elsewhere never suppresses reveal for the unrelated target and still clears intent.
+    expect(isMirrorRouteRevealInPlace(intent, "env-1:thread-c")).toBe(false);
+    expect(shouldClearMirrorRouteRevealIntent(intent, "env-1:thread-c")).toBe(true);
+
+    // Works when navigating from a non-thread route (fromKey: null).
+    const fromNullIntent = { fromKey: null, targetKey: "env-1:thread-b" };
+    expect(isMirrorRouteRevealInPlace(fromNullIntent, null)).toBe(false);
+    expect(shouldClearMirrorRouteRevealIntent(fromNullIntent, null)).toBe(false);
+    expect(isMirrorRouteRevealInPlace(fromNullIntent, "env-1:thread-b")).toBe(true);
+    expect(shouldClearMirrorRouteRevealIntent(fromNullIntent, "env-1:thread-b")).toBe(true);
+
+    expect(isMirrorRouteRevealInPlace(null, "env-1:thread-b")).toBe(false);
+    expect(shouldClearMirrorRouteRevealIntent(null, "env-1:thread-b")).toBe(false);
+  });
+
+  it("propagates in-place reveal to SidebarRouteReveal for focus-mirror clicks and restores normal reveal afterwards", () => {
+    const reveal: SidebarRouteReveal = { observedKey: "env-1:thread-a", pendingKey: null };
+    const threadB = makeThread("thread-b");
+    const intent = { fromKey: "env-1:thread-a", targetKey: "env-1:thread-b" };
+
+    // Clicking a mirror row lands on thread-b with pendingInPlace=true so the lower row won't scrollIntoView.
+    resolveSidebarRouteReveal({
+      reveal,
+      routeKey: "env-1:thread-b",
+      routeKeyInPlace: isMirrorRouteRevealInPlace(intent, "env-1:thread-b"),
+      isSearching: false,
+      scopedProjectKeys: null,
+      delegatedUnderParent: new Set(),
+      findThread: (key) => (key === "env-1:thread-b" ? threadB : undefined),
+    });
+    expect(reveal.pendingKey).toBe("env-1:thread-b");
+    expect(reveal.pendingInPlace).toBe(true);
+    expect(shouldClearMirrorRouteRevealIntent(intent, "env-1:thread-b")).toBe(true);
+
+    // After the intent is cleared, external navigation back to thread-a and then thread-b reveals normally.
+    reveal.pendingKey = null;
+    resolveSidebarRouteReveal({
+      reveal,
+      routeKey: "env-1:thread-a",
+      routeKeyInPlace: isMirrorRouteRevealInPlace(null, "env-1:thread-a"),
+      isSearching: false,
+      scopedProjectKeys: null,
+      delegatedUnderParent: new Set(),
+      findThread: () => undefined,
+    });
+    expect(reveal.pendingKey).toBe("env-1:thread-a");
+    expect(reveal.pendingInPlace).toBe(false);
+
+    reveal.pendingKey = null;
+    resolveSidebarRouteReveal({
+      reveal,
+      routeKey: "env-1:thread-b",
+      routeKeyInPlace: isMirrorRouteRevealInPlace(null, "env-1:thread-b"),
+      isSearching: false,
+      scopedProjectKeys: null,
+      delegatedUnderParent: new Set(),
+      findThread: (key) => (key === "env-1:thread-b" ? threadB : undefined),
+    });
+    expect(reveal.pendingKey).toBe("env-1:thread-b");
+    expect(reveal.pendingInPlace).toBe(false);
   });
 });
