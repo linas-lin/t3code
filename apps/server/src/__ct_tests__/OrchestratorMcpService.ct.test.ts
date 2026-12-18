@@ -448,6 +448,7 @@ describe("OrchestratorMcpService provider resolution (CT)", () => {
           }),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             isNonGitProject: () => Effect.succeed(false),
+            childWorktreeRepositories: () => Effect.undefined,
             checkWorktreeBase: (req) => {
               checkedWorktrees.push({
                 projectId: req.projectId,
@@ -601,6 +602,7 @@ describe("OrchestratorMcpService provider resolution (CT)", () => {
           }),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             isNonGitProject: () => Effect.succeed(false),
+            childWorktreeRepositories: () => Effect.undefined,
             checkWorktreeBase: () =>
               Effect.fail(
                 new ThreadLaunchService.ThreadLaunchBranchExistsError({
