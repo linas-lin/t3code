@@ -987,6 +987,7 @@ describe("pluginMcpBridge", () => {
               pluginId: "ct-personal",
               pluginName: "Personal Agent",
               hint: "memory, reminders, tasks",
+              readOnly: false,
             });
           }).pipe(Effect.provide(toolSearchRegistration));
         }),
