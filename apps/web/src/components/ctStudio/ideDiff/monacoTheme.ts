@@ -1,4 +1,4 @@
-import { formatHex, formatHex8, parse } from "culori";
+import { themeColorToHex } from "@t3tools/shared/themeColors";
 
 import { monaco } from "./monacoWorkers";
 
@@ -10,11 +10,7 @@ function toMonacoHex(cssValue: string | undefined, fallback: string): string {
   const trimmed = cssValue.trim();
   if (!trimmed) return fallback;
   try {
-    const parsed = parse(trimmed);
-    if (!parsed) return fallback;
-    const hasAlpha = typeof parsed.alpha === "number" && parsed.alpha < 1;
-    const formatted = hasAlpha ? formatHex8(parsed) : formatHex(parsed);
-    return formatted ?? fallback;
+    return themeColorToHex(trimmed) ?? fallback;
   } catch {
     return fallback;
   }

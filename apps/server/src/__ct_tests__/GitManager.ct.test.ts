@@ -96,7 +96,9 @@ function makeManager(input?: { serverSettings?: Parameters<typeof ServerSettings
   );
   const layerManager = Layer.mergeAll(
     Layer.mock(TextGeneration.TextGeneration)({}),
-    Layer.mock(PullRequestService.PullRequestService)({}),
+    Layer.mock(PullRequestService.PullRequestService)({
+      pollsChecks: () => false,
+    }),
     Layer.mock(ProviderRegistry.ProviderRegistry)({
       getProviders: Effect.succeed([]),
     }),

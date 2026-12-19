@@ -120,6 +120,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact (CT)", (it) => {
         undefined,
         false,
         "arm64",
+        [],
         "ct",
       );
       assert.equal(macConfig.appId, "com.ct.code");
@@ -151,6 +152,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact (CT)", (it) => {
         undefined,
         false,
         "x64",
+        [],
         "ct",
       );
       assert.equal(linuxConfig.appId, "com.ct.code");
