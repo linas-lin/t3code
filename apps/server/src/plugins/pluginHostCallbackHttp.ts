@@ -2092,6 +2092,115 @@ export const layer = Layer.unwrap(
       }),
     );
 
+    const archiveThreadRoute = HttpRouter.add(
+      "POST",
+      `${ROUTE_PREFIX}/threads/:threadId/archive`,
+      Effect.gen(function* () {
+        const auth = yield* authenticateHostCallback("threads").pipe(Effect.result);
+        if (auth._tag === "Failure") {
+          return pluginErrorResponse(auth.failure);
+        }
+        const pluginId = auth.success;
+
+        const params = yield* HttpRouter.params;
+        const rawThreadId = params.threadId?.trim() ?? "";
+        if (rawThreadId.length === 0) {
+          return jsonNoStore(
+            { error: "Missing threadId parameter.", code: "invalid_request" },
+            400,
+          );
+        }
+        const threadId = ThreadId.make(rawThreadId);
+
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(Effect.orElseSucceed(() => ({})));
+        if (!isRecord(body)) {
+          return jsonNoStore(
+            { error: "Request body must be a JSON object.", code: "invalid_request" },
+            400,
+          );
+        }
+        if (body.reason !== undefined && typeof body.reason !== "string") {
+          return jsonNoStore(
+            { error: "Field 'reason' must be a string.", code: "invalid_request" },
+            400,
+          );
+        }
+
+        const shellResult = yield* threadManagement.getThreadShell(threadId).pipe(Effect.result);
+        if (shellResult._tag === "Failure") {
+          return jsonNoStore(
+            {
+              error: `Failed to look up thread: ${shellResult.failure.message}`,
+              code: "internal_error",
+            },
+            500,
+          );
+        }
+        const shell = shellResult.success;
+        if (shell === null) {
+          return jsonNoStore(
+            { error: `Thread "${threadId}" was not found.`, code: "not_found" },
+            404,
+          );
+        }
+
+        // Strict ownership guard: plugins may only archive threads created by themselves.
+        const recordsResult = yield* threadManagement
+          .getThreadRecords(threadId, ["messages"])
+          .pipe(Effect.result);
+        if (recordsResult._tag === "Failure") {
+          return jsonNoStore(
+            {
+              error: `Failed to verify thread ownership: ${recordsResult.failure.message}`,
+              code: "internal_error",
+            },
+            500,
+          );
+        }
+        const ownMsgPrefix = `plugin:${pluginId}:msg:`;
+        const ownProxyMsgPrefix = `plugin-proxy:${pluginId}:msg:`;
+        const ownedByPlugin = recordsResult.success.messages.some(
+          (msg) =>
+            typeof msg.id === "string" &&
+            (msg.id.startsWith(ownMsgPrefix) || msg.id.startsWith(ownProxyMsgPrefix)),
+        );
+        if (!ownedByPlugin) {
+          return jsonNoStore(
+            {
+              error: `Plugin "${pluginId}" can only archive threads it created.`,
+              code: "forbidden",
+            },
+            403,
+          );
+        }
+
+        if (shell.archivedAt !== null && shell.archivedAt !== undefined) {
+          return jsonNoStore({ ok: true, archived: true, alreadyArchived: true });
+        }
+
+        const archiveUuid = yield* randomUuidV4;
+        const dispatchRes = yield* threadManagement
+          .dispatch({
+            type: "thread.archive",
+            commandId: CommandId.make(`plugin:${pluginId}:archive:${archiveUuid}`),
+            threadId,
+          })
+          .pipe(Effect.result);
+        if (dispatchRes._tag === "Failure") {
+          return jsonNoStore(
+            {
+              error: `Failed to archive thread "${threadId}": ${dispatchRes.failure.message}`,
+              code: "internal_error",
+            },
+            500,
+          );
+        }
+
+        return jsonNoStore({ ok: true, archived: true, alreadyArchived: false });
+      }),
+    );
+
     const textGenerationRoute = HttpRouter.add(
       "POST",
       `${ROUTE_PREFIX}/text-generation`,
@@ -2340,6 +2449,7 @@ export const layer = Layer.unwrap(
       createThreadRoute,
       getThreadRoute,
       stopThreadRoute,
+      archiveThreadRoute,
       sendMessageRoute,
       waitForRunRoute,
       textGenerationRoute,

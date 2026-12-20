@@ -2472,6 +2472,152 @@ describe("pluginHostCallbackHttp", () => {
   );
 
   it.live(
+    "archives plugin-owned threads via POST /api/plugins/_host/threads/:threadId/archive and rejects non-owned threads",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const harness = createHarness();
+          const makeShell = (
+            id: string,
+            overrides: Partial<OrchestrationV2ThreadShell> = {},
+          ): OrchestrationV2ThreadShell =>
+            ({
+              id: ThreadId.make(id),
+              projectId: PROJECT_1.id,
+              title: `Thread ${id}`,
+              worktreePath: null,
+              branch: "main",
+              lineage: {
+                parentThreadId: null,
+                rootThreadId: ThreadId.make(id),
+                relationshipToParent: null,
+                sideChat: false,
+                workflowStep: false,
+              },
+              createdAt: DateTime.makeUnsafe("2026-12-20T00:00:00.000Z"),
+              updatedAt: DateTime.makeUnsafe("2026-12-20T01:00:00.000Z"),
+              archivedAt: null,
+              deletedAt: null,
+              ...overrides,
+            }) as OrchestrationV2ThreadShell;
+
+          harness.state.threadShells.set(
+            "t-own",
+            makeShell("t-own", { title: "[Brain] 2026-12-20" }),
+          );
+          harness.state.archivedThreadShells.set(
+            "t-own-archived",
+            makeShell("t-own-archived", {
+              title: "[Brain] 2026-12-19",
+              archivedAt: DateTime.makeUnsafe("2026-12-19T23:00:00.000Z"),
+            }),
+          );
+          harness.state.threadShells.set(
+            "t-user",
+            makeShell("t-user", { title: "User daily chat" }),
+          );
+
+          harness.state.threadMessages.set("t-own", [
+            makeMessage({
+              id: MessageId.make("plugin:ct-slack-relay:msg:abc"),
+              threadId: ThreadId.make("t-own"),
+              role: "user",
+              text: "Brain prompt",
+            }),
+          ]);
+          harness.state.threadMessages.set("t-own-archived", [
+            makeMessage({
+              id: MessageId.make("plugin:ct-slack-relay:msg:old"),
+              threadId: ThreadId.make("t-own-archived"),
+              role: "user",
+              text: "Old brain prompt",
+            }),
+          ]);
+          harness.state.threadMessages.set("t-user", [
+            makeMessage({
+              id: MessageId.make("user-msg-1"),
+              threadId: ThreadId.make("t-user"),
+              role: "user",
+              text: "User question",
+            }),
+          ]);
+
+          const { handler } = yield* harness.acquire();
+
+          yield* Effect.promise(async () => {
+            const headers = {
+              "x-ct-plugin-id": "ct-slack-relay",
+              "x-ct-plugin-token": "valid-secret-token",
+              "content-type": "application/json",
+            };
+
+            // 1. Archive own thread -> dispatches thread.archive
+            const okRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads/t-own/archive", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ reason: "brain_run_completed" }),
+              }),
+            );
+            expect(okRes.status).toBe(200);
+            expect(await okRes.json()).toEqual({
+              ok: true,
+              archived: true,
+              alreadyArchived: false,
+            });
+            const archiveCmd = harness.state.dispatchedCommands.find(
+              (c) => (c as { type?: string }).type === "thread.archive",
+            );
+            expect(archiveCmd).toMatchObject({
+              type: "thread.archive",
+              threadId: "t-own",
+            });
+
+            // 2. Already archived own thread -> idempotent 200 without re-dispatching
+            const cmdCountBefore = harness.state.dispatchedCommands.length;
+            const idempotentRes = await handler(
+              new Request(
+                "http://127.0.0.1:3773/api/plugins/_host/threads/t-own-archived/archive",
+                {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({}),
+                },
+              ),
+            );
+            expect(idempotentRes.status).toBe(200);
+            expect(await idempotentRes.json()).toEqual({
+              ok: true,
+              archived: true,
+              alreadyArchived: true,
+            });
+            expect(harness.state.dispatchedCommands.length).toBe(cmdCountBefore);
+
+            // 3. Non-owned user thread -> 403 forbidden
+            const forbiddenRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads/t-user/archive", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({}),
+              }),
+            );
+            expect(forbiddenRes.status).toBe(403);
+
+            // 4. Missing thread -> 404 not_found
+            const missingRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads/t-missing/archive", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({}),
+              }),
+            );
+            expect(missingRes.status).toBe(404);
+          });
+        }),
+      ),
+  );
+
+  it.live(
     "serves POST /api/plugins/_host/text-generation and exposes default model selections on GET /providers",
     () =>
       Effect.scoped(
