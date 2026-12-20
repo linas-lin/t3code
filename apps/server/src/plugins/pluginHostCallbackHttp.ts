@@ -2145,11 +2145,21 @@ export const layer = Layer.unwrap(
           );
         }
 
-        // Strict ownership guard: plugins may only archive threads created by themselves.
+        // Strict ownership guard: plugins may only archive threads created by themselves
+        // (verified against the earliest user message, never later injected follow-up messages).
         const recordsResult = yield* threadManagement
           .getThreadRecords(threadId, ["messages"])
           .pipe(Effect.result);
         if (recordsResult._tag === "Failure") {
+          if (
+            recordsResult.failure._tag === "OrchestratorProjectionError" &&
+            isProjectionStoreThreadNotFoundError(recordsResult.failure.cause)
+          ) {
+            return jsonNoStore(
+              { error: `Thread "${threadId}" was not found.`, code: "not_found" },
+              404,
+            );
+          }
           return jsonNoStore(
             {
               error: `Failed to verify thread ownership: ${recordsResult.failure.message}`,
@@ -2160,11 +2170,19 @@ export const layer = Layer.unwrap(
         }
         const ownMsgPrefix = `plugin:${pluginId}:msg:`;
         const ownProxyMsgPrefix = `plugin-proxy:${pluginId}:msg:`;
-        const ownedByPlugin = recordsResult.success.messages.some(
-          (msg) =>
-            typeof msg.id === "string" &&
-            (msg.id.startsWith(ownMsgPrefix) || msg.id.startsWith(ownProxyMsgPrefix)),
-        );
+        const userMessages = recordsResult.success.messages
+          .filter((msg) => msg.role === "user")
+          .toSorted((a, b) => {
+            const ta = toIsoString(a.createdAt) ?? "";
+            const tb = toIsoString(b.createdAt) ?? "";
+            return ta < tb ? -1 : ta > tb ? 1 : 0;
+          });
+        const earliestUserMessage = userMessages[0];
+        const ownedByPlugin =
+          earliestUserMessage !== undefined &&
+          typeof earliestUserMessage.id === "string" &&
+          (earliestUserMessage.id.startsWith(ownMsgPrefix) ||
+            earliestUserMessage.id.startsWith(ownProxyMsgPrefix));
         if (!ownedByPlugin) {
           return jsonNoStore(
             {
@@ -2179,6 +2197,17 @@ export const layer = Layer.unwrap(
           return jsonNoStore({ ok: true, archived: true, alreadyArchived: true });
         }
 
+        const runState = summarizeThreadRunState(shell);
+        if (runState.isRunning) {
+          return jsonNoStore(
+            {
+              error: `Thread "${threadId}" has an active run; stop it before archiving.`,
+              code: "thread_running",
+            },
+            409,
+          );
+        }
+
         const archiveUuid = yield* randomUuidV4;
         const dispatchRes = yield* threadManagement
           .dispatch({
@@ -2188,9 +2217,22 @@ export const layer = Layer.unwrap(
           })
           .pipe(Effect.result);
         if (dispatchRes._tag === "Failure") {
+          const errMsg = dispatchRes.failure.message;
+          if (/already archived/i.test(errMsg)) {
+            return jsonNoStore({ ok: true, archived: true, alreadyArchived: true });
+          }
+          if (/delegated|active run|still running/i.test(errMsg)) {
+            return jsonNoStore(
+              {
+                error: `Thread "${threadId}" cannot be archived while active work is running: ${errMsg}`,
+                code: "thread_running",
+              },
+              409,
+            );
+          }
           return jsonNoStore(
             {
-              error: `Failed to archive thread "${threadId}": ${dispatchRes.failure.message}`,
+              error: `Failed to archive thread "${threadId}": ${errMsg}`,
               code: "internal_error",
             },
             500,

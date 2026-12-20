@@ -2516,6 +2516,17 @@ describe("pluginHostCallbackHttp", () => {
             "t-user",
             makeShell("t-user", { title: "User daily chat" }),
           );
+          harness.state.threadShells.set(
+            "t-user-with-plugin-followup",
+            makeShell("t-user-with-plugin-followup", { title: "User thread with plugin message" }),
+          );
+          harness.state.threadShells.set(
+            "t-own-running",
+            makeShell("t-own-running", {
+              title: "[Brain] running",
+              activeRunId: RunId.make("run-active"),
+            } as Partial<OrchestrationV2ThreadShell>),
+          );
 
           harness.state.threadMessages.set("t-own", [
             makeMessage({
@@ -2539,6 +2550,30 @@ describe("pluginHostCallbackHttp", () => {
               threadId: ThreadId.make("t-user"),
               role: "user",
               text: "User question",
+            }),
+          ]);
+          harness.state.threadMessages.set("t-user-with-plugin-followup", [
+            makeMessage({
+              id: MessageId.make("user-msg-root"),
+              threadId: ThreadId.make("t-user-with-plugin-followup"),
+              role: "user",
+              text: "User started this thread",
+              createdAt: DateTime.makeUnsafe("2026-12-20T00:00:00.000Z"),
+            }),
+            makeMessage({
+              id: MessageId.make("plugin:ct-slack-relay:msg:later"),
+              threadId: ThreadId.make("t-user-with-plugin-followup"),
+              role: "user",
+              text: "Plugin posted a follow-up",
+              createdAt: DateTime.makeUnsafe("2026-12-20T00:05:00.000Z"),
+            }),
+          ]);
+          harness.state.threadMessages.set("t-own-running", [
+            makeMessage({
+              id: MessageId.make("plugin:ct-slack-relay:msg:run"),
+              threadId: ThreadId.make("t-own-running"),
+              role: "user",
+              text: "Running brain prompt",
             }),
           ]);
 
@@ -2602,6 +2637,29 @@ describe("pluginHostCallbackHttp", () => {
               }),
             );
             expect(forbiddenRes.status).toBe(403);
+
+            // 3b. User thread where plugin later injected a message -> STILL 403 forbidden
+            const injectedForbiddenRes = await handler(
+              new Request(
+                "http://127.0.0.1:3773/api/plugins/_host/threads/t-user-with-plugin-followup/archive",
+                {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({}),
+                },
+              ),
+            );
+            expect(injectedForbiddenRes.status).toBe(403);
+
+            // 3c. Running plugin-owned thread -> 409 thread_running
+            const runningRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads/t-own-running/archive", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({}),
+              }),
+            );
+            expect(runningRes.status).toBe(409);
 
             // 4. Missing thread -> 404 not_found
             const missingRes = await handler(
