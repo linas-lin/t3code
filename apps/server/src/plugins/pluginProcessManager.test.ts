@@ -9,7 +9,15 @@ import * as Path from "effect/Path";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { describe, expect } from "vite-plus/test";
 
-import { makePluginProcessManager, type PluginBackendLaunchSpec } from "./pluginProcessManager.ts";
+import * as ServerConfig from "../config.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import {
+  CT_HOST_WORKTREE_ROOTS_ENV,
+  makePluginProcessManager,
+  type PluginBackendLaunchSpec,
+} from "./pluginProcessManager.ts";
+import * as PluginService from "./PluginService.ts";
 
 const testLayer = Layer.mergeAll(
   NodeServices.layer,
@@ -329,5 +337,136 @@ describe("pluginProcessManager", () => {
           );
         }),
       ).pipe(Effect.provide(testLayer)),
+  );
+
+  it.live(
+    "injects normalized CT_HOST_WORKTREE_ROOTS via process manager and excludes host userdata/stateDir in PluginService",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const pathApi = yield* Path.Path;
+          const httpClient = yield* HttpClient.HttpClient;
+          const pluginRoot = yield* fs.makeTempDirectoryScoped({ prefix: "plugin-wt-roots-" });
+          const customWorktreesDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "custom-wt-root-",
+          });
+
+          yield* fs.writeFileString(
+            pathApi.join(pluginRoot, "ct-plugin.json"),
+            JSON.stringify({
+              id: "wt-env-plugin",
+              name: "WT Env Plugin",
+              version: "1.0.0",
+              apiVersion: 1,
+              workspaceBinding: false,
+              permissions: ["backend"],
+              backend: {
+                activation: "lazy",
+                command: ["node", "server.mjs"],
+                healthcheck: "/api/health",
+              },
+            }),
+          );
+          yield* fs.writeFileString(
+            pathApi.join(pluginRoot, "server.mjs"),
+            [
+              'import http from "node:http";',
+              "const server = http.createServer((req, res) => {",
+              '  if (req.url === "/api/health") { res.writeHead(200); res.end("ok"); return; }',
+              '  if (req.url === "/api/env") {',
+              '    res.writeHead(200, { "content-type": "application/json" });',
+              `    res.end(JSON.stringify({ worktreeRoots: process.env.${CT_HOST_WORKTREE_ROOTS_ENV} ?? null }));`,
+              "    return;",
+              "  }",
+              "  res.writeHead(404); res.end();",
+              "});",
+              'server.listen(Number(process.env.CT_PLUGIN_PORT), process.env.CT_PLUGIN_HOST || "127.0.0.1");',
+              "",
+            ].join("\n"),
+          );
+
+          // 1. Direct process manager normalization (dedupes, drops relative & filesystem root).
+          const manager = yield* makePluginProcessManager({
+            startupTimeoutMs: 5_000,
+            pollIntervalMs: 30,
+          });
+          yield* Effect.addFinalizer(() => manager.stopAll());
+          const directEndpoint = yield* manager.ensureRunning({
+            pluginId: "wt-direct",
+            rootDir: pluginRoot,
+            dataDir: pathApi.join(pluginRoot, "data"),
+            hostWorktreeRoots: [customWorktreesDir, `${customWorktreesDir}/`, "relative/wt", "/"],
+            backend: {
+              activation: "lazy",
+              command: ["node", "server.mjs"],
+              healthcheck: "/api/health",
+            },
+          });
+          const directEnv = (yield* (yield* httpClient.execute(
+            HttpClientRequest.get(`http://${directEndpoint.host}:${directEndpoint.port}/api/env`),
+          )).json) as { worktreeRoots: string | null };
+          expect(JSON.parse(directEnv.worktreeRoots ?? "[]")).toEqual([
+            pathApi.resolve(customWorktreesDir),
+          ]);
+          yield* manager.stop("wt-direct");
+
+          // 2. Real PluginService injects serverConfig.worktreesDir + safe custom worktreesDirectory,
+          //    while refusing baseDir (ancestor of stateDir/userdata) and stateDir itself.
+          const serverConfig = yield* ServerConfig.ServerConfig;
+          const serverSettings = yield* ServerSettings.ServerSettingsService;
+          const configuredSettings = yield* serverSettings.getSettings;
+          const pluginService = yield* PluginService.PluginService;
+          yield* pluginService.install({
+            source: "local",
+            path: pluginRoot,
+          });
+          const endpoint = yield* pluginService.ensureBackendReady("wt-env-plugin");
+          const serviceEnv = (yield* (yield* httpClient.execute(
+            HttpClientRequest.get(`http://${endpoint.host}:${endpoint.port}/api/env`),
+          )).json) as { worktreeRoots: string | null };
+          const injected = JSON.parse(serviceEnv.worktreeRoots ?? "[]") as string[];
+          expect(injected).toContain(pathApi.resolve(serverConfig.worktreesDir));
+          expect(injected).toContain(pathApi.resolve(configuredSettings.worktreesDirectory));
+          expect(injected).not.toContain(pathApi.resolve(serverConfig.stateDir));
+          expect(injected).not.toContain(pathApi.resolve(serverConfig.baseDir));
+          expect(
+            injected.some((dir) => dir.startsWith(pathApi.resolve(serverConfig.stateDir))),
+          ).toBe(false);
+        }),
+      ).pipe(
+        Effect.provide(
+          (() => {
+            const base = Layer.mergeAll(
+              testLayer,
+              ProcessRunner.layer.pipe(Layer.provide(NodeServices.layer)),
+            );
+            const config = ServerConfig.layerTest(process.cwd(), {
+              prefix: "plugin-service-wt-roots-",
+            }).pipe(Layer.provide(NodeServices.layer));
+            const settings = Layer.effect(
+              ServerSettings.ServerSettingsService,
+              Effect.gen(function* () {
+                const cfg = yield* ServerConfig.ServerConfig;
+                const fs = yield* FileSystem.FileSystem;
+                const customDir = yield* fs.makeTempDirectoryScoped({
+                  prefix: "settings-wt-safe-",
+                });
+                return {
+                  getSettings: Effect.succeed({
+                    worktreesDirectory: customDir,
+                    previousWorktreesDirectories: [cfg.stateDir, cfg.baseDir],
+                  }),
+                } as unknown as ServerSettings.ServerSettingsService["Service"];
+              }),
+            ).pipe(Layer.provide(config), Layer.provide(NodeServices.layer));
+            const pluginLayer = PluginService.PluginService.layerWithOptions({
+              startupTimeoutMs: 10_000,
+              pollIntervalMs: 30,
+            }).pipe(Layer.provide(settings), Layer.provide(config), Layer.provide(base));
+            return Layer.mergeAll(base, config, settings, pluginLayer);
+          })(),
+        ),
+      ),
   );
 });

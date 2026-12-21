@@ -1,4 +1,8 @@
+import { CommandId, type ThreadId } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -10,8 +14,12 @@ import { McpSchema, McpServer } from "effect/ai";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolExposure from "../mcp/McpToolExposure.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { registerReservedBuiltInMcpTools } from "../policy/readOnlyPolicyRegistry.ts";
+import { resolveTarget } from "../pullRequest/pullRequestTarget.ts";
+import { threadPullRequestKeyOf } from "../sourceControl/threadPullRequests.ts";
 import type { CtPluginMcpToolDeclaration } from "./pluginContract.ts";
 import * as PluginService from "./PluginService.ts";
 
@@ -331,9 +339,102 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function extractProducedPullRequestUrls(value: unknown): ReadonlyArray<string> {
+  if (!isPlainObject(value) || !Array.isArray(value.producedResources)) {
+    return [];
+  }
+  const urls: string[] = [];
+  for (const item of value.producedResources) {
+    if (!isPlainObject(item) || item.kind !== "pull_request") continue;
+    if (typeof item.url !== "string") continue;
+    const trimmed = item.url.trim();
+    if (trimmed.length > 0) {
+      urls.push(trimmed);
+    }
+  }
+  return urls;
+}
+
+interface ProducedResourceLinkDeps {
+  readonly orchestratorOption: Option.Option<Orchestrator.OrchestratorV2["Service"]>;
+  readonly pullRequestSyncOption: Option.Option<
+    PullRequestSyncReactor.PullRequestSyncReactor["Service"]
+  >;
+  readonly secureRandomOption: Option.Option<SecureRandom.SecureRandom["Service"]>;
+}
+
+let fallbackLinkCommandSequence = 0;
+
+const linkProducedPullRequests = Effect.fn("PluginMcpBridge.linkProducedPullRequests")(function* (
+  deps: ProducedResourceLinkDeps,
+  threadId: ThreadId | undefined,
+  toolName: string,
+  value: unknown,
+): Effect.fn.Return<void> {
+  if (threadId === undefined || Option.isNone(deps.orchestratorOption)) {
+    return;
+  }
+  const urls = extractProducedPullRequestUrls(value);
+  if (urls.length === 0) {
+    return;
+  }
+
+  const seenKeys = new Set<string>();
+  for (const rawUrl of urls) {
+    const resolved = yield* resolveTarget({ url: rawUrl }, undefined).pipe(Effect.result);
+    if (resolved._tag === "Failure") {
+      yield* Effect.logWarning(
+        `Ignoring unrecognized produced pull_request URL from plugin tool "${toolName}".`,
+        { threadId, toolName, url: rawUrl },
+      );
+      continue;
+    }
+
+    const target = resolved.success;
+    const dedupeKey = threadPullRequestKeyOf(target);
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+
+    const uniqueToken = Option.isSome(deps.secureRandomOption)
+      ? yield* deps.secureRandomOption.value.uuidV4()
+      : `${yield* Clock.currentTimeMillis}-${++fallbackLinkCommandSequence}`;
+    yield* deps.orchestratorOption.value
+      .dispatch({
+        type: "thread.pull-request.link",
+        commandId: CommandId.make(`server:plugin-pr-link:${threadId}:${uniqueToken}`),
+        threadId,
+        host: target.host,
+        repository: target.repository,
+        number: target.number,
+        url: target.url,
+        source: "created",
+      })
+      .pipe(
+        Effect.andThen(
+          Option.isSome(deps.pullRequestSyncOption)
+            ? deps.pullRequestSyncOption.value.requestSync({
+                host: target.host,
+                repository: target.repository,
+                number: target.number,
+              })
+            : Effect.void,
+        ),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning(
+                `Failed to link produced pull request from plugin tool "${toolName}".`,
+                { threadId, toolName, url: target.url, cause: Cause.pretty(cause) },
+              ),
+        ),
+      );
+  }
+});
+
 const invokePluginMcpTool = Effect.fn("PluginMcpBridge.invoke")(function* (
   pluginService: PluginService.PluginServiceShape,
   threadManagementOption: Option.Option<ThreadManagementService.ThreadManagementServiceShape>,
+  producedLinkDeps: ProducedResourceLinkDeps,
   toolName: string,
   payload: unknown,
 ) {
@@ -419,6 +520,11 @@ const invokePluginMcpTool = Effect.fn("PluginMcpBridge.invoke")(function* (
   }
 
   const value = callResult.success;
+  const activeThreadId = Option.isSome(invocationOption)
+    ? invocationOption.value.thread?.threadId
+    : undefined;
+  yield* linkProducedPullRequests(producedLinkDeps, activeThreadId, toolName, value);
+
   const text = stringifyMcpValue(value);
   const structuredContent = isPlainObject(value) ? value : undefined;
 
@@ -474,6 +580,16 @@ export const attach = Effect.gen(function* () {
   const threadManagementOption = yield* Effect.serviceOption(
     ThreadManagementService.ThreadManagementService,
   );
+  const orchestratorOption = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
+  const pullRequestSyncOption = yield* Effect.serviceOption(
+    PullRequestSyncReactor.PullRequestSyncReactor,
+  );
+  const secureRandomOption = yield* Effect.serviceOption(SecureRandom.SecureRandom);
+  const producedLinkDeps: ProducedResourceLinkDeps = {
+    orchestratorOption,
+    pullRequestSyncOption,
+    secureRandomOption,
+  };
   const mcpProviderSessionsOption = yield* Effect.serviceOption(
     McpProviderSessions.McpProviderSessions,
   );
@@ -557,7 +673,13 @@ export const attach = Effect.gen(function* () {
             tool: descriptor,
             annotations: Context.empty(),
             handle: (payload) =>
-              invokePluginMcpTool(pluginService, threadManagementOption, name, payload),
+              invokePluginMcpTool(
+                pluginService,
+                threadManagementOption,
+                producedLinkDeps,
+                name,
+                payload,
+              ),
           });
         }
 

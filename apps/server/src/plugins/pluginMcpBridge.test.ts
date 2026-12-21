@@ -4,7 +4,9 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  type OrchestrationV2Command,
   type OrchestrationV2ThreadShell,
+  type ThreadPullRequestKey,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -15,6 +17,8 @@ import { describe, expect } from "vite-plus/test";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolExposure from "../mcp/McpToolExposure.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { PluginError, type CtPluginManifest } from "./pluginContract.ts";
 import * as PluginMcpBridge from "./pluginMcpBridge.ts";
@@ -990,6 +994,192 @@ describe("pluginMcpBridge", () => {
               readOnly: false,
             });
           }).pipe(Effect.provide(toolSearchRegistration));
+        }),
+      ).pipe(Effect.provide(McpServer.McpServer.layer)),
+  );
+
+  it.effect(
+    "auto-links produced pull_request resources on thread calls, ignores read-only/non-thread/unknown kinds, and never fails the tool result on link error",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const stackManifest = makeManifest({
+            id: "ct-stack",
+            mcp: {
+              callPath: "/api/mcp/call",
+              tools: [
+                {
+                  name: "ct_stack_pr_apply",
+                  description: "Apply PR plan",
+                  inputSchema: { type: "object" },
+                  readOnly: false,
+                  destructive: false,
+                },
+                {
+                  name: "ct_stack_ticket_inspect",
+                  description: "Read-only ticket inspection",
+                  inputSchema: { type: "object" },
+                  readOnly: true,
+                  destructive: false,
+                },
+              ],
+            },
+          });
+
+          const fake = makeFakePluginService([
+            {
+              pluginId: "ct-stack",
+              manifest: stackManifest,
+              mcp: stackManifest.mcp!,
+            },
+          ]);
+
+          const dispatched: OrchestrationV2Command[] = [];
+          const synced: ThreadPullRequestKey[] = [];
+          let failNextDispatch = false;
+
+          const mockOrchestrator = {
+            dispatch: (command: OrchestrationV2Command) => {
+              dispatched.push(command);
+              if (failNextDispatch) {
+                failNextDispatch = false;
+                return Effect.fail(new Error("simulated dispatch failure") as never);
+              }
+              return Effect.succeed({ sequence: dispatched.length } as never);
+            },
+          } as unknown as Orchestrator.OrchestratorV2["Service"];
+
+          const mockSyncReactor = {
+            start: () => Effect.void,
+            drain: Effect.void,
+            requestSync: (key: ThreadPullRequestKey) =>
+              Effect.sync(() => {
+                synced.push(key);
+              }),
+          } satisfies PullRequestSyncReactor.PullRequestSyncReactor["Service"];
+
+          const server = yield* McpServer.McpServer;
+          yield* PluginMcpBridge.attach.pipe(
+            Effect.provideService(PluginService.PluginService, fake.service),
+            Effect.provideService(Orchestrator.OrchestratorV2, mockOrchestrator),
+            Effect.provideService(PullRequestSyncReactor.PullRequestSyncReactor, mockSyncReactor),
+          );
+
+          const threadId = ThreadId.make("thread-pr-auto-link");
+          const threadScope: McpInvocationContext.McpInvocationScope = {
+            environmentId: EnvironmentId.make("env-1"),
+            capabilities: new Set(),
+            issuedAt: 1_700_000_000_000,
+            requestNamespace: "req-pr-link-1",
+            thread: {
+              threadId,
+              providerSessionId: "sess-1",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+            },
+            client: undefined,
+          };
+          const nonThreadScope: McpInvocationContext.McpInvocationScope = {
+            environmentId: EnvironmentId.make("env-1"),
+            capabilities: new Set(),
+            issuedAt: 1_700_000_000_000,
+            requestNamespace: "req-pr-link-2",
+            thread: undefined,
+            client: undefined,
+          };
+
+          // 1. Mutating tool returning producedResources links PRs, deduplicates URLs, and ignores unknown kinds.
+          fake.setNextResult({
+            ok: true,
+            value: {
+              ok: true,
+              results: [{ prNumber: 123, prUrl: "https://github.com/owner/repo/pull/123" }],
+              producedResources: [
+                { kind: "pull_request", url: "https://github.com/owner/repo/pull/123" },
+                { kind: "pull_request", url: "https://github.com/owner/repo/pull/123" },
+                { kind: "unknown_future_kind", url: "https://example.com/future/1" },
+                { kind: "pull_request", url: "not-a-valid-pr-url" },
+              ],
+            },
+          });
+          const linkedResult = yield* server
+            .callTool({ name: "ct_stack_pr_apply", arguments: {} })
+            .pipe(
+              Effect.provideService(McpSchema.McpServerClient, testClient),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, threadScope),
+            );
+          expect(linkedResult.isError).toBe(false);
+          expect(dispatched).toHaveLength(1);
+          expect(dispatched[0]).toMatchObject({
+            type: "thread.pull-request.link",
+            threadId,
+            host: "github.com",
+            repository: "owner/repo",
+            number: 123,
+            url: "https://github.com/owner/repo/pull/123",
+            source: "created",
+          });
+          expect(synced).toEqual([{ host: "github.com", repository: "owner/repo", number: 123 }]);
+
+          // 2. Read-only tool without producedResources never dispatches a link.
+          fake.setNextResult({
+            ok: true,
+            value: {
+              ticketKey: "BLUE-10525",
+              relatedPrs: [{ url: "https://github.com/owner/repo/pull/999" }],
+            },
+          });
+          const inspectResult = yield* server
+            .callTool({ name: "ct_stack_ticket_inspect", arguments: {} })
+            .pipe(
+              Effect.provideService(McpSchema.McpServerClient, testClient),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, threadScope),
+            );
+          expect(inspectResult.isError).toBe(false);
+          expect(dispatched).toHaveLength(1);
+
+          // 3. Non-thread invocation context (no threadId) silently ignores producedResources.
+          fake.setNextResult({
+            ok: true,
+            value: {
+              ok: true,
+              producedResources: [
+                { kind: "pull_request", url: "https://github.com/owner/repo/pull/456" },
+              ],
+            },
+          });
+          const nonThreadResult = yield* server
+            .callTool({ name: "ct_stack_pr_apply", arguments: {} })
+            .pipe(
+              Effect.provideService(McpSchema.McpServerClient, testClient),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, nonThreadScope),
+            );
+          expect(nonThreadResult.isError).toBe(false);
+          expect(dispatched).toHaveLength(1);
+
+          // 4. Link dispatch failure is logged and swallowed so the main tool call still succeeds.
+          failNextDispatch = true;
+          fake.setNextResult({
+            ok: true,
+            value: {
+              ok: true,
+              results: [{ prNumber: 789 }],
+              producedResources: [
+                { kind: "pull_request", url: "https://github.com/owner/repo/pull/789" },
+              ],
+            },
+          });
+          const tolerantResult = yield* server
+            .callTool({ name: "ct_stack_pr_apply", arguments: {} })
+            .pipe(
+              Effect.provideService(McpSchema.McpServerClient, testClient),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, threadScope),
+            );
+          expect(tolerantResult.isError).toBe(false);
+          expect(dispatched).toHaveLength(2);
+          expect(tolerantResult.structuredContent).toMatchObject({
+            ok: true,
+            results: [{ prNumber: 789 }],
+          });
         }),
       ).pipe(Effect.provide(McpServer.McpServer.layer)),
   );

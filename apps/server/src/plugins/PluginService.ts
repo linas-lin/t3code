@@ -17,7 +17,9 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { loopbackUrlHostForAddress, resolveLocalOrigin } from "../startupAccess.ts";
+import { isFilesystemRoot, managedWorktreesDirectories } from "../worktreesDirectory.ts";
 import {
   type CtPluginManifest,
   type CtPluginMcpConfig,
@@ -341,6 +343,7 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
   processOptions?: PluginServiceOptions,
 ) {
   const serverConfig = yield* ServerConfig.ServerConfig;
+  const serverSettingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const fs = yield* FileSystem.FileSystem;
   const pathApi = yield* Path.Path;
   const httpClient = yield* HttpClient.HttpClient;
@@ -714,6 +717,60 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
     };
   });
 
+  const resolveHostWorktreeRoots = Effect.fn("PluginService.resolveHostWorktreeRoots")(
+    function* (): Effect.fn.Return<ReadonlyArray<string>> {
+      const settings = Option.isSome(serverSettingsOption)
+        ? yield* serverSettingsOption.value.getSettings.pipe(
+            Effect.orElseSucceed(() => ({
+              worktreesDirectory: "",
+              previousWorktreesDirectories: [] as ReadonlyArray<string>,
+            })),
+          )
+        : {
+            worktreesDirectory: "",
+            previousWorktreesDirectories: [] as ReadonlyArray<string>,
+          };
+      const candidates = managedWorktreesDirectories(
+        settings,
+        serverConfig.worktreesDir,
+        pathApi,
+        homeDir,
+      );
+      const resolvedStateDir = pathApi.resolve(serverConfig.stateDir);
+      const realStateDir = yield* fs
+        .realPath(resolvedStateDir)
+        .pipe(Effect.orElseSucceed(() => resolvedStateDir));
+
+      const allowed: string[] = [];
+      const seen = new Set<string>();
+      for (const candidate of candidates) {
+        const resolved = pathApi.resolve(candidate);
+        if (isFilesystemRoot(resolved, pathApi)) continue;
+        // Never allow host userdata/stateDir or any ancestor/descendant of it into worktree roots.
+        if (
+          isPathWithinRoot(resolvedStateDir, resolved, pathApi.sep) ||
+          isPathWithinRoot(resolved, resolvedStateDir, pathApi.sep)
+        ) {
+          continue;
+        }
+        const realCandidate = yield* fs
+          .realPath(resolved)
+          .pipe(Effect.orElseSucceed(() => resolved));
+        if (
+          isFilesystemRoot(realCandidate, pathApi) ||
+          isPathWithinRoot(realStateDir, realCandidate, pathApi.sep) ||
+          isPathWithinRoot(realCandidate, realStateDir, pathApi.sep)
+        ) {
+          continue;
+        }
+        if (seen.has(resolved)) continue;
+        seen.add(resolved);
+        allowed.push(resolved);
+      }
+      return allowed;
+    },
+  );
+
   const resolveLaunchSpec = Effect.fn("PluginService.resolveLaunchSpec")(function* (
     record: PluginRegistryRecord,
     manifest: CtPluginManifest,
@@ -735,12 +792,14 @@ const makePluginService = Effect.fn("PluginService.make")(function* (
         });
       }
     }
+    const hostWorktreeRoots = yield* resolveHostWorktreeRoots();
     return {
       pluginId: record.id,
       rootDir: record.rootDir,
       dataDir: pluginDataDirFor(record.id),
       backend: manifest.backend!,
       ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
+      ...(hostWorktreeRoots.length > 0 ? { hostWorktreeRoots } : {}),
       ...(manifest.permissions?.includes("host-callback")
         ? { hostCallback: { url: resolveHostCallbackUrl() } }
         : {}),

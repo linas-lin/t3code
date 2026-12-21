@@ -11,6 +11,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientRequest } from "effect/http";
@@ -28,6 +29,7 @@ import {
 import { resolvePluginExecutable } from "./pluginGitInstaller.ts";
 
 const PLUGIN_BACKEND_HOST = "127.0.0.1" as const;
+export const CT_HOST_WORKTREE_ROOTS_ENV = "CT_HOST_WORKTREE_ROOTS" as const;
 const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
 const HEALTHCHECK_POLL_INTERVAL_MS = 80;
 const HEALTHCHECK_REQUEST_TIMEOUT_MS = 1_000;
@@ -40,6 +42,7 @@ export interface PluginBackendLaunchSpec {
   readonly dataDir: string;
   readonly backend: CtPluginBackendConfig;
   readonly workspaceRoot?: string | undefined;
+  readonly hostWorktreeRoots?: ReadonlyArray<string> | undefined;
   readonly hostCallback?:
     | {
         readonly url: string;
@@ -107,6 +110,29 @@ function formatCrashMessage(exitCode: number | null, stderrTail: string): string
       ? "Plugin backend process exited unexpectedly."
       : `Plugin backend process exited unexpectedly (code ${exitCode}).`;
   return trimmedStderr.length > 0 ? `${base} ${trimmedStderr}` : base;
+}
+
+const encodeHostWorktreeRootsJson = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Array(Schema.String)),
+);
+
+function normalizeHostWorktreeRoots(
+  roots: ReadonlyArray<string> | undefined,
+  pathApi: Path.Path,
+): ReadonlyArray<string> {
+  if (!roots || roots.length === 0) return [];
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const raw of roots) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.includes("\0") || !pathApi.isAbsolute(trimmed)) continue;
+    const resolved = pathApi.resolve(trimmed);
+    if (pathApi.dirname(resolved) === resolved) continue;
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+    normalized.push(resolved);
+  }
+  return normalized;
 }
 
 export const makePluginProcessManager = Effect.fn("plugins.makePluginProcessManager")(function* (
@@ -324,6 +350,7 @@ export const makePluginProcessManager = Effect.fn("plugins.makePluginProcessMana
       return yield* failStart(executableResult.failure.message, null, null, 400);
     }
 
+    const normalizedWorktreeRoots = normalizeHostWorktreeRoots(spec.hostWorktreeRoots, pathApi);
     const childEnv: NodeJS.ProcessEnv = {
       CT_PLUGIN_ID: spec.pluginId,
       CT_PLUGIN_PORT: String(port),
@@ -332,6 +359,9 @@ export const makePluginProcessManager = Effect.fn("plugins.makePluginProcessMana
       CT_PLUGIN_DATA_DIR: spec.dataDir,
       CT_PLUGIN_ROOT: cwdResolution.success.realRoot,
       ...(spec.workspaceRoot !== undefined ? { CT_PLUGIN_WORKSPACE_ROOT: spec.workspaceRoot } : {}),
+      ...(normalizedWorktreeRoots.length > 0
+        ? { [CT_HOST_WORKTREE_ROOTS_ENV]: encodeHostWorktreeRootsJson(normalizedWorktreeRoots) }
+        : {}),
       ...(spec.hostCallback !== undefined && hostCallbackToken !== null
         ? {
             CT_HOST_CALLBACK_URL: spec.hostCallback.url,
