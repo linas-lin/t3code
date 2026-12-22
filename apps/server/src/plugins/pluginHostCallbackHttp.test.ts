@@ -185,6 +185,8 @@ interface MockState {
   readonly threadShells: Map<string, OrchestrationV2ThreadShell>;
   readonly archivedThreadShells: Map<string, OrchestrationV2ThreadShell>;
   readonly threadRuns: Map<string, OrchestrationV2Run[]>;
+  readonly threadAttempts: Map<string, unknown[]>;
+  readonly threadProviderTurns: Map<string, unknown[]>;
   readonly threadMessages: Map<string, OrchestrationV2ConversationMessage[]>;
   readonly threadSubagents: Map<string, OrchestrationV2Subagent[]>;
   readonly waitForThreadCalls: ThreadManagementService.ThreadManagementWaitInput[];
@@ -206,6 +208,17 @@ function createHarness(options?: {
   readonly onLaunch?: (input: ThreadLaunchService.ThreadLaunchInput) => void;
   readonly defaultModelSelection?: ModelSelection | null;
   readonly textGenerationModelSelection?: ModelSelection | null;
+  readonly usagePriceOverrides?: Readonly<
+    Record<
+      string,
+      {
+        readonly inputCostPerMillionTokens: number;
+        readonly outputCostPerMillionTokens: number;
+        readonly cacheReadCostPerMillionTokens?: number;
+        readonly cacheWriteCostPerMillionTokens?: number;
+      }
+    >
+  >;
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly waitForThread?: ThreadManagementService.ThreadManagementServiceShape["waitForThread"];
   readonly interruptThread?: ThreadManagementService.ThreadManagementServiceShape["interruptThread"];
@@ -245,6 +258,8 @@ function createHarness(options?: {
     threadShells: new Map(),
     archivedThreadShells: new Map(),
     threadRuns: new Map(),
+    threadAttempts: new Map(),
+    threadProviderTurns: new Map(),
     threadMessages: new Map(),
     threadSubagents: new Map(),
     waitForThreadCalls: [],
@@ -489,6 +504,8 @@ function createHarness(options?: {
         state.pollHook?.(pollCount);
         return {
           runs: state.threadRuns.get(threadId) ?? [],
+          attempts: state.threadAttempts.get(threadId) ?? [],
+          providerTurns: state.threadProviderTurns.get(threadId) ?? [],
           messages: state.threadMessages.get(threadId) ?? [],
           subagents: state.threadSubagents.get(threadId) ?? [],
         };
@@ -500,6 +517,9 @@ function createHarness(options?: {
       defaultModelSelection: options?.defaultModelSelection ?? null,
       ...(options?.textGenerationModelSelection !== undefined
         ? { textGenerationModelSelection: options.textGenerationModelSelection }
+        : {}),
+      ...(options?.usagePriceOverrides !== undefined
+        ? { usagePriceOverrides: options.usagePriceOverrides }
         : {}),
       projectSettingsOverrides: {},
       projectSettingsFolded: true,
@@ -3141,6 +3161,150 @@ describe("pluginHostCallbackHttp", () => {
               model: "gpt-6-astra",
             });
           });
+        }),
+      ),
+  );
+
+  it.effect(
+    "returns run token usage on runs/wait and serves GET /threads/:threadId/runs/:runId/usage",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const harness = createHarness({
+            usagePriceOverrides: {
+              "gpt-6-astra": {
+                inputCostPerMillionTokens: 2,
+                outputCostPerMillionTokens: 8,
+                cacheReadCostPerMillionTokens: 0.2,
+              },
+            },
+          });
+          const { handler } = yield* harness.acquire();
+          const threadId = ThreadId.make("thread-usage-1");
+          const runId = RunId.make("run-usage-1");
+          const msgId = MessageId.make("msg-usage-1");
+
+          harness.state.threadShells.set(threadId, {
+            id: threadId,
+            projectId: PROJECT_1.id,
+            title: "Usage Thread",
+            worktreePath: null,
+            branch: null,
+          } as OrchestrationV2ThreadShell);
+          harness.state.threadRuns.set(threadId, [
+            makeRun({
+              id: runId,
+              threadId,
+              userMessageId: msgId,
+              status: "completed",
+            }),
+          ]);
+          harness.state.threadAttempts.set(threadId, [
+            {
+              id: "att-usage-1",
+              runId,
+              attemptOrdinal: 1,
+              rootNodeId: "node-1",
+              providerInstanceId: "codex",
+              providerThreadId: "pt-1",
+              providerTurnId: "turn-usage-1",
+              reason: "initial",
+              status: "completed",
+              startedAt: DateTime.makeUnsafe(NOW_ISO_STRING),
+              completedAt: DateTime.makeUnsafe(NOW_ISO_STRING),
+            },
+          ]);
+          harness.state.threadProviderTurns.set(threadId, [
+            {
+              id: "turn-usage-1",
+              providerThreadId: "pt-1",
+              nodeId: "node-1",
+              runAttemptId: "att-usage-1",
+              nativeTurnRef: null,
+              ordinal: 1,
+              status: "completed",
+              startedAt: DateTime.makeUnsafe(NOW_ISO_STRING),
+              completedAt: DateTime.makeUnsafe(NOW_ISO_STRING),
+              turnTokenUsage: {
+                usageScope: "main_agent",
+                usageStatus: "complete",
+                inputTokens: 10_000,
+                cachedInputTokens: 4_000,
+                outputTokens: 1_000,
+                reasoningTokens: 200,
+                hasSubagents: false,
+                models: ["gpt-6-astra"],
+              },
+            },
+          ]);
+          harness.state.threadMessages.set(threadId, [
+            makeMessage({
+              id: MessageId.make("msg-usage-reply"),
+              threadId,
+              runId,
+              role: "assistant",
+              text: "Done",
+            }),
+          ]);
+
+          const headers = {
+            "content-type": "application/json",
+            "x-ct-plugin-id": "ct-slack-relay",
+            "x-ct-plugin-token": "valid-secret-token",
+          };
+
+          const waitRes = yield* Effect.promise(() =>
+            handler(
+              new Request(`http://127.0.0.1:3773/api/plugins/_host/threads/${threadId}/runs/wait`, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ runId, timeoutMs: 2_000 }),
+              }),
+            ),
+          );
+          expect(waitRes.status).toBe(200);
+          const waitJson = (yield* Effect.promise(() => waitRes.json())) as Record<string, unknown>;
+          expect(waitJson.logicalRunId).toBe("run-usage-1");
+          expect(waitJson.usage).toMatchObject({
+            logicalRunId: "run-usage-1",
+            status: "complete",
+            inputTokens: 10_000,
+            cachedInputTokens: 4_000,
+            outputTokens: 1_000,
+            reasoningTokens: 200,
+            totalTokens: 11_000,
+            pricingSource: "rate_table_estimated",
+            providerTurnCount: 1,
+          });
+          // 6_000 uncached * 2e-6 (0.012) + 4_000 cached * 0.2e-6 (0.0008) + 1_000 out * 8e-6 (0.008) = 0.0208
+          expect((waitJson.usage as { costUsd: number }).costUsd).toBeCloseTo(0.0208, 6);
+
+          const usageRes = yield* Effect.promise(() =>
+            handler(
+              new Request(
+                `http://127.0.0.1:3773/api/plugins/_host/threads/${threadId}/runs/${runId}/usage`,
+                { method: "GET", headers },
+              ),
+            ),
+          );
+          expect(usageRes.status).toBe(200);
+          const usageJson = (yield* Effect.promise(() => usageRes.json())) as Record<
+            string,
+            unknown
+          >;
+          expect(usageJson.status).toBe("completed");
+          expect(usageJson.logicalRunId).toBe("run-usage-1");
+          expect((usageJson.usage as { costUsd: number }).costUsd).toBeCloseTo(0.0208, 6);
+
+          const missingRunRes = yield* Effect.promise(() =>
+            handler(
+              new Request(
+                `http://127.0.0.1:3773/api/plugins/_host/threads/${threadId}/runs/run-missing/usage`,
+                { method: "GET", headers },
+              ),
+            ),
+          );
+          expect(missingRunRes.status).toBe(404);
         }),
       ),
   );

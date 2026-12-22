@@ -31,6 +31,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
@@ -53,6 +54,12 @@ import {
   type PluginPermission,
 } from "./pluginContract.ts";
 import * as PluginService from "./PluginService.ts";
+import {
+  aggregateRunTokenUsage,
+  createLocalCachedRateTableReader,
+  resolveLogicalRunChain,
+  type PluginHostTokenUsage,
+} from "./pluginRunUsage.ts";
 import {
   computeHostRunnerCapabilities,
   findUnsafeReadOnlyModelOptionIds,
@@ -652,9 +659,65 @@ export const layer = Layer.unwrap(
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const serverConfig = yield* ServerConfig.ServerConfig;
     const fs = yield* FileSystem.FileSystem;
+    const pathService = yield* Path.Path;
     const managedFolders = yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders);
     const textGeneration = yield* Effect.serviceOption(TextGeneration.TextGeneration);
     const sandboxStoreOption = yield* Effect.serviceOption(PluginThreadSandboxStore);
+    const localRateTableReader = createLocalCachedRateTableReader(
+      fs,
+      pathService,
+      serverConfig.stateDir,
+    );
+
+    const readRunUsageSnapshot = Effect.fn("PluginHostCallbackHttp.readRunUsageSnapshot")(
+      function* (input: {
+        readonly threadId: ThreadId;
+        readonly anchorRunId: string | null;
+        readonly isTerminal: boolean;
+      }): Effect.fn.Return<{
+        readonly logicalRunId: string | null;
+        readonly usage: PluginHostTokenUsage | null;
+      }> {
+        if (!input.anchorRunId) {
+          return { logicalRunId: null, usage: null };
+        }
+        return yield* Effect.gen(function* () {
+          const records = yield* threadManagement
+            .getThreadRecords(input.threadId, ["runs", "attempts", "providerTurns"])
+            .pipe(Effect.orElseSucceed(() => null));
+          if (records === null) {
+            return { logicalRunId: null, usage: null };
+          }
+          const runs = Array.isArray(records.runs) ? records.runs : [];
+          const attempts = Array.isArray(records.attempts) ? records.attempts : [];
+          const providerTurns = Array.isArray(records.providerTurns) ? records.providerTurns : [];
+          const anchorRun = runs.find((run) => run.id === input.anchorRunId);
+          if (!anchorRun || providerTurns.length === 0) {
+            return { logicalRunId: null, usage: null };
+          }
+          const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+          const { rateTable, priceOverrides } = yield* localRateTableReader.read(
+            settings?.usagePriceOverrides,
+          );
+          const usage = aggregateRunTokenUsage({
+            runs,
+            attempts,
+            providerTurns,
+            anchorRun,
+            isTerminal: input.isTerminal,
+            rateTable,
+            priceOverrides,
+          });
+          if (usage.providerTurnCount === 0) {
+            return { logicalRunId: null, usage: null };
+          }
+          return {
+            logicalRunId: usage.logicalRunId,
+            usage,
+          };
+        }).pipe(Effect.catchCause(() => Effect.succeed({ logicalRunId: null, usage: null })));
+      },
+    );
 
     const authenticateHostCallback = Effect.fn("PluginHostCallbackHttp.authenticate")(function* (
       requiredPermission?: PluginPermission,
@@ -1485,15 +1548,26 @@ export const layer = Layer.unwrap(
                 ? "working"
                 : (latestRunState?.status ?? null);
 
+            const runIdForUsage = lastSeenRunId ?? requestedRunId ?? null;
+            const usageSnapshot = yield* readRunUsageSnapshot({
+              threadId,
+              anchorRunId: runIdForUsage,
+              isTerminal: false,
+            });
+
             return jsonNoStore({
               status: "timeout",
-              runId: lastSeenRunId ?? requestedRunId ?? null,
+              runId: runIdForUsage,
+              ...(usageSnapshot.logicalRunId !== null
+                ? { logicalRunId: usageSnapshot.logicalRunId }
+                : {}),
               assistantText: null,
               error: "Timed out waiting for run completion.",
               worktreePath: latestShell?.worktreePath ?? null,
               branch: latestShell?.branch ?? null,
               ...(lastActivityAt !== null ? { lastActivityAt } : {}),
               ...(threadStatus !== null ? { threadStatus } : {}),
+              ...(usageSnapshot.usage !== null ? { usage: usageSnapshot.usage } : {}),
             });
           },
         );
@@ -1586,17 +1660,103 @@ export const layer = Layer.unwrap(
           const latestShell = yield* threadManagement
             .getThreadShell(threadId)
             .pipe(Effect.orElseSucceed(() => shellResult.success));
+          const usageSnapshot = yield* readRunUsageSnapshot({
+            threadId,
+            anchorRunId: settledRun.id,
+            isTerminal: true,
+          });
           return jsonNoStore({
             status: settledRun.status,
             runId: settledRun.id,
+            ...(usageSnapshot.logicalRunId !== null
+              ? { logicalRunId: usageSnapshot.logicalRunId }
+              : {}),
             assistantText,
             error,
             worktreePath: latestShell?.worktreePath ?? null,
             branch: latestShell?.branch ?? null,
+            ...(usageSnapshot.usage !== null ? { usage: usageSnapshot.usage } : {}),
           });
         }
 
         return yield* buildTimeoutResponse(settledRun?.id ?? targetRun.id);
+      }),
+    );
+
+    const getRunUsageRoute = HttpRouter.add(
+      "GET",
+      `${ROUTE_PREFIX}/threads/:threadId/runs/:runId/usage`,
+      Effect.gen(function* () {
+        const auth = yield* authenticateHostCallback("threads").pipe(Effect.result);
+        if (auth._tag === "Failure") {
+          return pluginErrorResponse(auth.failure);
+        }
+
+        const params = yield* HttpRouter.params;
+        const threadIdRaw = params.threadId?.trim() ?? "";
+        const runIdRaw = params.runId?.trim() ?? "";
+        if (threadIdRaw.length === 0 || runIdRaw.length === 0) {
+          return jsonNoStore({ error: "Missing threadId or runId.", code: "invalid_request" }, 400);
+        }
+
+        const threadId = ThreadId.make(threadIdRaw);
+        const recordsResult = yield* threadManagement
+          .getThreadRecords(threadId, ["runs", "attempts", "providerTurns"])
+          .pipe(Effect.result);
+        if (recordsResult._tag === "Failure") {
+          if (
+            recordsResult.failure._tag === "OrchestratorProjectionError" &&
+            isProjectionStoreThreadNotFoundError(recordsResult.failure.cause)
+          ) {
+            return jsonNoStore(
+              { error: `Thread "${threadId}" was not found.`, code: "not_found" },
+              404,
+            );
+          }
+          return jsonNoStore(
+            {
+              error: `Failed to read run usage: ${recordsResult.failure.message}`,
+              code: "internal_error",
+            },
+            500,
+          );
+        }
+
+        const runs = Array.isArray(recordsResult.success.runs) ? recordsResult.success.runs : [];
+        const attempts = Array.isArray(recordsResult.success.attempts)
+          ? recordsResult.success.attempts
+          : [];
+        const providerTurns = Array.isArray(recordsResult.success.providerTurns)
+          ? recordsResult.success.providerTurns
+          : [];
+        const anchorRun = runs.find((run) => run.id === runIdRaw);
+        if (!anchorRun) {
+          return jsonNoStore({ error: `Run "${runIdRaw}" was not found.`, code: "not_found" }, 404);
+        }
+
+        const chain = resolveLogicalRunChain(runs, anchorRun);
+        const effectiveRun = chain.finalRun;
+        const isTerminal = TERMINAL_RUN_STATUSES.has(effectiveRun.status);
+        const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+        const { rateTable, priceOverrides } = yield* localRateTableReader.read(
+          settings?.usagePriceOverrides,
+        );
+        const usage = aggregateRunTokenUsage({
+          runs,
+          attempts,
+          providerTurns,
+          anchorRun,
+          isTerminal,
+          rateTable,
+          priceOverrides,
+        });
+
+        return jsonNoStore({
+          status: effectiveRun.status,
+          runId: effectiveRun.id,
+          logicalRunId: usage.logicalRunId,
+          usage,
+        });
       }),
     );
 
@@ -2494,6 +2654,7 @@ export const layer = Layer.unwrap(
       archiveThreadRoute,
       sendMessageRoute,
       waitForRunRoute,
+      getRunUsageRoute,
       textGenerationRoute,
     );
   }),
