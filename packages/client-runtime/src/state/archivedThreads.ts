@@ -9,8 +9,13 @@ import { pipe } from "effect/Function";
 import * as Order from "effect/Order";
 import { AsyncResult, Atom } from "effect/reactivity";
 
+import { ctBackgroundThreadKeys } from "./ctBackgroundThreads.ts";
 import { threadKey } from "./entities.ts";
-import { hiddenThreadKeys, type TagFilteredEnvironment } from "./threadTagFilter.ts";
+import {
+  hiddenThreadKeys,
+  NO_HIDDEN_THREADS,
+  type TagFilteredEnvironment,
+} from "./threadTagFilter.ts";
 
 export interface ArchivedSnapshotEntry {
   readonly environmentId: EnvironmentId;
@@ -53,6 +58,8 @@ export function createArchivedThreadSnapshotsAtomFamily<E>(options: {
   ) => Atom.Atom<ReadonlyArray<string> | null>;
   /** Live threads the tag filter hides, so archived children of hidden parents stay hidden. */
   readonly hiddenThreadKeysAtom: Atom.Atom<ReadonlySet<string>>;
+  /** Live CT background automation threads, so archived children of background parents stay hidden. */
+  readonly backgroundThreadKeysAtom?: Atom.Atom<ReadonlySet<string>> | undefined;
   /** Live threads, so archived children of loaded, visible parents stay visible. */
   readonly liveThreadRefsAtom: Atom.Atom<ReadonlyArray<ScopedThreadRef>>;
   /** Whether any connected environment hides tags, including ones outside this archive's scope. */
@@ -96,11 +103,17 @@ export function createArchivedThreadSnapshotsAtomFamily<E>(options: {
         hidingAnywhere ? live : undefined,
         hidingAnywhere,
       );
+      const background = ctBackgroundThreadKeys(
+        environments,
+        options.backgroundThreadKeysAtom
+          ? get(options.backgroundThreadKeysAtom)
+          : NO_HIDDEN_THREADS,
+      );
       // Unarchiving is not a shell removal, so this page is not refetched when another client
       // unarchives a thread; the thread is live again and no longer belongs here.
       const shown = (environmentId: EnvironmentId, thread: { readonly id: ThreadId }) => {
         const key = threadKey({ environmentId, threadId: thread.id });
-        return !hidden.has(key) && !live.has(key);
+        return !hidden.has(key) && !background.has(key) && !live.has(key);
       };
       if (
         snapshots.every(({ environmentId, snapshot }) =>

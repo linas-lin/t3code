@@ -4731,6 +4731,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled
         ? command.group
         : undefined;
+    const tags =
+      command.tags !== undefined && command.tags.length > 0
+        ? Array.from(new Set(command.tags))
+        : undefined;
     const thread: OrchestrationV2AppThread = {
       createdBy: command.createdBy,
       creationSource: command.creationSource,
@@ -4746,6 +4750,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       worktreePath: command.worktreePath,
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
       ...(group === undefined ? {} : { group }),
+      ...(tags === undefined ? {} : { tags }),
       activeProviderThreadId: null,
       pullRequests:
         command.reviewPullRequest === undefined

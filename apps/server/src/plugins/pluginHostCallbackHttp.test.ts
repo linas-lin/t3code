@@ -2,6 +2,7 @@
 import * as NodeHttp from "node:http";
 import { it } from "@effect/vitest";
 import {
+  CT_BACKGROUND_THREAD_TAG,
   DEFAULT_RUNTIME_MODE,
   MessageId,
   ProjectId,
@@ -3305,6 +3306,78 @@ describe("pluginHostCallbackHttp", () => {
             ),
           );
           expect(missingRunRes.status).toBe(404);
+        }),
+      ),
+  );
+
+  it.effect(
+    "attaches CT_BACKGROUND_THREAD_TAG atomically on POST /threads when visibility is background and validates invalid values",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const harness = createHarness();
+          const { handler } = yield* harness.acquire();
+          const headers = {
+            "content-type": "application/json",
+            "x-ct-plugin-id": "ct-slack-relay",
+            "x-ct-plugin-token": "valid-secret-token",
+          };
+
+          const badRes = yield* Effect.promise(() =>
+            handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Bad visibility",
+                  visibility: "hidden",
+                }),
+              }),
+            ),
+          );
+          expect(badRes.status).toBe(400);
+          expect(yield* Effect.promise(() => badRes.json())).toMatchObject({
+            code: "invalid_request",
+          });
+          expect(harness.state.launchedInputs).toHaveLength(0);
+
+          const bgRes = yield* Effect.promise(() =>
+            handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  title: "[Brain] 2026-12-22",
+                  prompt: "Run silent brain deliberation",
+                  groupTag: "Personal",
+                  visibility: "background",
+                }),
+              }),
+            ),
+          );
+          expect(bgRes.status).toBe(200);
+          expect(harness.state.launchedInputs).toHaveLength(1);
+          expect(harness.state.launchedInputs[0]?.tags).toEqual([CT_BACKGROUND_THREAD_TAG]);
+
+          const defaultRes = yield* Effect.promise(() =>
+            handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  title: "Normal task",
+                  prompt: "Run visible task",
+                  visibility: "default",
+                }),
+              }),
+            ),
+          );
+          expect(defaultRes.status).toBe(200);
+          expect(harness.state.launchedInputs).toHaveLength(2);
+          expect(harness.state.launchedInputs[1]?.tags).toBeUndefined();
         }),
       ),
   );

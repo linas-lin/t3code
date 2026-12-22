@@ -1,6 +1,7 @@
 import {
   ChatAttachmentId,
   CommandId,
+  CT_BACKGROUND_THREAD_TAG,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
   isDelegatedAppThread,
@@ -878,6 +879,21 @@ export const layer = Layer.unwrap(
             400,
           );
         }
+        if (
+          body.visibility !== undefined &&
+          body.visibility !== null &&
+          body.visibility !== "default" &&
+          body.visibility !== "background"
+        ) {
+          return jsonNoStore(
+            {
+              error: 'Field \'visibility\' must be "default" or "background".',
+              code: "invalid_request",
+            },
+            400,
+          );
+        }
+        const isBackgroundVisibility = body.visibility === "background";
 
         let runtimeMode = DEFAULT_RUNTIME_MODE;
         if (body.runtimeMode !== undefined) {
@@ -1141,6 +1157,7 @@ export const layer = Layer.unwrap(
             projectId: project.id,
             title: trimmedTitle.length > 0 ? trimmedTitle : `Plugin: ${pluginId}`,
             titleRenamed: trimmedTitle.length > 0,
+            ...(isBackgroundVisibility ? { tags: [CT_BACKGROUND_THREAD_TAG] } : {}),
             modelSelection,
             runtimeMode,
             interactionMode,

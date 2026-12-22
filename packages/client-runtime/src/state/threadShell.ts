@@ -29,6 +29,7 @@ import {
   threadFollowsConnection,
   threadRuntimeIsActive,
 } from "./models.ts";
+import { ctBackgroundThreadKeys } from "./ctBackgroundThreads.ts";
 import { createListedThreadGroupsCache } from "./threadGroups.ts";
 import { hiddenThreadKeys, NO_HIDDEN_THREADS } from "./threadTagFilter.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
@@ -1241,18 +1242,37 @@ export function createEnvironmentThreadShellAtoms(input: {
     ),
   ).pipe(Atom.withLabel("environment-any-hiding-thread-tags"));
 
+  let previousBackgroundThreadKeys: ReadonlySet<string> = NO_HIDDEN_THREADS;
+  const backgroundThreadKeysAtom = Atom.make((get) => {
+    const next = ctBackgroundThreadKeys(
+      Array.from(enabledEnvironmentIds(get(input.catalogValueAtom)), (environmentId) => ({
+        environmentId,
+        threads: get(environmentThreadsAtom(environmentId)),
+      })),
+    );
+    if (
+      next.size === previousBackgroundThreadKeys.size &&
+      [...next].every((key) => previousBackgroundThreadKeys.has(key))
+    ) {
+      return previousBackgroundThreadKeys;
+    }
+    previousBackgroundThreadKeys = next;
+    return next;
+  }).pipe(Atom.withLabel("environment-ct-background-thread-keys"));
+
   /**
-   * threadShellsAtom without the threads the tag filter hides or moved copies whose continuation
-   * was archived or deleted, for pickers and palettes.
+   * threadShellsAtom without the threads the tag filter hides, CT background automation threads,
+   * or moved copies whose continuation was archived or deleted, for pickers and palettes.
    */
   const visibleThreadShellsAtom = Atom.make((get) => {
     const threads = get(threadShellsAtom);
     const hidden = get(hiddenThreadKeysAtom);
+    const background = get(backgroundThreadKeysAtom);
     const movedCopies = get(movedCopyKeysAtom);
-    if (hidden.size === 0 && movedCopies.size === 0) return threads;
+    if (hidden.size === 0 && background.size === 0 && movedCopies.size === 0) return threads;
     return threads.filter((thread) => {
       const key = shellKey(thread);
-      return !hidden.has(key) && !movedCopies.has(key);
+      return !hidden.has(key) && !background.has(key) && !movedCopies.has(key);
     });
   }).pipe(
     Atom.withEquality(arrayElementsEqual<EnvironmentThreadShell>),
@@ -1299,18 +1319,20 @@ export function createEnvironmentThreadShellAtoms(input: {
     const next: EnvironmentThreadShell[] = [];
     const underParent = get(delegatedUnderParentAtom);
     const hidden = get(hiddenThreadKeysAtom);
+    const background = get(backgroundThreadKeysAtom);
     const liveDestinationCopies = get(movedCopyKeysAtom);
     const remote = get(remoteWorkAtom);
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
       const connectionPhase = get(input.connectionPhaseAtom(environmentId));
       for (const thread of get(environmentThreadsAtom(environmentId))) {
+        const key = threadKey({ environmentId, threadId: thread.id });
         if (
           thread.archivedAt !== null ||
           isShownUnderParent({ environmentId, threadId: thread.id }, thread.lineage, underParent) ||
-          (hidden.size > 0 && hidden.has(threadKey({ environmentId, threadId: thread.id }))) ||
-          (liveDestinationCopies.size > 0 &&
-            liveDestinationCopies.has(threadKey({ environmentId, threadId: thread.id })))
+          (hidden.size > 0 && hidden.has(key)) ||
+          (background.size > 0 && background.has(key)) ||
+          (liveDestinationCopies.size > 0 && liveDestinationCopies.has(key))
         ) {
           continue;
         }
@@ -1407,6 +1429,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     threadShellsAtom,
     visibleThreadShellsAtom,
     hiddenThreadKeysAtom,
+    backgroundThreadKeysAtom,
     anyEnvironmentHidingAtom,
     quietThreadShellsAtom,
     liveNavigationThreadShellsAtom,
