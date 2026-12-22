@@ -181,6 +181,12 @@ import {
   type TurnFoldCandidateRun,
 } from "./threadHistoryPaging.ts";
 import { routineSpan } from "@t3tools/shared/observability";
+import {
+  buildAfterMessageWhereFragment,
+  buildMessageOrderAndLimitFragment,
+  lookupMessageCursorAnchor,
+  type MessageCursorMeta,
+} from "./ctProjectionMessageCursor.ts";
 
 export class ProjectionStoreApplyEventError extends Schema.TaggedError<ProjectionStoreApplyEventError>()(
   "ProjectionStoreApplyEventError",
@@ -579,6 +585,8 @@ export interface ProjectionRecordFilter {
   readonly checkpointIds?: ReadonlyArray<CheckpointId>;
   readonly messageRoles?: ReadonlyArray<OrchestrationV2ConversationMessage["role"]>;
   readonly recentMessageLimit?: number;
+  readonly afterMessageId?: string;
+  readonly messageLimit?: number;
   readonly monitorNotificationsOnly?: boolean;
   /** User messages that are monitor notifications or delegated-completion wakes, through their partial index. */
   readonly delegatedTaskMessagesOnly?: true;
@@ -680,7 +688,10 @@ export type ProjectionRecordField = Exclude<
 export type ProjectionRecords<K extends ProjectionRecordField> = Pick<
   OrchestrationV2ThreadProjection,
   "thread" | K
->;
+> & {
+  /** Set when `filter.afterMessageId` was queried; false indicates anchor missing (fallback to full thread messages). */
+  readonly cursorFound?: boolean;
+};
 
 /**
  * A page holds the oldest matches after `afterPosition`, or with `beforePosition`,
@@ -5295,6 +5306,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         window?: ProjectionWindow,
         fields?: ReadonlyArray<ProjectionRecordField>,
         filter?: ProjectionRecordFilter,
+        cursorMeta?: MessageCursorMeta,
       ) {
         const threadRows = yield* sql<PayloadRow>`
           SELECT payload_json
@@ -5604,6 +5616,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const pruneWindowMessages =
           window?.pruneOffWindowMessages === true &&
           (fields === undefined || fields.includes("messages"));
+        const messageCursor =
+          window === undefined && (fields === undefined || fields.includes("messages"))
+            ? yield* lookupMessageCursorAnchor(sql, threadId, filter?.afterMessageId, cursorMeta)
+            : undefined;
         const [
           runRows,
           attemptRows,
@@ -6217,11 +6233,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ${filter?.monitorNotificationsOnly === true ? sql`AND json_extract(payload_json, '$.notification.source.kind') = 'monitor'` : sql``}
                   ${filter?.delegatedTaskMessagesOnly === true ? sql`AND ${sql.literal(DELEGATED_TASK_MESSAGE_CONDITION)}` : sql``}
                   ${filter?.messageRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageRunIds)}))`}
-                ${
-                  filter?.recentMessageLimit === undefined
-                    ? sql`ORDER BY created_at ASC, message_id ASC`
-                    : sql`ORDER BY created_at DESC, message_id DESC LIMIT ${filter.recentMessageLimit}`
-                }
+                  ${buildAfterMessageWhereFragment(sql, messageCursor?.anchor)}
+                ${buildMessageOrderAndLimitFragment(sql, {
+                  recentMessageLimit: filter?.recentMessageLimit,
+                  messageLimit: filter?.messageLimit,
+                })}
               `.pipe(
                   Effect.map((rows) =>
                     filter?.recentMessageLimit === undefined ? rows : rows.toReversed(),
@@ -6639,7 +6655,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         } satisfies OrchestrationV2ThreadProjection;
         return projection;
       },
-      (effect, threadId, _window?, _fields?, _filter?) =>
+      (effect, threadId, _window?, _fields?, _filter?, _cursorMeta?) =>
         effect.pipe(
           Effect.mapError((cause) =>
             isProjectionStoreThreadNotFoundError(cause)
@@ -9718,16 +9734,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       fields,
       filter,
     ) =>
-      sql.withTransaction(readCanonicalProjection(threadId, undefined, fields, filter)).pipe(
-        Effect.map(
-          (projection) =>
-            Object.fromEntries([
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const cursorMeta: MessageCursorMeta = {};
+            const projection = yield* readCanonicalProjection(
+              threadId,
+              undefined,
+              fields,
+              filter,
+              cursorMeta,
+            );
+            return Object.fromEntries([
               ["thread", projection.thread],
               ...fields.map((field) => [field, projection[field]]),
-            ]) as ProjectionRecords<(typeof fields)[number]>,
-        ),
-        Effect.mapError(controlReadError(threadId)),
-      );
+              ...(cursorMeta.cursorFound !== undefined
+                ? [["cursorFound", cursorMeta.cursorFound]]
+                : []),
+            ]) as ProjectionRecords<(typeof fields)[number]>;
+          }),
+        )
+        .pipe(Effect.mapError(controlReadError(threadId)));
 
     const getRunProviderRecords: ProjectionStoreV2Shape["getRunProviderRecords"] = Effect.fn(
       "ProjectionStore.getRunProviderRecords",

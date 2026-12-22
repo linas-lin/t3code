@@ -48,6 +48,13 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import {
+  buildThreadDetailExtensions,
+  buildThreadMessageExtensions,
+  buildThreadMessagesRecordFilter,
+  buildThreadSummaryExtensions,
+  parseThreadDetailQuery,
+} from "./ctThreadFeedExtensions.ts";
+import {
   isValidPluginCapabilityName,
   PluginError,
   pluginErrorHttpStatus,
@@ -196,6 +203,7 @@ function serializeThreadMessage(msg: OrchestrationV2ConversationMessage) {
       : {}),
     ...(msg.idleCompaction !== undefined ? { idleCompaction: msg.idleCompaction } : {}),
     ...(msg.workflowScript !== undefined ? { workflowScript: msg.workflowScript } : {}),
+    ...buildThreadMessageExtensions(msg),
   };
 }
 
@@ -1983,6 +1991,7 @@ export const layer = Layer.unwrap(
                 lineage: shell.lineage,
                 worktreePath: shell.worktreePath ?? null,
                 branch: shell.branch ?? null,
+                ...buildThreadSummaryExtensions(shell, summarizeThreadRunState(shell)),
               };
             }),
           });
@@ -2078,6 +2087,10 @@ export const layer = Layer.unwrap(
 
         const request = yield* HttpServerRequest.HttpServerRequest;
         const query = parseQueryParams(request);
+        const detailQuery = parseThreadDetailQuery(query);
+        if (!detailQuery.ok) {
+          return jsonNoStore({ error: detailQuery.error, code: "invalid_request" }, 400);
+        }
         const includeTokens = new Set(
           (query.get("include") ?? "")
             .split(",")
@@ -2088,9 +2101,11 @@ export const layer = Layer.unwrap(
         let serializedMessages:
           | ReadonlyArray<ReturnType<typeof serializeThreadMessage>>
           | undefined;
+        let afterMessageIdMatched: boolean | undefined;
         if (includeTokens.has("messages")) {
+          const messageFilter = buildThreadMessagesRecordFilter(detailQuery);
           const recordsResult = yield* threadManagement
-            .getThreadRecords(threadId, ["messages"])
+            .getThreadRecords(threadId, ["messages"], messageFilter)
             .pipe(Effect.result);
           if (recordsResult._tag === "Failure") {
             if (
@@ -2111,6 +2126,12 @@ export const layer = Layer.unwrap(
             );
           }
           serializedMessages = recordsResult.success.messages.map(serializeThreadMessage);
+          if (
+            detailQuery.afterMessageId !== undefined &&
+            typeof recordsResult.success.cursorFound === "boolean"
+          ) {
+            afterMessageIdMatched = recordsResult.success.cursorFound;
+          }
         }
 
         const runState = summarizeThreadRunState(shell);
@@ -2125,12 +2146,14 @@ export const layer = Layer.unwrap(
           activeRunId: runState.activeRunId,
           worktreePath: shell.worktreePath ?? null,
           branch: shell.branch ?? null,
+          ...buildThreadDetailExtensions(shell),
           ...(lastActivityAt !== null ? { lastActivityAt } : {}),
           ...(shell.createdAt !== undefined ? { createdAt: toIsoString(shell.createdAt) } : {}),
           ...(shell.updatedAt !== undefined ? { updatedAt: toIsoString(shell.updatedAt) } : {}),
           ...(shell.archivedAt !== undefined ? { archivedAt: toIsoString(shell.archivedAt) } : {}),
           ...(shell.lineage !== undefined ? { lineage: shell.lineage } : {}),
           ...(serializedMessages !== undefined ? { messages: serializedMessages } : {}),
+          ...(afterMessageIdMatched !== undefined ? { afterMessageIdMatched } : {}),
         });
       }),
     );

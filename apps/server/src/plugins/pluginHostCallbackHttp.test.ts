@@ -1131,6 +1131,11 @@ describe("pluginHostCallbackHttp", () => {
             activeRunId: null,
             worktreePath: "/tmp/alpha/.worktrees/wt-wait",
             branch: "feat/wait",
+            tags: [],
+            visibility: "visible",
+            lastVisitedAt: null,
+            latestRunCompletedAt: null,
+            latestUserAuthoredMessageAt: null,
           });
 
           const missingThreadRes = yield* Effect.promise(() =>
