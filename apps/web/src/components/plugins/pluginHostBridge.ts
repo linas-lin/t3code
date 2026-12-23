@@ -5,15 +5,23 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
+import { request } from "@t3tools/client-runtime/rpc";
 import { inferProjectTitleFromPath } from "@t3tools/client-runtime/state/projects";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
+  createEnvironmentCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import {
+  CommandId,
   DEFAULT_RUNTIME_MODE,
   EnvironmentId,
   MessageId,
+  ORCHESTRATION_V2_WS_METHODS,
   ProviderInstanceId,
   ThreadId,
   type ModelSelection,
+  type ProjectId,
+  type ProviderInteractionMode,
   type RuntimeMode,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -23,6 +31,7 @@ import { msg, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef } from "react";
 
 import { resolveNativeThreadGroup } from "~/components/sidebar/threadGrouping";
+import { connectionAtomRuntime } from "~/connection/runtime";
 import { useDiffPanelStore } from "~/diffPanelStore";
 import { editorLabelForPlatform } from "~/editorLabels";
 import { useOpenInPreferredEditor, usePreferredEditor } from "~/editorPreferences";
@@ -88,6 +97,27 @@ import {
   type PluginStartThreadResult,
   type PluginToastInput,
 } from "./pluginTypes";
+
+const createPluginThreadCommand = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "plugin-host:commands:thread:create",
+  execute: (input: {
+    readonly threadId: ThreadId;
+    readonly projectId: ProjectId;
+    readonly title: string;
+    readonly modelSelection: ModelSelection;
+    readonly runtimeMode: RuntimeMode;
+    readonly interactionMode: ProviderInteractionMode;
+    readonly branch: string | null;
+    readonly worktreePath: string | null;
+  }) =>
+    request(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
+      type: "thread.create",
+      commandId: CommandId.make(randomUUID()),
+      createdBy: "user",
+      creationSource: "web",
+      ...input,
+    }),
+});
 
 const EMPTY_PLUGIN_THREAD_SHELLS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>(
   Object.freeze([]),
@@ -1160,7 +1190,7 @@ export function useSyncPluginHostBridge(options: {
   );
 
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
-  const createThread = useOrchestrationCommand(threadEnvironment.create, { reportFailure: false });
+  const createThread = useOrchestrationCommand(createPluginThreadCommand, { reportFailure: false });
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });

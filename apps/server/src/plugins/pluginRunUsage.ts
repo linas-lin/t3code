@@ -17,7 +17,7 @@ import * as Schema from "effect/Schema";
 import {
   createOverrideRateTable,
   parseRateTable,
-  priceUsage,
+  priceUsageWithCacheSavings,
   type RateTable,
 } from "../usage/usagePricing.ts";
 
@@ -268,7 +268,7 @@ export function aggregateRunTokenUsage(input: AggregateRunTokenUsageInput): Plug
           0,
           inputTokens - cachedInputTokens - cacheCreationTokens,
         );
-        const priced = priceUsage(
+        const priced = priceUsageWithCacheSavings(
           input.rateTable,
           {
             model,
