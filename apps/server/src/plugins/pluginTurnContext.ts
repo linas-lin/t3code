@@ -15,20 +15,10 @@ import type * as Path from "effect/Path";
 
 import { isSlashCommandMessage as defaultIsSlashCommandMessage } from "../orchestration-v2/ContextHandoffDelivery.ts";
 import type { ProjectStoreV2Error } from "../orchestration-v2/ProjectStore.ts";
+import { isTurnContextEligibleMessage } from "./ctThreadOrigin.ts";
 import type { PluginServiceShape } from "./PluginService.ts";
 
 const DEFAULT_PROJECT_SLUG = "general";
-
-const AUTOMATED_EXTERNAL_MESSAGE_ID_PREFIXES = [
-  "plugin-proxy:",
-  "plugin:",
-  "personal-heartbeat:",
-  "slack-relay:",
-] as const;
-
-function isAutomatedTurnContextMessageId(messageId: string): boolean {
-  return AUTOMATED_EXTERNAL_MESSAGE_ID_PREFIXES.some((prefix) => messageId.startsWith(prefix));
-}
 
 export function toTurnContextProjectSlug(input: string): string {
   const normalized = input
@@ -66,16 +56,7 @@ export type TurnContextHistoryMessage = TurnContextEligibleMessageFields &
   };
 
 function isEligibleTurnContextMessage(message: TurnContextEligibleMessageFields): boolean {
-  if (message.createdBy !== "user") return false;
-  if (message.scheduledTaskId !== undefined) return false;
-  if (message.senderThreadId !== undefined) return false;
-  if (message.linkedSender !== undefined) return false;
-  if (message.notification !== undefined) return false;
-  if (message.delegatedCompletion !== undefined) return false;
-  if (message.idleCompaction !== undefined) return false;
-  if (message.workflowScript === true) return false;
-  if (isAutomatedTurnContextMessageId(message.id)) return false;
-  return true;
+  return isTurnContextEligibleMessage(message);
 }
 
 export interface TurnContextEligibilityInput {

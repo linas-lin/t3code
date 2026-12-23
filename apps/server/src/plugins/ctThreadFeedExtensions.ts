@@ -8,6 +8,7 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
+import type { CtThreadOrigin } from "./ctThreadOrigin.ts";
 
 export const MAX_THREAD_DETAIL_MESSAGES_LIMIT = 200;
 
@@ -22,6 +23,7 @@ export interface CtThreadRunStateSummary {
 export interface CtThreadDetailExtensions {
   readonly tags: ReadonlyArray<string>;
   readonly visibility: CtThreadFeedVisibility;
+  readonly origin?: CtThreadOrigin | undefined;
   readonly lastVisitedAt: string | null;
   readonly latestRunCompletedAt: string | null;
   readonly latestUserAuthoredMessageAt: string | null;
@@ -108,6 +110,7 @@ function extractSearchParams(input: string | URL | URLSearchParams): URLSearchPa
 
 export function buildThreadDetailExtensions(
   shell: OrchestrationV2ThreadShell,
+  origin?: CtThreadOrigin,
 ): CtThreadDetailExtensions {
   const tags = normalizeShellTags(shell);
   const visibility: CtThreadFeedVisibility = tags.includes(CT_BACKGROUND_THREAD_TAG)
@@ -116,6 +119,7 @@ export function buildThreadDetailExtensions(
   return {
     tags,
     visibility,
+    ...(origin !== undefined ? { origin } : {}),
     lastVisitedAt: toIsoString(shell.lastVisitedAt),
     latestRunCompletedAt: toIsoString(shell.latestRunCompletedAt),
     latestUserAuthoredMessageAt: toIsoString(shell.latestUserAuthoredMessageAt),
@@ -127,10 +131,11 @@ export function buildThreadDetailExtensions(
 export function buildThreadSummaryExtensions(
   shell: OrchestrationV2ThreadShell,
   runState?: CtThreadRunStateSummary,
+  origin?: CtThreadOrigin,
 ): CtThreadSummaryExtensions {
   return {
     ...(runState ?? summarizeShellRunState(shell)),
-    ...buildThreadDetailExtensions(shell),
+    ...buildThreadDetailExtensions(shell, origin),
   };
 }
 

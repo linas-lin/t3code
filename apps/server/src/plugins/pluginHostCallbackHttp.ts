@@ -34,6 +34,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
@@ -54,6 +55,11 @@ import {
   buildThreadSummaryExtensions,
   parseThreadDetailQuery,
 } from "./ctThreadFeedExtensions.ts";
+import {
+  classifyThreadOrigin,
+  loadEarliestUserMessagesByThreadIds,
+  type CtOriginMessageFields,
+} from "./ctThreadOrigin.ts";
 import {
   isValidPluginCapabilityName,
   PluginError,
@@ -653,8 +659,8 @@ function buildIds(
     };
   }
   return {
-    commandId: CommandId.make(`${action}:${commandUuid}`),
-    messageId: MessageId.make(messageUuid),
+    commandId: CommandId.make(`plugin-ctx:${pluginId}:${action}:${commandUuid}`),
+    messageId: MessageId.make(`plugin-ctx:${pluginId}:msg:${messageUuid}`),
   };
 }
 
@@ -672,6 +678,7 @@ export const layer = Layer.unwrap(
     const managedFolders = yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders);
     const textGeneration = yield* Effect.serviceOption(TextGeneration.TextGeneration);
     const sandboxStoreOption = yield* Effect.serviceOption(PluginThreadSandboxStore);
+    const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
     const localRateTableReader = createLocalCachedRateTableReader(
       fs,
       pathService,
@@ -1976,9 +1983,20 @@ export const layer = Layer.unwrap(
             )
             .slice(0, limit);
 
+          const earliestUserMessages = Option.isSome(sqlOption)
+            ? yield* loadEarliestUserMessagesByThreadIds(
+                sqlOption.value,
+                filtered.map((shell) => shell.id),
+              )
+            : new Map<string, CtOriginMessageFields>();
+
           return jsonNoStore({
             threads: filtered.map((shell) => {
               const project = projectById.get(shell.projectId);
+              const origin = classifyThreadOrigin({
+                shell,
+                firstUserMessage: earliestUserMessages.get(shell.id),
+              });
               return {
                 threadId: shell.id,
                 projectId: shell.projectId,
@@ -1991,7 +2009,7 @@ export const layer = Layer.unwrap(
                 lineage: shell.lineage,
                 worktreePath: shell.worktreePath ?? null,
                 branch: shell.branch ?? null,
-                ...buildThreadSummaryExtensions(shell, summarizeThreadRunState(shell)),
+                ...buildThreadSummaryExtensions(shell, summarizeThreadRunState(shell), origin),
               };
             }),
           });
@@ -2101,6 +2119,7 @@ export const layer = Layer.unwrap(
         let serializedMessages:
           | ReadonlyArray<ReturnType<typeof serializeThreadMessage>>
           | undefined;
+        let fullMessagesForOrigin: ReadonlyArray<OrchestrationV2ConversationMessage> | undefined;
         let afterMessageIdMatched: boolean | undefined;
         if (includeTokens.has("messages")) {
           const messageFilter = buildThreadMessagesRecordFilter(detailQuery);
@@ -2126,6 +2145,9 @@ export const layer = Layer.unwrap(
             );
           }
           serializedMessages = recordsResult.success.messages.map(serializeThreadMessage);
+          if (detailQuery.afterMessageId === undefined) {
+            fullMessagesForOrigin = recordsResult.success.messages;
+          }
           if (
             detailQuery.afterMessageId !== undefined &&
             typeof recordsResult.success.cursorFound === "boolean"
@@ -2134,6 +2156,25 @@ export const layer = Layer.unwrap(
           }
         }
 
+        let earliestUserMessage: CtOriginMessageFields | undefined;
+        if (Option.isSome(sqlOption)) {
+          const byThread = yield* loadEarliestUserMessagesByThreadIds(sqlOption.value, [threadId]);
+          earliestUserMessage = byThread.get(threadId);
+        } else if (fullMessagesForOrigin !== undefined) {
+          earliestUserMessage = fullMessagesForOrigin
+            .filter((msg) => msg.role === "user")
+            .toSorted((a, b) => {
+              const ta = toIsoString(a.createdAt) ?? "";
+              const tb = toIsoString(b.createdAt) ?? "";
+              if (ta !== tb) return ta < tb ? -1 : 1;
+              return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+            })[0];
+        }
+
+        const origin = classifyThreadOrigin({
+          shell,
+          firstUserMessage: earliestUserMessage,
+        });
         const runState = summarizeThreadRunState(shell);
         const lastActivityAt = resolveThreadLastActivityAt(shell);
 
@@ -2146,7 +2187,7 @@ export const layer = Layer.unwrap(
           activeRunId: runState.activeRunId,
           worktreePath: shell.worktreePath ?? null,
           branch: shell.branch ?? null,
-          ...buildThreadDetailExtensions(shell),
+          ...buildThreadDetailExtensions(shell, origin),
           ...(lastActivityAt !== null ? { lastActivityAt } : {}),
           ...(shell.createdAt !== undefined ? { createdAt: toIsoString(shell.createdAt) } : {}),
           ...(shell.updatedAt !== undefined ? { updatedAt: toIsoString(shell.updatedAt) } : {}),
@@ -2370,6 +2411,7 @@ export const layer = Layer.unwrap(
         }
         const ownMsgPrefix = `plugin:${pluginId}:msg:`;
         const ownProxyMsgPrefix = `plugin-proxy:${pluginId}:msg:`;
+        const ownCtxMsgPrefix = `plugin-ctx:${pluginId}:msg:`;
         const userMessages = recordsResult.success.messages
           .filter((msg) => msg.role === "user")
           .toSorted((a, b) => {
@@ -2382,7 +2424,8 @@ export const layer = Layer.unwrap(
           earliestUserMessage !== undefined &&
           typeof earliestUserMessage.id === "string" &&
           (earliestUserMessage.id.startsWith(ownMsgPrefix) ||
-            earliestUserMessage.id.startsWith(ownProxyMsgPrefix));
+            earliestUserMessage.id.startsWith(ownProxyMsgPrefix) ||
+            earliestUserMessage.id.startsWith(ownCtxMsgPrefix));
         if (!ownedByPlugin) {
           return jsonNoStore(
             {

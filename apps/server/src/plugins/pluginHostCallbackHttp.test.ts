@@ -758,7 +758,7 @@ describe("pluginHostCallbackHttp", () => {
             },
           ]);
 
-          // 2. Launch with skipPersonalContext: false omits plugin: prefix
+          // 2. Launch with skipPersonalContext: false uses plugin-ctx: prefix (preserves plugin ownership/origin without skipping turn context)
           const personalRes = yield* Effect.promise(() =>
             handler(
               new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
@@ -777,8 +777,10 @@ describe("pluginHostCallbackHttp", () => {
             commandId: string;
             messageId: string;
           };
-          expect(personalCreated.commandId.startsWith("plugin:")).toBe(false);
-          expect(personalCreated.messageId.startsWith("plugin:")).toBe(false);
+          expect(personalCreated.commandId.startsWith("plugin-ctx:ct-slack-relay:launch:")).toBe(
+            true,
+          );
+          expect(personalCreated.messageId.startsWith("plugin-ctx:ct-slack-relay:msg:")).toBe(true);
 
           // 3. Reject unsupported attachment mimeType
           const badAttachmentRes = yield* Effect.promise(() =>
@@ -1133,6 +1135,7 @@ describe("pluginHostCallbackHttp", () => {
             branch: "feat/wait",
             tags: [],
             visibility: "visible",
+            origin: "system",
             lastVisitedAt: null,
             latestRunCompletedAt: null,
             latestUserAuthoredMessageAt: null,
@@ -2531,6 +2534,10 @@ describe("pluginHostCallbackHttp", () => {
             "t-own",
             makeShell("t-own", { title: "[Brain] 2026-12-20" }),
           );
+          harness.state.threadShells.set(
+            "t-own-ctx",
+            makeShell("t-own-ctx", { title: "[PluginCtx] 2026-12-20" }),
+          );
           harness.state.archivedThreadShells.set(
             "t-own-archived",
             makeShell("t-own-archived", {
@@ -2560,6 +2567,14 @@ describe("pluginHostCallbackHttp", () => {
               threadId: ThreadId.make("t-own"),
               role: "user",
               text: "Brain prompt",
+            }),
+          ]);
+          harness.state.threadMessages.set("t-own-ctx", [
+            makeMessage({
+              id: MessageId.make("plugin-ctx:ct-slack-relay:msg:ctx1"),
+              threadId: ThreadId.make("t-own-ctx"),
+              role: "user",
+              text: "Plugin prompt with personal context enabled",
             }),
           ]);
           harness.state.threadMessages.set("t-own-archived", [
@@ -2632,6 +2647,30 @@ describe("pluginHostCallbackHttp", () => {
             expect(archiveCmd).toMatchObject({
               type: "thread.archive",
               threadId: "t-own",
+            });
+
+            // 1b. Archive own plugin-ctx thread (skipPersonalContext: false) -> also allowed & origin='plugin'
+            const ctxDetailRes = await handler(
+              new Request(
+                "http://127.0.0.1:3773/api/plugins/_host/threads/t-own-ctx?include=messages",
+                { method: "GET", headers },
+              ),
+            );
+            expect(ctxDetailRes.status).toBe(200);
+            expect(((await ctxDetailRes.json()) as { origin?: string }).origin).toBe("plugin");
+
+            const okCtxRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads/t-own-ctx/archive", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ reason: "plugin_ctx_done" }),
+              }),
+            );
+            expect(okCtxRes.status).toBe(200);
+            expect(await okCtxRes.json()).toEqual({
+              ok: true,
+              archived: true,
+              alreadyArchived: false,
             });
 
             // 2. Already archived own thread -> idempotent 200 without re-dispatching
