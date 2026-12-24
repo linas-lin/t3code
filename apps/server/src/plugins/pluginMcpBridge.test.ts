@@ -1,18 +1,18 @@
 import { it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  type OrchestrationV2Command,
-  type OrchestrationV2ThreadShell,
-  type ThreadPullRequestKey,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Command,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ThreadPullRequestKey } from "@t3tools/contracts/threadPullRequest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { HttpRouter } from "effect/http";
-import { McpProtocol, McpSchema, McpServer } from "effect/ai";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as McpProtocol from "effect/ai/McpProtocol";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 import { describe, expect } from "vite-plus/test";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -633,7 +633,7 @@ describe("pluginMcpBridge", () => {
             const foundWhileEnabled = yield* exposure.search("sess-1", "query_data", {
               mode: "deferred-proxy",
             });
-            expect(foundWhileEnabled.map((t) => t.name)).toContain("query_data_run");
+            expect(foundWhileEnabled.tools.map((t) => t.name)).toContain("query_data_run");
 
             // Disabling all MCP plugins restores exact original tool_search description and hides plugin tools from search.
             fake.setEnabledPlugins([]);
@@ -651,7 +651,7 @@ describe("pluginMcpBridge", () => {
             const foundWhileDisabled = yield* exposure.search("sess-1", "query_data", {
               mode: "deferred-proxy",
             });
-            expect(foundWhileDisabled).toEqual([]);
+            expect(foundWhileDisabled.tools).toEqual([]);
           }).pipe(Effect.provide(toolSearchRegistration));
         }),
       ).pipe(Effect.provide(McpServer.McpServer.layer)),

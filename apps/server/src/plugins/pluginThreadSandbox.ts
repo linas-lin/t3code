@@ -1,9 +1,7 @@
-import {
-  type ProviderInstanceId,
-  type ServerProvider,
-  type ServerSettings,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

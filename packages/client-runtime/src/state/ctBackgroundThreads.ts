@@ -1,8 +1,6 @@
-import {
-  isCtBackgroundThread,
-  type EnvironmentId,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { isCtBackgroundThread } from "@t3tools/contracts/ctBackgroundThread";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 
 import { threadKey } from "./entities.ts";
 import { NO_HIDDEN_THREADS, visibilityParentKey } from "./threadTagFilter.ts";

@@ -1,4 +1,5 @@
-import type { EnvironmentId, ProjectReadFileError } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectReadFileError } from "@t3tools/contracts/project";
 import { isAbsolutePath, isHostPath, isNetworkPath } from "@t3tools/shared/path";
 
 import type { MessageResolver } from "~/i18n/messages";

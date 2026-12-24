@@ -1,11 +1,7 @@
 import { it } from "@effect/vitest";
-import {
-  CT_BACKGROUND_THREAD_TAG,
-  MessageId,
-  ScheduledTaskId,
-  ThreadId,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import { MessageId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CT_BACKGROUND_THREAD_TAG } from "@t3tools/contracts/ctBackgroundThread";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { describe, expect } from "vite-plus/test";

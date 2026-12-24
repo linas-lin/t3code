@@ -13,20 +13,22 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   CommandId,
-  DEFAULT_RUNTIME_MODE,
   EnvironmentId,
   MessageId,
-  ORCHESTRATION_V2_WS_METHODS,
-  ProviderInstanceId,
   ThreadId,
-  type ModelSelection,
   type ProjectId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  DEFAULT_RUNTIME_MODE,
   type ProviderInteractionMode,
   type RuntimeMode,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { msg, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef } from "react";
 

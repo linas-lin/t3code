@@ -16,17 +16,15 @@ export const layer = McpToolAccess.toLayer(ToolSearchToolkit, {
       );
       const exposure = yield* McpToolExposure.McpToolExposure;
       const readOnlySandbox = scope.thread.readOnlySandbox === true;
-      return {
-        tools: yield* exposure.search(scope.thread.providerSessionId, query, {
-          mode: scope.toolExposure,
-          ...(readOnlySandbox
-            ? {
-                allowTool: (tool) =>
-                  tool.pluginReadOnly === true || isToolAllowedInReadOnlySandbox(tool.name),
-              }
-            : {}),
-        }),
-      };
+      return yield* exposure.search(scope.thread.providerSessionId, query, {
+        mode: scope.toolExposure,
+        ...(readOnlySandbox
+          ? {
+              allowTool: (tool) =>
+                tool.pluginReadOnly === true || isToolAllowedInReadOnlySandbox(tool.name),
+            }
+          : {}),
+      });
     }),
   ),
 });

@@ -1,8 +1,8 @@
-import {
-  CT_BACKGROUND_THREAD_TAG,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import { CT_BACKGROUND_THREAD_TAG } from "@t3tools/contracts/ctBackgroundThread";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";

@@ -11,7 +11,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
-import { HttpClient, HttpClientRequest, HttpServer } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpServer from "effect/http/HttpServer";
 import * as Mime from "effect/http/Mime";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 

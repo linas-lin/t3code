@@ -17,8 +17,6 @@ import {
   WINDOWS_SERVER_ASAR_RESOURCE,
 } from "../build-desktop-artifact.ts";
 
-const WINDOWS_PAYLOAD_FIXTURE_VERSION = "1.2.3";
-
 const makeWindowsPayloadFixture = Effect.fn("ct.test.makeWindowsPayloadFixture")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -78,7 +76,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact (CT)", (it) => {
             stageDistDir: fixture.stageDistDir,
             appExecutableName: fixture.appExecutableName,
             targetArch: "x64",
-            appVersion: WINDOWS_PAYLOAD_FIXTURE_VERSION,
             fileLimit: 10,
           });
           assert.isAtMost(result.fileCount, 10);

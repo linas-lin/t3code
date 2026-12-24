@@ -1,5 +1,5 @@
 import type { FileDiffMetadata } from "@pierre/diffs";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ReactNode } from "react";
 
 export type IdeDiffFileStatus = "modified" | "added" | "deleted" | "renamed" | "copied";

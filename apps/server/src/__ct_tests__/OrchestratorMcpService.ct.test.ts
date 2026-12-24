@@ -1,24 +1,18 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  GitCommandError,
-  NodeId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-  type OrchestrationV2ThreadProjection,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { EnvironmentId, NodeId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { GitCommandError } from "@t3tools/contracts/git";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
+import * as ServerConfig from "../config.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -76,6 +70,10 @@ describe("OrchestratorMcpService provider resolution (CT)", () => {
     slashCommands: [],
     skills: [],
   });
+
+  const serverConfigLayer = ServerConfig.layerTest(process.cwd(), {
+    prefix: "t3-orchestrator-mcp-ct-",
+  }).pipe(Layer.provide(NodeServices.layer));
 
   const providerRegistryLayer = (providers: ReadonlyArray<ServerProvider>) =>
     Layer.mock(ProviderRegistry.ProviderRegistry)({
@@ -175,6 +173,7 @@ describe("OrchestratorMcpService provider resolution (CT)", () => {
         const dependencies = Layer.mergeAll(
           NodeServices.layer,
           NodeCrypto.layer,
+          serverConfigLayer,
           ServerSettings.layerTest(),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             hasReceipt: () => Effect.succeed(false),
@@ -312,6 +311,7 @@ describe("OrchestratorMcpService provider resolution (CT)", () => {
         const dependencies = Layer.mergeAll(
           NodeServices.layer,
           NodeCrypto.layer,
+          serverConfigLayer,
           ServerSettings.layerTest(),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             hasReceipt: () => Effect.succeed(false),
@@ -427,6 +427,7 @@ describe("OrchestratorMcpService provider resolution (CT)", () => {
         const dependencies = Layer.mergeAll(
           NodeServices.layer,
           NodeCrypto.layer,
+          serverConfigLayer,
           ServerSettings.layerTest(),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             hasReceipt: () => Effect.succeed(false),
@@ -540,6 +541,7 @@ describe("OrchestratorMcpService provider resolution (CT)", () => {
       const dependencies = Layer.mergeAll(
         NodeServices.layer,
         NodeCrypto.layer,
+        serverConfigLayer,
         ServerSettings.layerTest(),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           hasReceipt: () => Effect.succeed(false),
@@ -589,6 +591,7 @@ describe("OrchestratorMcpService provider resolution (CT)", () => {
         const dependencies = Layer.mergeAll(
           NodeServices.layer,
           NodeCrypto.layer,
+          serverConfigLayer,
           ServerSettings.layerTest(),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             hasReceipt: () => Effect.succeed(false),

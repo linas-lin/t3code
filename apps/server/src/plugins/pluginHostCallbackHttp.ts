@@ -1,27 +1,27 @@
+import { CommandId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ChatAttachmentId,
-  CommandId,
-  CT_BACKGROUND_THREAD_TAG,
-  DEFAULT_PROVIDER_INTERACTION_MODE,
-  DEFAULT_RUNTIME_MODE,
+  isProviderSendTurnSupportedImageMimeType,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  type ChatImageAttachment,
+} from "@t3tools/contracts/chatAttachment";
+import { CT_BACKGROUND_THREAD_TAG } from "@t3tools/contracts/ctBackgroundThread";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
   isDelegatedAppThread,
   isListedThreadLineage,
-  isProviderSendTurnSupportedImageMimeType,
-  isProviderTextGenerationCapable,
-  MessageId,
-  ModelSelection,
-  ProjectId,
-  PROVIDER_DISPLAY_NAMES,
-  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
-  ProviderInteractionMode,
-  RunId,
-  RuntimeMode,
-  ThreadId,
-  type ChatImageAttachment,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  DEFAULT_RUNTIME_MODE,
+  ProviderInteractionMode,
+  RuntimeMode,
+} from "@t3tools/contracts/providerPolicy";
+import { isProviderTextGenerationCapable } from "@t3tools/contracts/server";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentProjection";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -35,7 +35,9 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";

@@ -30,6 +30,12 @@ export interface ListedTool {
   readonly inputSchema?: unknown;
 }
 
+export interface ToolSearchResult {
+  readonly tools: ReadonlyArray<ListedTool>;
+  /** Present when more tools matched than the caps let through. */
+  readonly notice?: string;
+}
+
 export interface SearchableTool {
   readonly name: string;
   readonly description: string;
@@ -53,7 +59,7 @@ export class McpToolExposure extends Context.Service<
         readonly mode?: McpToolExposureMode | undefined;
         readonly allowTool?: ((tool: SearchableTool) => boolean) | undefined;
       },
-    ) => Effect.Effect<ReadonlyArray<ListedTool>>;
+    ) => Effect.Effect<ToolSearchResult>;
     readonly isListed: (
       providerSessionId: string,
       tool: string,
@@ -123,6 +129,18 @@ const buildCompactCatalog = (candidates: ReadonlyArray<SearchableTool>): Array<L
   return results;
 };
 
+const startsWithTerm = (tool: Pick<SearchableTool, "name">, terms: ReadonlyArray<string>) =>
+  terms.some((term) => tool.name.toLowerCase().startsWith(term));
+
+const searchResult = (tools: ReadonlyArray<ListedTool>, matched: number): ToolSearchResult => {
+  const omitted = matched - tools.length;
+  if (omitted === 0) return { tools };
+  return {
+    tools,
+    notice: `More tools matched than shown (${omitted} omitted). Search a more specific name.`,
+  };
+};
+
 const utf8Bytes = (value: unknown): number => {
   try {
     return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
@@ -164,7 +182,7 @@ export const make = (
             ? pluginTools
             : enabledTools;
         // Catalog queries return compact name+summary entries without schemas and do not bulk-load deferred tools.
-        return buildCompactCatalog(candidates);
+        return searchResult(buildCompactCatalog(candidates), candidates.length);
       }
 
       const terms = normalizedQuery.split(/[^\p{L}\p{N}_-]+/u).filter(Boolean);
@@ -174,12 +192,15 @@ export const make = (
       ) {
         terms.push("schedule_task");
       }
-      const found = enabledTools
-        .map((tool) => ({ tool, score: score(tool, terms) }))
+      const matches = enabledTools
+        .map((tool) => ({
+          tool,
+          score: score(tool, terms),
+          prefixed: startsWithTerm(tool, terms),
+        }))
         .filter((match) => match.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, MAX_RESULTS)
-        .map((match) => match.tool);
+        .sort((a, b) => b.score - a.score || Number(b.prefixed) - Number(a.prefixed));
+      const found = matches.slice(0, MAX_RESULTS).map((match) => match.tool);
       if (options?.mode === "deferred-proxy") {
         const results: Array<ListedTool> = [];
         for (const tool of found) {
@@ -205,7 +226,7 @@ export const make = (
           }
           break;
         }
-        return results;
+        return searchResult(results, matches.length);
       }
       if (found.length > 0) {
         load(
@@ -214,7 +235,10 @@ export const make = (
         );
         yield* announceListChanged();
       }
-      return found.map(({ name, description }) => ({ name, description }));
+      return searchResult(
+        found.map(({ name, description }) => ({ name, description })),
+        matches.length,
+      );
     }),
     isListed: (providerSessionId, tool, mode = "deferred") =>
       mode === "deferred-proxy"

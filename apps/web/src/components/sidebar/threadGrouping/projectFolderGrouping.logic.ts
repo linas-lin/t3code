@@ -1,5 +1,5 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ThreadGroup } from "@t3tools/contracts";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 
 const LEGACY_THREAD_GROUP_TAG_PREFIX = "group:";
 const MAX_THREAD_GROUP_NAME_LENGTH = 80;

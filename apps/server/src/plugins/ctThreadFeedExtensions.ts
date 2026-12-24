@@ -1,10 +1,9 @@
-import {
-  CT_BACKGROUND_THREAD_TAG,
-  MessageId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2ThreadShell,
-  type RunId,
-} from "@t3tools/contracts";
+import { MessageId, type RunId } from "@t3tools/contracts/baseSchemas";
+import { CT_BACKGROUND_THREAD_TAG } from "@t3tools/contracts/ctBackgroundThread";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";

@@ -3,16 +3,15 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
-  EnvironmentId,
-  ProjectId,
   ReviewDiffChangeType,
   ReviewDiffFileContentsInput,
   ReviewDiffFileContentsResult,
   ReviewDiffFileStat,
   ReviewDiffPreviewSourceKind,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/review";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import { useGT } from "gt-react";
