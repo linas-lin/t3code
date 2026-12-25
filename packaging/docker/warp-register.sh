@@ -4,14 +4,26 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASE_COMPOSE="${SCRIPT_DIR}/docker-compose.yml"
 WARP_COMPOSE="${SCRIPT_DIR}/docker-compose.warp.yml"
+TOKEN_HELPER="${SCRIPT_DIR}/warp-token.mjs"
 
 PROJECT=""
 ENV_NAME=""
 ORG=""
 VNET_ID=""
 TOKEN_FILE=""
+AUTO_TOKEN_DIR=""
 STATUS_ONLY=false
 AUTO_CONFIRM=false
+USE_BROWSER=false
+COPY_TOKEN_ONLY=false
+NO_CACHE=false
+
+cleanup_auto_token() {
+  if [ -n "${AUTO_TOKEN_DIR:-}" ]; then
+    rm -rf "${AUTO_TOKEN_DIR}" 2>/dev/null || true
+  fi
+}
+trap cleanup_auto_token EXIT
 
 die() {
   echo "Error: $*" >&2
@@ -21,19 +33,25 @@ die() {
 usage() {
   cat <<'EOF'
 Usage:
-  ./packaging/docker/warp-register.sh --project <name> --env <qa|uat|prod|ba> --org <cf-org> [--vnet <vnet-id>] [--token-file <path>] [--yes]
+  ./packaging/docker/warp-register.sh --project <name> --env <qa|uat|prod|ba> --org <cf-org> [--vnet <vnet-id>] [--browser] [--no-cache] [--token-file <path>] [--yes]
+  ./packaging/docker/warp-register.sh --org <cf-org> --copy-token [--no-cache]
   ./packaging/docker/warp-register.sh --project <name> --status [--env <qa|uat|prod|ba>]
 
-Headless helper for registering or inspecting per-stack WARP sidecar containers
+Helper for registering or inspecting per-stack WARP sidecar containers
 deployed with docker-compose.yml + docker-compose.warp.yml.
 
 Options:
-  -p, --project <name>     Docker Compose project name (e.g. ct-alice). Required.
+  -p, --project <name>     Docker Compose project name (e.g. ct-alice). Required unless --copy-token is used.
   -e, --env <env>          Target environment: qa, uat, prod, or ba.
       --org <cf-org>       Cloudflare Zero Trust organization name (subdomain before .cloudflareaccess.com).
       --vnet <vnet-id>     Optional Cloudflare WARP Virtual Network UUID to select after registration.
+      --browser            Open a local Chrome/Chromium window (or reuse cached Access session) to capture the
+                           callback URL automatically and feed it straight into the WARP sidecar.
+      --copy-token         Open a local Chrome/Chromium window (or reuse cached Access session), capture the
+                           callback URL automatically, and copy it to the system clipboard (ideal for remote Linux).
+      --no-cache           Ignore cached Cloudflare Access cookie when using --browser or --copy-token.
       --token-file <path>  Optional file (0600 recommended) containing the com.cloudflare.warp:// callback URL.
-                           If omitted, the script prompts interactively without echoing input.
+                           If omitted (and without --browser), prompts interactively without echoing input.
       --status             Show container status, WARP connection state, VNet, and ct-code SOCKS5 reachability.
   -y, --yes                Skip confirmation before replacing an existing registration.
   -h, --help               Show this help.
@@ -67,6 +85,18 @@ while [ "$#" -gt 0 ]; do
       TOKEN_FILE="$2"
       shift 2
       ;;
+    --browser)
+      USE_BROWSER=true
+      shift
+      ;;
+    --copy-token)
+      COPY_TOKEN_ONLY=true
+      shift
+      ;;
+    --no-cache)
+      NO_CACHE=true
+      shift
+      ;;
     --status)
       STATUS_ONLY=true
       shift
@@ -84,6 +114,22 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+
+if [ "${COPY_TOKEN_ONLY}" = true ]; then
+  if [ -n "${PROJECT}" ] || [ -n "${ENV_NAME}" ] || [ -n "${VNET_ID}" ] || [ "${USE_BROWSER}" = true ] || [ -n "${TOKEN_FILE}" ] || [ "${STATUS_ONLY}" = true ] || [ "${AUTO_CONFIRM}" = true ]; then
+    die "--copy-token cannot be combined with --project, --env, --vnet, --browser, --token-file, --status, or --yes"
+  fi
+  [ -n "${ORG}" ] || die "--org is required with --copy-token"
+  [[ "${ORG}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]] || die "Invalid --org '${ORG}'"
+  ORG="$(printf '%s' "${ORG}" | tr '[:upper:]' '[:lower:]')"
+  command -v node >/dev/null 2>&1 || die "Node.js 22+ is required for --copy-token"
+  [ -f "${TOKEN_HELPER}" ] || die "Missing helper script: ${TOKEN_HELPER}"
+  HELPER_ARGS=(--org "${ORG}" --copy)
+  if [ "${NO_CACHE}" = true ]; then
+    HELPER_ARGS+=(--no-cache)
+  fi
+  exec node "${TOKEN_HELPER}" "${HELPER_ARGS[@]}"
+fi
 
 [ -n "${PROJECT}" ] || die "--project is required (e.g. --project ct-alice)"
 [[ "${PROJECT}" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "Invalid --project '${PROJECT}' (expected lowercase letters, digits, '-' or '_')"
@@ -150,6 +196,9 @@ check_env_status() {
 }
 
 if [ "${STATUS_ONLY}" = true ]; then
+  if [ "${USE_BROWSER}" = true ] || [ -n "${TOKEN_FILE}" ] || [ "${NO_CACHE}" = true ] || [ -n "${ORG}" ] || [ -n "${VNET_ID}" ]; then
+    die "--status cannot be combined with registration options (--org, --vnet, --browser, --token-file, --no-cache)"
+  fi
   if [ -n "${ENV_NAME}" ]; then
     local_port_for_env "${ENV_NAME}" >/dev/null
     check_env_status "${ENV_NAME}"
@@ -167,8 +216,20 @@ SERVICE="warp-${ENV_NAME}"
 
 [ -n "${ORG}" ] || die "--org is required (Cloudflare Zero Trust organization subdomain)"
 [[ "${ORG}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]] || die "Invalid --org '${ORG}'"
+ORG="$(printf '%s' "${ORG}" | tr '[:upper:]' '[:lower:]')"
 if [ -n "${VNET_ID}" ] && [[ ! "${VNET_ID}" =~ ^[A-Za-z0-9-]+$ ]]; then
   die "Invalid --vnet '${VNET_ID}'"
+fi
+
+if [ "${USE_BROWSER}" = true ] && [ -n "${TOKEN_FILE}" ]; then
+  die "--browser and --token-file cannot be used together"
+fi
+if [ "${NO_CACHE}" = true ] && [ "${USE_BROWSER}" != true ]; then
+  die "--no-cache requires --browser or --copy-token"
+fi
+if [ "${USE_BROWSER}" = true ]; then
+  command -v node >/dev/null 2>&1 || die "Node.js 22+ is required for --browser"
+  [ -f "${TOKEN_HELPER}" ] || die "Missing helper script: ${TOKEN_HELPER}"
 fi
 
 if [ "${AUTO_CONFIRM}" != true ]; then
@@ -201,7 +262,22 @@ done
 [ "${DAEMON_READY}" = true ] || die "Timed out waiting for WARP daemon and port 1080 in ${SERVICE}"
 
 TOKEN_CALLBACK_URL=""
-if [ -n "${TOKEN_FILE}" ]; then
+if [ "${USE_BROWSER}" = true ]; then
+  OLD_UMASK="$(umask)"
+  umask 077
+  AUTO_TOKEN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ct-warp-token.XXXXXX")"
+  chmod 0700 "${AUTO_TOKEN_DIR}"
+  umask "${OLD_UMASK}"
+  AUTO_TOKEN_FILE="${AUTO_TOKEN_DIR}/token"
+  HELPER_ARGS=(--org "${ORG}" --out-file "${AUTO_TOKEN_FILE}")
+  if [ "${NO_CACHE}" = true ]; then
+    HELPER_ARGS+=(--no-cache)
+  fi
+  node "${TOKEN_HELPER}" "${HELPER_ARGS[@]}" || die "Browser token capture failed"
+  TOKEN_CALLBACK_URL="$(tr -d '\r\n' < "${AUTO_TOKEN_FILE}")"
+  rm -rf "${AUTO_TOKEN_DIR}"
+  AUTO_TOKEN_DIR=""
+elif [ -n "${TOKEN_FILE}" ]; then
   [ -r "${TOKEN_FILE}" ] || die "Cannot read --token-file: ${TOKEN_FILE}"
   TOKEN_CALLBACK_URL="$(tr -d '\r\n' < "${TOKEN_FILE}")"
 else
@@ -209,8 +285,9 @@ else
   echo "Open this URL in your browser and finish Cloudflare Zero Trust login:"
   echo "  https://${ORG}.cloudflareaccess.com/warp"
   echo ""
-  echo "After authentication, copy the 'com.cloudflare.warp://...' callback URL"
-  echo "(or click 'Copy token' / inspect the callback link) and paste it below."
+  echo "Tip: On a desktop machine (e.g. your Mac), run:"
+  echo "  ./packaging/docker/warp-register.sh --org ${ORG} --copy-token"
+  echo "to sign in with Chrome and copy the callback URL straight to your clipboard."
   read -r -s -p "Callback URL (input hidden): " TOKEN_CALLBACK_URL || die "Cancelled"
   echo ""
 fi

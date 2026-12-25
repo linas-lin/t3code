@@ -110,9 +110,30 @@ docker compose -p ct-alice \
   --profile warp-prod up -d --no-deps warp-prod
 ```
 
-### 2. 宿主机首次注册 WARP（无头模式）
+### 2. 宿主机首次注册 WARP（支持自动抓链到剪贴板 / 无头粘贴）
 
-每个用户的 WARP Sidecar 使用独立的设备注册（建议与本机 Mac 分开注册，避免同一设备注册互相踢下线）。在宿主机执行：
+每个用户的 WARP Sidecar 使用独立的设备注册（建议与本机 Mac 分开注册，避免同一设备注册互相踢下线）。
+
+**方式 A：本机有 Chrome + Node.js 22+（如 Mac OrbStack）一步自动完成**
+
+```bash
+./packaging/docker/warp-register.sh \
+  --project ct-alice \
+  --env qa \
+  --org <your-cf-org> \
+  --vnet <optional-vnet-uuid> \
+  --browser
+```
+
+**方式 B：远程无头 Linux 服务器（免去浏览器手工找链接）**
+
+1. 在自己有 Chrome + Node.js 22+ 的电脑（如 Mac）执行一次，登录完自动把 `com.cloudflare.warp://...` 回调链接复制到剪贴板（不回显到终端，并会缓存 Access Cookie 供后续环境复用；如需强制换账号可追加 `--no-cache`）：
+
+```bash
+./packaging/docker/warp-register.sh --org <your-cf-org> --copy-token
+```
+
+2. 在远程 Linux 宿主机执行注册命令，按提示 `Cmd+V` 粘贴回车即可：
 
 ```bash
 ./packaging/docker/warp-register.sh \
@@ -122,7 +143,7 @@ docker compose -p ct-alice \
   --vnet <optional-vnet-uuid>
 ```
 
-脚本会自动拉起对应的 WARP Sidecar，提示你在本地浏览器完成 Cloudflare Zero Trust 登录并粘贴 `com.cloudflare.warp://...` 回调链接（输入不回显、不落盘），自动完成注册、切换 VNet、连接并从 `ct-code` 容器内实测 `127.0.0.1:1081` 连通性。
+脚本会自动完成注册、切换 VNet、连接并从 `ct-code` 容器内实测 `127.0.0.1:1081` 连通性。
 
 随时检查某用户所有 WARP Sidecar 状态与端到端连通性：
 
