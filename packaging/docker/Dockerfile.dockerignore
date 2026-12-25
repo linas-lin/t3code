@@ -27,3 +27,6 @@ native/target
 **/*.exe
 **/*.AppImage
 **/*.log
+# Only entrypoint.sh is copied into the image; keep compose overlays, scripts, and README out of build context.
+packaging/docker/*
+!packaging/docker/entrypoint.sh

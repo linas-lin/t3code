@@ -70,8 +70,72 @@ claude auth login
 - 填入 `ct-studio` 仓库地址在线安装并勾选所需插件；或
 - 在 `docker-compose.yml` 中挂载本地 `ct-studio` 目录到 `/workspaces/ct-studio`，通过 Local Path 加载。
 
+## 多用户隔离与 WARP Sidecar 接入（可选）
+
+容器版 CT Code 默认不挂载 `/var/run/docker.sock`、不使用 `network_mode: host`。需要在容器内通过 Cloudflare WARP 访问公司内网（MySQL / Mongo / Kibana / BA Flow 等）且支持多人部署在同一台 Linux 服务器时，直接叠加 `docker-compose.warp.yml`：
+
+### 1. 按用户独立启动 Stack（每人一个 `-p <project>` 与独立端口）
+
+```bash
+# 用户 A（仅按需开启 warp-qa 与 warp-ba）
+CT_CODE_PORT=3773 docker compose -p ct-alice \
+  -f packaging/docker/docker-compose.yml \
+  -f packaging/docker/docker-compose.warp.yml \
+  --profile warp-qa --profile warp-ba up -d
+
+# 用户 B（同一台服务器上完全隔离，端口/网络/数据卷零冲突）
+CT_CODE_PORT=3774 docker compose -p ct-bob \
+  -f packaging/docker/docker-compose.yml \
+  -f packaging/docker/docker-compose.warp.yml \
+  --profile warp-qa up -d
+```
+
+支持的 profile：`warp-qa`、`warp-uat`、`warp-prod`、`warp-ba` 以及全量 `warp-all`（也可以通过环境变量 `COMPOSE_PROFILES=warp-qa,warp-ba` 固定个人常用环境）。
+
+启动后，`ct-code` 容器内的 `entrypoint.sh` 会自动通过 `socat` 把以下本地回环端口转发到同 Stack 私有网络内的 WARP Sidecar（默认由 `CT_SOCKS_FORWARDS` 控制，仅监听容器内 `127.0.0.1`，不对外暴露）：
+
+| 环境   | 容器内 `ct-code` 本地端口 | 转发目标（同 Stack 私有网络） |
+| ------ | ------------------------- | ----------------------------- |
+| `qa`   | `127.0.0.1:1081`          | `warp-qa:1080`                |
+| `uat`  | `127.0.0.1:1082`          | `warp-uat:1080`               |
+| `prod` | `127.0.0.1:1083`          | `warp-prod:1080`              |
+| `ba`   | `127.0.0.1:1084`          | `warp-ba:1080`                |
+
+因为 `socat` 按需转发，未启动的环境几乎不占资源；后续随时增量拉起新环境时指定 `--no-deps` 与服务名，**无需重启 `ct-code`**（也可为每个用户维护独立 `--env-file` 固化 `CT_CODE_PORT` 和 `COMPOSE_PROFILES`）：
+
+```bash
+docker compose -p ct-alice \
+  -f packaging/docker/docker-compose.yml \
+  -f packaging/docker/docker-compose.warp.yml \
+  --profile warp-prod up -d --no-deps warp-prod
+```
+
+### 2. 宿主机首次注册 WARP（无头模式）
+
+每个用户的 WARP Sidecar 使用独立的设备注册（建议与本机 Mac 分开注册，避免同一设备注册互相踢下线）。在宿主机执行：
+
+```bash
+./packaging/docker/warp-register.sh \
+  --project ct-alice \
+  --env qa \
+  --org <your-cf-org> \
+  --vnet <optional-vnet-uuid>
+```
+
+脚本会自动拉起对应的 WARP Sidecar，提示你在本地浏览器完成 Cloudflare Zero Trust 登录并粘贴 `com.cloudflare.warp://...` 回调链接（输入不回显、不落盘），自动完成注册、切换 VNet、连接并从 `ct-code` 容器内实测 `127.0.0.1:1081` 连通性。
+
+随时检查某用户所有 WARP Sidecar 状态与端到端连通性：
+
+```bash
+./packaging/docker/warp-register.sh --project ct-alice --status
+```
+
+### 3. 插件配置（与 Mac 本机 `ct-vpn` 完全兼容）
+
+在容器版 CT Code 的 `ct-ops` / `ba-lab` 设置页中，将对应环境的网络模式设为 **`socks5`** 并填入上表端口（`1081`~`1084`）即可；Mac 本机继续使用 `ct-vpn` 模式，两套模式并存、互不影响。
+
 ## 注意事项
 
 - **Grok Build 沙箱（Ubuntu AppArmor）**：Ubuntu 23.10+ 默认 AppArmor 会拦截 `@cursor/sdk` 的 `cursorsandbox`。在容器里使用 Grok Build 时，将 runtime mode 设为 `Full access`，或在宿主机放行对应 AppArmor profile。
 - **BigQuery ADC**：镜像未预装重型 `gcloud` CLI；如需 BigQuery，将 `application_default_credentials.json` 挂载到容器并设置 `GOOGLE_APPLICATION_CREDENTIALS` 即可。
-- **多人同机 VPN 隔离**：请勿挂载 `/var/run/docker.sock` 或使用 `network_mode: host`，后续可配合独立 WARP Sidecar 与插件内置的 `socks5` 模式接入内网。
+- **权限边界与宿主机加固**：`ct-code` 主容器始终保持非 root、零特权、不挂 `docker.sock`；WARP Sidecar 仅授予建 TUN 隧道与 nftables 所需的 `NET_ADMIN` 和 `/dev/net/tun`（不开启 `privileged: true`）。多人共享宿主机时，建议在宿主机 `/proc` 挂载 `hidepid=2`，进一步隔离不同用户的进程命令行视图；若希望宿主机重启后自动拉起 WARP 容器，可在 `WARP_IDLE_TIMEOUT=0` 下设置 `WARP_RESTART_POLICY=unless-stopped`。

@@ -1,0 +1,97 @@
+# Optional Docker Compose overlay that adds per-stack isolated Cloudflare WARP
+# SOCKS5 sidecars without mounting /var/run/docker.sock or using host networking.
+#
+# Multi-user safe:
+# - No fixed container_name, no fixed bridge name, and no host ports on WARP
+#   containers. Each `-p <project>` gets its own isolated network and volumes.
+# - Start only the environments you need via Compose profiles (or COMPOSE_PROFILES):
+#     docker compose -p ct-alice \
+#       -f packaging/docker/docker-compose.yml \
+#       -f packaging/docker/docker-compose.warp.yml \
+#       --profile warp-qa --profile warp-ba up -d
+# - Inside plugins (ct-ops / ba-lab), set network mode to `socks5` with:
+#     qa: 1081 | uat: 1082 | prod: 1083 | ba: 1084
+
+x-warp-sidecar:
+  &warp-sidecar # Pin WARP_IMAGE (tag or multi-arch digest) in production for reproducible upgrades.
+  image: ${WARP_IMAGE:-caomingjun/warp:latest}
+  # Default `on-failure` restarts crashed daemons (exit 1) while allowing clean
+  # idle shutdown (exit 0 when WARP_IDLE_TIMEOUT > 0) without a restart loop.
+  # Set WARP_RESTART_POLICY=unless-stopped (with WARP_IDLE_TIMEOUT=0) if you want
+  # WARP containers to auto-start on host reboot.
+  restart: ${WARP_RESTART_POLICY:-on-failure}
+  # Minimal network capabilities required for WARP TUN/nftables without granting
+  # privileged: true; ct-code remains unprivileged with no docker.sock access.
+  entrypoint: ["sh", "/ct-vpn/warp-start.sh"]
+  devices:
+    - "/dev/net/tun:/dev/net/tun"
+  cap_add:
+    - NET_ADMIN
+  sysctls:
+    net.ipv6.conf.all.disable_ipv6: 0
+    net.ipv4.conf.all.src_valid_mark: 1
+  environment:
+    WARP_SLEEP: ${WARP_SLEEP:-5}
+    WARP_IDLE_TIMEOUT: ${WARP_IDLE_TIMEOUT:-0}
+  logging:
+    driver: json-file
+    options:
+      max-size: "50m"
+      max-file: "3"
+  healthcheck:
+    test: ["CMD-SHELL", "warp-cli --accept-tos status | grep -q 'Connected' || exit 1"]
+    interval: 10s
+    timeout: 10s
+    retries: 10
+    start_period: 30s
+  deploy:
+    resources:
+      limits:
+        cpus: "1.0"
+        memory: 512M
+
+services:
+  ct-code:
+    environment:
+      # Loopback forwards inside ct-code so existing plugins configured with
+      # socks5 on 127.0.0.1:1081-1084 work unchanged.
+      CT_SOCKS_FORWARDS: ${CT_SOCKS_FORWARDS:-1081=warp-qa:1080,1082=warp-uat:1080,1083=warp-prod:1080,1084=warp-ba:1080}
+
+  warp-qa:
+    <<: *warp-sidecar
+    profiles: ["warp-qa", "warp-all"]
+    volumes:
+      - warp-qa-data:/var/lib/cloudflare-warp
+      - ./warp-start.sh:/ct-vpn/warp-start.sh:ro
+      - warp-start-lock:/ct-vpn-lock
+
+  warp-uat:
+    <<: *warp-sidecar
+    profiles: ["warp-uat", "warp-all"]
+    volumes:
+      - warp-uat-data:/var/lib/cloudflare-warp
+      - ./warp-start.sh:/ct-vpn/warp-start.sh:ro
+      - warp-start-lock:/ct-vpn-lock
+
+  warp-prod:
+    <<: *warp-sidecar
+    profiles: ["warp-prod", "warp-all"]
+    volumes:
+      - warp-prod-data:/var/lib/cloudflare-warp
+      - ./warp-start.sh:/ct-vpn/warp-start.sh:ro
+      - warp-start-lock:/ct-vpn-lock
+
+  warp-ba:
+    <<: *warp-sidecar
+    profiles: ["warp-ba", "warp-all"]
+    volumes:
+      - warp-ba-data:/var/lib/cloudflare-warp
+      - ./warp-start.sh:/ct-vpn/warp-start.sh:ro
+      - warp-start-lock:/ct-vpn-lock
+
+volumes:
+  warp-qa-data:
+  warp-uat-data:
+  warp-prod-data:
+  warp-ba-data:
+  warp-start-lock:
