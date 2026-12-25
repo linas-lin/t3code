@@ -1,0 +1,33 @@
+services:
+  ct-code:
+    build:
+      context: ../..
+      dockerfile: packaging/docker/Dockerfile
+    image: ct-code:local
+    restart: unless-stopped
+    ports:
+      # Bind to loopback by default so public servers do not expose plain HTTP directly.
+      # Set CT_CODE_BIND=0.0.0.0 only on trusted private networks or use a reverse proxy / Tailscale.
+      - "${CT_CODE_BIND:-127.0.0.1}:${CT_CODE_PORT:-3773}:3773"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      T3CODE_HOME: /data/t3code
+      T3CODE_HOST: 0.0.0.0
+      T3CODE_PORT: 3773
+      T3CODE_NO_BROWSER: "true"
+      # Optional: pass Google ADC file path when mounting credentials for BigQuery
+      # GOOGLE_APPLICATION_CREDENTIALS: /home/ct/.config/gcloud/application_default_credentials.json
+    volumes:
+      # CT Code state database, settings, installed plugins, secrets
+      - ct-code-data:/data/t3code
+      # Persisted CLI auth & configs (~/.gemini, ~/.codex, ~/.claude, ~/.copilot, ~/.azure, ~/.kube, ~/.config/gh)
+      - ct-code-home:/home/ct
+      # Working project repositories
+      - ct-code-workspaces:/workspaces
+      # Optional: mount local ct-studio repo for live plugin development/loading
+      # - /path/to/ct-studio:/workspaces/ct-studio
+
+volumes:
+  ct-code-data:
+  ct-code-home:
+  ct-code-workspaces:

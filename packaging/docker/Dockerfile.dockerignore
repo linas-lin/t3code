@@ -1,0 +1,29 @@
+# BuildKit automatically reads `<Dockerfile>.dockerignore` beside the Dockerfile,
+# avoiding any root-level changes to the upstream t3code repository.
+.git
+.github
+.idea
+.openidea
+.vscode
+.t3
+.repos
+.tanstack
+.vite-plus
+.task-cache.json
+.DS_Store
+**/.env
+**/.env.*
+!**/.env.example
+release
+**/node_modules
+**/dist
+**/dist-electron
+**/dist-exe
+**/coverage
+**/.turbo
+native/target
+**/*.dmg
+**/*.zip
+**/*.exe
+**/*.AppImage
+**/*.log
