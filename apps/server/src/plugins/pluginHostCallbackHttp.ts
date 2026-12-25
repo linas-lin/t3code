@@ -73,7 +73,9 @@ import * as PluginService from "./PluginService.ts";
 import {
   aggregateRunTokenUsage,
   createLocalCachedRateTableReader,
+  listLogicalChainSubagentThreadIds,
   resolveLogicalRunChain,
+  type ChildThreadUsageRecords,
   type PluginHostTokenUsage,
 } from "./pluginRunUsage.ts";
 import {
@@ -687,6 +689,70 @@ export const layer = Layer.unwrap(
       serverConfig.stateDir,
     );
 
+    const loadSubagentChildThreads = Effect.fn("PluginHostCallbackHttp.loadSubagentChildThreads")(
+      function* (
+        rootThreadId: ThreadId,
+        initialChildIds: ReadonlyArray<string>,
+      ): Effect.fn.Return<ReadonlyMap<string, ChildThreadUsageRecords>> {
+        const result = new Map<string, ChildThreadUsageRecords>();
+        if (initialChildIds.length === 0) {
+          return result;
+        }
+        const visited = new Set<string>([rootThreadId]);
+        let frontier: string[] = [];
+        for (const id of initialChildIds) {
+          if (!visited.has(id)) {
+            visited.add(id);
+            frontier.push(id);
+          }
+        }
+        const MAX_DEPTH = 4;
+        for (let depth = 0; depth < MAX_DEPTH && frontier.length > 0; depth += 1) {
+          const loaded = yield* Effect.forEach(
+            frontier,
+            (childId) =>
+              threadManagement
+                .getThreadRecords(ThreadId.make(childId), [
+                  "runs",
+                  "attempts",
+                  "providerTurns",
+                  "messages",
+                  "subagents",
+                ])
+                .pipe(
+                  Effect.map((records) => ({ childId, records })),
+                  Effect.orElseSucceed(() => ({ childId, records: null })),
+                ),
+            { concurrency: 4 },
+          );
+          const nextFrontier: string[] = [];
+          for (const { childId, records } of loaded) {
+            if (!records) continue;
+            const childRuns = Array.isArray(records.runs) ? records.runs : [];
+            const childAttempts = Array.isArray(records.attempts) ? records.attempts : [];
+            const childTurns = Array.isArray(records.providerTurns) ? records.providerTurns : [];
+            const childMessages = Array.isArray(records.messages) ? records.messages : [];
+            const childSubagents = Array.isArray(records.subagents) ? records.subagents : [];
+            result.set(childId, {
+              runs: childRuns,
+              attempts: childAttempts,
+              providerTurns: childTurns,
+              messages: childMessages,
+              subagents: childSubagents,
+            });
+            for (const nested of childSubagents) {
+              if (nested.childThreadId && !visited.has(nested.childThreadId)) {
+                visited.add(nested.childThreadId);
+                nextFrontier.push(nested.childThreadId);
+              }
+            }
+          }
+          frontier = nextFrontier;
+        }
+        return result;
+      },
+    );
+
     const readRunUsageSnapshot = Effect.fn("PluginHostCallbackHttp.readRunUsageSnapshot")(
       function* (input: {
         readonly threadId: ThreadId;
@@ -701,7 +767,13 @@ export const layer = Layer.unwrap(
         }
         return yield* Effect.gen(function* () {
           const records = yield* threadManagement
-            .getThreadRecords(input.threadId, ["runs", "attempts", "providerTurns"])
+            .getThreadRecords(input.threadId, [
+              "runs",
+              "attempts",
+              "providerTurns",
+              "messages",
+              "subagents",
+            ])
             .pipe(Effect.orElseSucceed(() => null));
           if (records === null) {
             return { logicalRunId: null, usage: null };
@@ -709,10 +781,19 @@ export const layer = Layer.unwrap(
           const runs = Array.isArray(records.runs) ? records.runs : [];
           const attempts = Array.isArray(records.attempts) ? records.attempts : [];
           const providerTurns = Array.isArray(records.providerTurns) ? records.providerTurns : [];
+          const messages = Array.isArray(records.messages) ? records.messages : [];
+          const subagents = Array.isArray(records.subagents) ? records.subagents : [];
           const anchorRun = runs.find((run) => run.id === input.anchorRunId);
-          if (!anchorRun || providerTurns.length === 0) {
+          if (!anchorRun) {
             return { logicalRunId: null, usage: null };
           }
+          const childIds = listLogicalChainSubagentThreadIds({
+            runs,
+            anchorRun,
+            messages,
+            subagents,
+          });
+          const childThreads = yield* loadSubagentChildThreads(input.threadId, childIds);
           const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
           const { rateTable, priceOverrides } = yield* localRateTableReader.read(
             settings?.usagePriceOverrides,
@@ -721,12 +802,15 @@ export const layer = Layer.unwrap(
             runs,
             attempts,
             providerTurns,
+            messages,
+            subagents,
+            childThreads,
             anchorRun,
             isTerminal: input.isTerminal,
             rateTable,
             priceOverrides,
           });
-          if (usage.providerTurnCount === 0) {
+          if (usage.providerTurnCount === 0 && !usage.subagentUsage && !usage.otherUsage) {
             return { logicalRunId: null, usage: null };
           }
           return {
@@ -1241,10 +1325,15 @@ export const layer = Layer.unwrap(
               ? projectedThread.branch
               : null;
 
+        const launchedRunId =
+          launchResult.success.projection?.runs.find((run) => run.userMessageId === messageId)
+            ?.id ?? null;
+
         return jsonNoStore({
           threadId: launchedThreadId,
           commandId,
           messageId,
+          ...(launchedRunId !== null ? { runId: launchedRunId } : {}),
           worktreePath,
           branch,
         });
@@ -1441,6 +1530,7 @@ export const layer = Layer.unwrap(
           threadId,
           commandId,
           messageId,
+          ...(sendResult.success.run?.id ? { runId: sendResult.success.run.id } : {}),
         });
       }),
     );
@@ -1717,25 +1807,20 @@ export const layer = Layer.unwrap(
       }),
     );
 
-    const getRunUsageRoute = HttpRouter.add(
-      "GET",
-      `${ROUTE_PREFIX}/threads/:threadId/runs/:runId/usage`,
-      Effect.gen(function* () {
-        const auth = yield* authenticateHostCallback("threads").pipe(Effect.result);
-        if (auth._tag === "Failure") {
-          return pluginErrorResponse(auth.failure);
-        }
-
-        const params = yield* HttpRouter.params;
-        const threadIdRaw = params.threadId?.trim() ?? "";
-        const runIdRaw = params.runId?.trim() ?? "";
-        if (threadIdRaw.length === 0 || runIdRaw.length === 0) {
-          return jsonNoStore({ error: "Missing threadId or runId.", code: "invalid_request" }, 400);
-        }
-
-        const threadId = ThreadId.make(threadIdRaw);
+    const serveRunUsageLookup = Effect.fn("PluginHostCallbackHttp.serveRunUsageLookup")(
+      function* (input: {
+        readonly threadId: ThreadId;
+        readonly runId?: string | undefined;
+        readonly afterMessageId?: string | undefined;
+      }) {
         const recordsResult = yield* threadManagement
-          .getThreadRecords(threadId, ["runs", "attempts", "providerTurns"])
+          .getThreadRecords(input.threadId, [
+            "runs",
+            "attempts",
+            "providerTurns",
+            "messages",
+            "subagents",
+          ])
           .pipe(Effect.result);
         if (recordsResult._tag === "Failure") {
           if (
@@ -1743,7 +1828,7 @@ export const layer = Layer.unwrap(
             isProjectionStoreThreadNotFoundError(recordsResult.failure.cause)
           ) {
             return jsonNoStore(
-              { error: `Thread "${threadId}" was not found.`, code: "not_found" },
+              { error: `Thread "${input.threadId}" was not found.`, code: "not_found" },
               404,
             );
           }
@@ -1763,14 +1848,60 @@ export const layer = Layer.unwrap(
         const providerTurns = Array.isArray(recordsResult.success.providerTurns)
           ? recordsResult.success.providerTurns
           : [];
-        const anchorRun = runs.find((run) => run.id === runIdRaw);
-        if (!anchorRun) {
-          return jsonNoStore({ error: `Run "${runIdRaw}" was not found.`, code: "not_found" }, 404);
+        const messages = Array.isArray(recordsResult.success.messages)
+          ? recordsResult.success.messages
+          : [];
+        const subagents = Array.isArray(recordsResult.success.subagents)
+          ? recordsResult.success.subagents
+          : [];
+
+        let anchorRun: OrchestrationV2Run | undefined;
+        if (input.runId !== undefined) {
+          anchorRun = runs.find((run) => run.id === input.runId);
+          if (!anchorRun) {
+            return jsonNoStore(
+              { error: `Run "${input.runId}" was not found.`, code: "not_found" },
+              404,
+            );
+          }
+        } else if (input.afterMessageId !== undefined) {
+          const matching = runs
+            .filter((run) => run.userMessageId === input.afterMessageId)
+            .toSorted((left, right) => right.ordinal - left.ordinal);
+          anchorRun = matching[0];
+          if (!anchorRun) {
+            return jsonNoStore(
+              {
+                error: `Run for message "${input.afterMessageId}" was not found.`,
+                code: "not_found",
+              },
+              404,
+            );
+          }
+        } else {
+          return jsonNoStore(
+            { error: "Missing runId or afterMessageId.", code: "invalid_request" },
+            400,
+          );
         }
 
-        const chain = resolveLogicalRunChain(runs, anchorRun);
+        const chain = resolveLogicalRunChain(runs, anchorRun, messages);
         const effectiveRun = chain.finalRun;
-        const isTerminal = TERMINAL_RUN_STATUSES.has(effectiveRun.status);
+        const chainSubagents = subagents.filter(
+          (subagent) => subagent.runId !== null && chain.chainIds.has(subagent.runId),
+        );
+        const hasPendingDelegatedWork = chainSubagents.some((subagent) =>
+          subagentHoldsCompletion(subagent),
+        );
+        const isTerminal =
+          TERMINAL_RUN_STATUSES.has(effectiveRun.status) && !hasPendingDelegatedWork;
+        const childIds = listLogicalChainSubagentThreadIds({
+          runs,
+          anchorRun,
+          messages,
+          subagents,
+        });
+        const childThreads = yield* loadSubagentChildThreads(input.threadId, childIds);
         const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
         const { rateTable, priceOverrides } = yield* localRateTableReader.read(
           settings?.usagePriceOverrides,
@@ -1779,6 +1910,9 @@ export const layer = Layer.unwrap(
           runs,
           attempts,
           providerTurns,
+          messages,
+          subagents,
+          childThreads,
           anchorRun,
           isTerminal,
           rateTable,
@@ -1786,10 +1920,63 @@ export const layer = Layer.unwrap(
         });
 
         return jsonNoStore({
-          status: effectiveRun.status,
+          status: hasPendingDelegatedWork ? "running" : effectiveRun.status,
           runId: effectiveRun.id,
           logicalRunId: usage.logicalRunId,
           usage,
+        });
+      },
+    );
+
+    const getRunUsageByMessageRoute = HttpRouter.add(
+      "GET",
+      `${ROUTE_PREFIX}/threads/:threadId/runs/usage`,
+      Effect.gen(function* () {
+        const auth = yield* authenticateHostCallback("threads").pipe(Effect.result);
+        if (auth._tag === "Failure") {
+          return pluginErrorResponse(auth.failure);
+        }
+
+        const params = yield* HttpRouter.params;
+        const threadIdRaw = params.threadId?.trim() ?? "";
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const url = new URL(request.url, "http://127.0.0.1");
+        const afterMessageIdRaw = url.searchParams.get("afterMessageId")?.trim() ?? "";
+        const runIdRaw = url.searchParams.get("runId")?.trim() ?? "";
+        if (threadIdRaw.length === 0 || (afterMessageIdRaw.length === 0 && runIdRaw.length === 0)) {
+          return jsonNoStore(
+            { error: "Missing threadId and afterMessageId (or runId).", code: "invalid_request" },
+            400,
+          );
+        }
+
+        return yield* serveRunUsageLookup({
+          threadId: ThreadId.make(threadIdRaw),
+          ...(runIdRaw.length > 0 ? { runId: runIdRaw } : {}),
+          ...(afterMessageIdRaw.length > 0 ? { afterMessageId: afterMessageIdRaw } : {}),
+        });
+      }),
+    );
+
+    const getRunUsageRoute = HttpRouter.add(
+      "GET",
+      `${ROUTE_PREFIX}/threads/:threadId/runs/:runId/usage`,
+      Effect.gen(function* () {
+        const auth = yield* authenticateHostCallback("threads").pipe(Effect.result);
+        if (auth._tag === "Failure") {
+          return pluginErrorResponse(auth.failure);
+        }
+
+        const params = yield* HttpRouter.params;
+        const threadIdRaw = params.threadId?.trim() ?? "";
+        const runIdRaw = params.runId?.trim() ?? "";
+        if (threadIdRaw.length === 0 || runIdRaw.length === 0) {
+          return jsonNoStore({ error: "Missing threadId or runId.", code: "invalid_request" }, 400);
+        }
+
+        return yield* serveRunUsageLookup({
+          threadId: ThreadId.make(threadIdRaw),
+          runId: runIdRaw,
         });
       }),
     );
@@ -2739,6 +2926,7 @@ export const layer = Layer.unwrap(
       archiveThreadRoute,
       sendMessageRoute,
       waitForRunRoute,
+      getRunUsageByMessageRoute,
       getRunUsageRoute,
       textGenerationRoute,
     );

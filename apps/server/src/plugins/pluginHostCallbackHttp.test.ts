@@ -3349,6 +3349,80 @@ describe("pluginHostCallbackHttp", () => {
             ),
           );
           expect(missingRunRes.status).toBe(404);
+
+          const byMsgRes = yield* Effect.promise(() =>
+            handler(
+              new Request(
+                `http://127.0.0.1:3773/api/plugins/_host/threads/${threadId}/runs/usage?afterMessageId=${encodeURIComponent(msgId)}`,
+                { method: "GET", headers },
+              ),
+            ),
+          );
+          expect(byMsgRes.status).toBe(200);
+          const byMsgJson = (yield* Effect.promise(() => byMsgRes.json())) as Record<
+            string,
+            unknown
+          >;
+          expect(byMsgJson.runId).toBe("run-usage-1");
+          expect(byMsgJson.logicalRunId).toBe("run-usage-1");
+          expect((byMsgJson.usage as { totalTokens: number }).totalTokens).toBe(11_000);
+
+          const missingQueryRes = yield* Effect.promise(() =>
+            handler(
+              new Request(
+                `http://127.0.0.1:3773/api/plugins/_host/threads/${threadId}/runs/usage`,
+                { method: "GET", headers },
+              ),
+            ),
+          );
+          expect(missingQueryRes.status).toBe(400);
+
+          const unknownMsgRes = yield* Effect.promise(() =>
+            handler(
+              new Request(
+                `http://127.0.0.1:3773/api/plugins/_host/threads/${threadId}/runs/usage?afterMessageId=msg-unknown`,
+                { method: "GET", headers },
+              ),
+            ),
+          );
+          expect(unknownMsgRes.status).toBe(404);
+
+          // If a chain subagent still holds completion (e.g. pending completionDelivery), usage lookup must report non-terminal status.
+          harness.state.threadSubagents.set(threadId, [
+            {
+              id: "sub-pending-1",
+              threadId,
+              runId,
+              parentNodeId: "node-1",
+              origin: "app_owned",
+              createdBy: "agent",
+              driver: "codex",
+              providerInstanceId: "codex",
+              providerThreadId: "pt-sub-1",
+              childThreadId: ThreadId.make("thread-child-pending"),
+              nativeTaskRef: null,
+              prompt: "check",
+              title: "Pending Child",
+              model: "gpt-6-astra",
+              status: "completed",
+              completionDelivery: { state: "pending", generation: 1 },
+            } as unknown as OrchestrationV2Subagent,
+          ]);
+          const pendingSubRes = yield* Effect.promise(() =>
+            handler(
+              new Request(
+                `http://127.0.0.1:3773/api/plugins/_host/threads/${threadId}/runs/${runId}/usage`,
+                { method: "GET", headers },
+              ),
+            ),
+          );
+          expect(pendingSubRes.status).toBe(200);
+          const pendingSubJson = (yield* Effect.promise(() => pendingSubRes.json())) as Record<
+            string,
+            unknown
+          >;
+          expect(pendingSubJson.status).toBe("running");
+          expect((pendingSubJson.usage as { status: string }).status).toBe("partial");
         }),
       ),
   );
