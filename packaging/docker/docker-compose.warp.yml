@@ -1,29 +1,30 @@
 # Optional Docker Compose overlay that adds per-stack isolated Cloudflare WARP
 # SOCKS5 sidecars without mounting /var/run/docker.sock or using host networking.
 #
-# Multi-user safe:
-# - No fixed container_name, no fixed bridge name, and no host ports on WARP
-#   containers. Each `-p <project>` gets its own isolated network and volumes.
-# - Start only the environments you need via Compose profiles (or COMPOSE_PROFILES):
-#     docker compose -p ct-alice \
-#       -f packaging/docker/docker-compose.yml \
-#       -f packaging/docker/docker-compose.warp.yml \
-#       --profile warp-qa --profile warp-ba up -d
-# - Inside plugins (ct-ops / ba-lab), keep network mode `ct-vpn`. The image sets
+#   docker compose -p ct-alice \
+#     -f packaging/docker/docker-compose.yml \
+#     -f packaging/docker/docker-compose.warp.yml up -d
+#
+# - All four sidecars start with the stack, but WARP itself only runs on demand:
+#   warp-supervisor.sh starts, stops and registers it when CT Ops asks through the
+#   shared in-memory control volume, and stops it again after the idle timeout.
+# - Leave environments out with e.g. `--scale warp-prod=0 --scale warp-ba=0`.
+# - No fixed container_name, bridge name or host ports: each `-p <project>` gets its
+#   own network and volumes, so several users can share one host.
+# - Plugins (ct-ops / ba-lab) keep network mode `ct-vpn`. The image sets
 #   CT_RUNTIME_PROFILE=container, so it resolves to these loopback ports:
 #     qa: 1081 | uat: 1082 | prod: 1083 | ba: 1084
 
 x-warp-sidecar:
   &warp-sidecar # Pin WARP_IMAGE (tag or multi-arch digest) in production for reproducible upgrades.
   image: ${WARP_IMAGE:-caomingjun/warp:latest}
-  # Default `on-failure` restarts crashed daemons (exit 1) while allowing clean
-  # idle shutdown (exit 0 when WARP_IDLE_TIMEOUT > 0) without a restart loop.
-  # Set WARP_RESTART_POLICY=unless-stopped (with WARP_IDLE_TIMEOUT=0) if you want
-  # WARP containers to auto-start on host reboot.
-  restart: ${WARP_RESTART_POLICY:-on-failure}
+  restart: unless-stopped
+  # The supervisor manages the WARP daemon, routing rules and the control volume.
+  user: "0:0"
+  entrypoint: ["bash", "/ct-vpn/warp-supervisor.sh"]
+  stop_grace_period: 20s
   # Minimal network capabilities required for WARP TUN/nftables without granting
   # privileged: true; ct-code remains unprivileged with no docker.sock access.
-  entrypoint: ["sh", "/ct-vpn/warp-start.sh"]
   devices:
     - "/dev/net/tun:/dev/net/tun"
   cap_add:
@@ -31,25 +32,22 @@ x-warp-sidecar:
   sysctls:
     net.ipv6.conf.all.disable_ipv6: 0
     net.ipv4.conf.all.src_valid_mark: 1
-  environment: &warp-environment
-    WARP_SLEEP: ${WARP_SLEEP:-5}
-    WARP_IDLE_TIMEOUT: ${WARP_IDLE_TIMEOUT:-0}
   logging:
     driver: json-file
     options:
       max-size: "50m"
       max-file: "3"
+  # Healthy means the supervisor is responsive; WARP being stopped is a normal state.
   healthcheck:
     test:
-      - CMD-SHELL
-      - >-
-        warp-cli --accept-tos status | grep -q 'Connected' &&
-        { [ -z "$$WARP_EXPECTED_VNET" ] ||
-        warp-cli --accept-tos vnet | grep -qF "Currently selected: $$WARP_EXPECTED_VNET"; } || exit 1
-    interval: 10s
-    timeout: 10s
-    retries: 10
-    start_period: 30s
+      [
+        "CMD-SHELL",
+        "[ $$(($$(date +%s) - $$(stat -c %Y /ct-vpn-control/$$WARP_ENV/status))) -lt 30 ]",
+      ]
+    interval: 15s
+    timeout: 5s
+    retries: 4
+    start_period: 10s
   deploy:
     resources:
       limits:
@@ -59,58 +57,51 @@ x-warp-sidecar:
 services:
   ct-code:
     environment:
-      # Lets plugins show ready-to-copy host commands for this stack.
-      CT_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:-}
+      CT_VPN_CONTROL_DIR: /ct-vpn-control
       # Loopback forwards inside ct-code, on the same ports the local ct-vpn uses.
       CT_SOCKS_FORWARDS: ${CT_SOCKS_FORWARDS:-1081=warp-qa:1080,1082=warp-uat:1080,1083=warp-prod:1080,1084=warp-ba:1080}
+    volumes:
+      - warp-control:/ct-vpn-control
 
   warp-qa:
     <<: *warp-sidecar
-    profiles: ["warp-qa", "warp-all"]
     environment:
-      <<: *warp-environment
-      # Optional VNet UUID; the sidecar turns unhealthy when another VNet is selected.
-      WARP_EXPECTED_VNET: ${WARP_VNET_QA:-}
+      WARP_ENV: qa
     volumes:
       - warp-qa-data:/var/lib/cloudflare-warp
-      - ./warp-start.sh:/ct-vpn/warp-start.sh:ro
+      - ./warp-supervisor.sh:/ct-vpn/warp-supervisor.sh:ro
       - warp-start-lock:/ct-vpn-lock
+      - warp-control:/ct-vpn-control
 
   warp-uat:
     <<: *warp-sidecar
-    profiles: ["warp-uat", "warp-all"]
     environment:
-      <<: *warp-environment
-      # Optional VNet UUID; the sidecar turns unhealthy when another VNet is selected.
-      WARP_EXPECTED_VNET: ${WARP_VNET_UAT:-}
+      WARP_ENV: uat
     volumes:
       - warp-uat-data:/var/lib/cloudflare-warp
-      - ./warp-start.sh:/ct-vpn/warp-start.sh:ro
+      - ./warp-supervisor.sh:/ct-vpn/warp-supervisor.sh:ro
       - warp-start-lock:/ct-vpn-lock
+      - warp-control:/ct-vpn-control
 
   warp-prod:
     <<: *warp-sidecar
-    profiles: ["warp-prod", "warp-all"]
     environment:
-      <<: *warp-environment
-      # Optional VNet UUID; the sidecar turns unhealthy when another VNet is selected.
-      WARP_EXPECTED_VNET: ${WARP_VNET_PROD:-}
+      WARP_ENV: prod
     volumes:
       - warp-prod-data:/var/lib/cloudflare-warp
-      - ./warp-start.sh:/ct-vpn/warp-start.sh:ro
+      - ./warp-supervisor.sh:/ct-vpn/warp-supervisor.sh:ro
       - warp-start-lock:/ct-vpn-lock
+      - warp-control:/ct-vpn-control
 
   warp-ba:
     <<: *warp-sidecar
-    profiles: ["warp-ba", "warp-all"]
     environment:
-      <<: *warp-environment
-      # Optional VNet UUID; the sidecar turns unhealthy when another VNet is selected.
-      WARP_EXPECTED_VNET: ${WARP_VNET_BA:-}
+      WARP_ENV: ba
     volumes:
       - warp-ba-data:/var/lib/cloudflare-warp
-      - ./warp-start.sh:/ct-vpn/warp-start.sh:ro
+      - ./warp-supervisor.sh:/ct-vpn/warp-supervisor.sh:ro
       - warp-start-lock:/ct-vpn-lock
+      - warp-control:/ct-vpn-control
 
 volumes:
   warp-qa-data:
@@ -118,3 +109,9 @@ volumes:
   warp-prod-data:
   warp-ba-data:
   warp-start-lock:
+  # In memory only, so registration callbacks never reach the disk. Owned by the ct-code user.
+  warp-control:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1m,mode=0700,uid=${CT_UID:-1000},gid=${CT_GID:-1000}"
