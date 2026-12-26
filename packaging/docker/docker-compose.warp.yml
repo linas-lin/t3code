@@ -9,7 +9,8 @@
 #       -f packaging/docker/docker-compose.yml \
 #       -f packaging/docker/docker-compose.warp.yml \
 #       --profile warp-qa --profile warp-ba up -d
-# - Inside plugins (ct-ops / ba-lab), set network mode to `socks5` with:
+# - Inside plugins (ct-ops / ba-lab), keep network mode `ct-vpn`. The image sets
+#   CT_RUNTIME_PROFILE=container, so it resolves to these loopback ports:
 #     qa: 1081 | uat: 1082 | prod: 1083 | ba: 1084
 
 x-warp-sidecar:
@@ -30,7 +31,7 @@ x-warp-sidecar:
   sysctls:
     net.ipv6.conf.all.disable_ipv6: 0
     net.ipv4.conf.all.src_valid_mark: 1
-  environment:
+  environment: &warp-environment
     WARP_SLEEP: ${WARP_SLEEP:-5}
     WARP_IDLE_TIMEOUT: ${WARP_IDLE_TIMEOUT:-0}
   logging:
@@ -39,7 +40,12 @@ x-warp-sidecar:
       max-size: "50m"
       max-file: "3"
   healthcheck:
-    test: ["CMD-SHELL", "warp-cli --accept-tos status | grep -q 'Connected' || exit 1"]
+    test:
+      - CMD-SHELL
+      - >-
+        warp-cli --accept-tos status | grep -q 'Connected' &&
+        { [ -z "$$WARP_EXPECTED_VNET" ] ||
+        warp-cli --accept-tos vnet | grep -qF "Currently selected: $$WARP_EXPECTED_VNET"; } || exit 1
     interval: 10s
     timeout: 10s
     retries: 10
@@ -53,13 +59,18 @@ x-warp-sidecar:
 services:
   ct-code:
     environment:
-      # Loopback forwards inside ct-code so existing plugins configured with
-      # socks5 on 127.0.0.1:1081-1084 work unchanged.
+      # Lets plugins show ready-to-copy host commands for this stack.
+      CT_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:-}
+      # Loopback forwards inside ct-code, on the same ports the local ct-vpn uses.
       CT_SOCKS_FORWARDS: ${CT_SOCKS_FORWARDS:-1081=warp-qa:1080,1082=warp-uat:1080,1083=warp-prod:1080,1084=warp-ba:1080}
 
   warp-qa:
     <<: *warp-sidecar
     profiles: ["warp-qa", "warp-all"]
+    environment:
+      <<: *warp-environment
+      # Optional VNet UUID; the sidecar turns unhealthy when another VNet is selected.
+      WARP_EXPECTED_VNET: ${WARP_VNET_QA:-}
     volumes:
       - warp-qa-data:/var/lib/cloudflare-warp
       - ./warp-start.sh:/ct-vpn/warp-start.sh:ro
@@ -68,6 +79,10 @@ services:
   warp-uat:
     <<: *warp-sidecar
     profiles: ["warp-uat", "warp-all"]
+    environment:
+      <<: *warp-environment
+      # Optional VNet UUID; the sidecar turns unhealthy when another VNet is selected.
+      WARP_EXPECTED_VNET: ${WARP_VNET_UAT:-}
     volumes:
       - warp-uat-data:/var/lib/cloudflare-warp
       - ./warp-start.sh:/ct-vpn/warp-start.sh:ro
@@ -76,6 +91,10 @@ services:
   warp-prod:
     <<: *warp-sidecar
     profiles: ["warp-prod", "warp-all"]
+    environment:
+      <<: *warp-environment
+      # Optional VNet UUID; the sidecar turns unhealthy when another VNet is selected.
+      WARP_EXPECTED_VNET: ${WARP_VNET_PROD:-}
     volumes:
       - warp-prod-data:/var/lib/cloudflare-warp
       - ./warp-start.sh:/ct-vpn/warp-start.sh:ro
@@ -84,6 +103,10 @@ services:
   warp-ba:
     <<: *warp-sidecar
     profiles: ["warp-ba", "warp-all"]
+    environment:
+      <<: *warp-environment
+      # Optional VNet UUID; the sidecar turns unhealthy when another VNet is selected.
+      WARP_EXPECTED_VNET: ${WARP_VNET_BA:-}
     volumes:
       - warp-ba-data:/var/lib/cloudflare-warp
       - ./warp-start.sh:/ct-vpn/warp-start.sh:ro

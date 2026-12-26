@@ -152,9 +152,13 @@ docker compose -p ct-alice \
 ./packaging/docker/warp-register.sh --project ct-alice --status
 ```
 
-### 3. 插件配置（与 Mac 本机 `ct-vpn` 完全兼容）
+### 3. 插件配置（与 Mac 本机同一套）
 
-在容器版 CT Code 的 `ct-ops` / `ba-lab` 设置页中，将对应环境的网络模式设为 **`socks5`** 并填入上表端口（`1081`~`1084`）即可；Mac 本机继续使用 `ct-vpn` 模式，两套模式并存、互不影响。
+`ct-ops` / `ba-lab` 的网络模式统一用 **`ct-vpn`**，同一份团队配置模板可直接导入本机版和容器版。镜像内置 `CT_RUNTIME_PROFILE=container`，插件据此改用上表的本地端口，并在使用前实测流量确实走了 WARP。环境没启动或没注册时，会提示要在宿主机执行的命令。
+
+`socks5` 只用于接入自定义代理。
+
+可选：设置 `WARP_VNET_QA`、`WARP_VNET_UAT`、`WARP_VNET_PROD`、`WARP_VNET_BA` 为期望的 VNet UUID，Sidecar 选错 VNet 时会变为 `unhealthy`。
 
 ## 注意事项
 

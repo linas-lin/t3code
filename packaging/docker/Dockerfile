@@ -260,6 +260,7 @@ ENV HOME="/home/${CT_USER}" \
     T3CODE_HOST="0.0.0.0" \
     T3CODE_PORT="3773" \
     T3CODE_NO_BROWSER="true" \
+    CT_RUNTIME_PROFILE="container" \
     T3CODE_SERVER_BROWSER_SANDBOX="0" \
     NODE_OPTIONS="--dns-result-order=ipv4first"
 
