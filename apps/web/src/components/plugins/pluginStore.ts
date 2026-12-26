@@ -36,6 +36,7 @@ import type {
   PluginNavigationEvent,
   PluginNotificationSummary,
   PluginNotificationTone,
+  PluginOpenAuthBrowserRequest,
   PluginPreferredContainer,
   PluginRecordView,
   PluginTabBadgeStyle,
@@ -743,6 +744,11 @@ export interface ReloadPluginsResult {
   readonly failed: ReadonlyArray<{ readonly pluginId: string; readonly error: string }>;
 }
 
+export interface PluginAuthBrowserSession extends PluginOpenAuthBrowserRequest {
+  readonly id: string;
+  readonly pluginId: string;
+}
+
 export interface PluginStoreState {
   readonly plugins: ReadonlyArray<PluginRecordView>;
   readonly initialized: boolean;
@@ -752,6 +758,7 @@ export interface PluginStoreState {
   readonly runtimeById: Readonly<Record<string, PluginRuntimeEntry>>;
   readonly navigationById: Readonly<Record<string, PluginNavigationRecord>>;
   readonly modalPluginId: string | null;
+  readonly authBrowserSession: PluginAuthBrowserSession | null;
   readonly rightDrawerOpen: boolean;
   readonly activeRightDrawerPluginId: string | null;
   readonly rightDrawerWidth: number;
@@ -807,6 +814,10 @@ export interface PluginStoreState {
     nav?: { readonly subpath?: string | undefined; readonly search?: Record<string, string> },
   ) => void;
   readonly closePluginModal: () => void;
+  readonly openAuthBrowser: (session: PluginAuthBrowserSession) => void;
+  readonly closeAuthBrowser: (
+    target?: string | { readonly sessionId?: string; readonly pluginId?: string },
+  ) => void;
   readonly openRightDrawer: (
     pluginId: string,
     nav?: { readonly subpath?: string | undefined; readonly search?: Record<string, string> },
@@ -919,19 +930,27 @@ function computeReconciledContainerPatch(
     | "runtimeById"
     | "layoutPreferencesById"
     | "modalPluginId"
+    | "authBrowserSession"
     | "rightDrawerOpen"
     | "activeRightDrawerPluginId"
   >,
 ): {
   readonly modalPluginId: string | null;
+  readonly authBrowserSession: PluginAuthBrowserSession | null;
   readonly rightDrawerOpen: boolean;
   readonly activeRightDrawerPluginId: string | null;
   readonly layoutChanged: boolean;
   readonly modalChanged: boolean;
+  readonly authBrowserChanged: boolean;
 } {
   const nextModalPluginId =
     state.modalPluginId !== null && isPluginLoadedAndEnabled(state, state.modalPluginId)
       ? state.modalPluginId
+      : null;
+  const nextAuthBrowserSession =
+    state.authBrowserSession !== null &&
+    isPluginLoadedAndEnabled(state, state.authBrowserSession.pluginId)
+      ? state.authBrowserSession
       : null;
 
   let nextActiveRightDrawerPluginId = state.activeRightDrawerPluginId;
@@ -952,9 +971,11 @@ function computeReconciledContainerPatch(
 
   return {
     modalPluginId: nextModalPluginId,
+    authBrowserSession: nextAuthBrowserSession,
     rightDrawerOpen: nextRightDrawerOpen,
     activeRightDrawerPluginId: nextActiveRightDrawerPluginId,
     modalChanged: nextModalPluginId !== state.modalPluginId,
+    authBrowserChanged: nextAuthBrowserSession !== state.authBrowserSession,
     layoutChanged:
       nextActiveRightDrawerPluginId !== state.activeRightDrawerPluginId ||
       nextRightDrawerOpen !== state.rightDrawerOpen,
@@ -1052,10 +1073,13 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     let layoutChanged = false;
     set((state) => {
       const reconciled = computeReconciledContainerPatch(state);
-      if (!reconciled.modalChanged && !reconciled.layoutChanged) return state;
+      if (!reconciled.modalChanged && !reconciled.authBrowserChanged && !reconciled.layoutChanged) {
+        return state;
+      }
       layoutChanged = reconciled.layoutChanged;
       return {
         modalPluginId: reconciled.modalPluginId,
+        authBrowserSession: reconciled.authBrowserSession,
         activeRightDrawerPluginId: reconciled.activeRightDrawerPluginId,
         rightDrawerOpen: reconciled.rightDrawerOpen,
       };
@@ -1094,17 +1118,23 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
         runtimeById: nextRuntime,
         layoutPreferencesById: state.layoutPreferencesById,
         modalPluginId: state.modalPluginId === pluginId ? null : state.modalPluginId,
+        authBrowserSession:
+          state.authBrowserSession?.pluginId === pluginId ? null : state.authBrowserSession,
         rightDrawerOpen: state.rightDrawerOpen,
         activeRightDrawerPluginId: state.activeRightDrawerPluginId,
       });
       const modalChanged =
         state.modalPluginId === pluginId || reconciled.modalPluginId !== state.modalPluginId;
+      const authBrowserChanged =
+        state.authBrowserSession?.pluginId === pluginId ||
+        reconciled.authBrowserSession !== state.authBrowserSession;
       layoutChanged = reconciled.layoutChanged;
 
-      if (!hadRuntime && !modalChanged && !layoutChanged) return state;
+      if (!hadRuntime && !modalChanged && !authBrowserChanged && !layoutChanged) return state;
       return {
         runtimeById: nextRuntime,
         ...(modalChanged ? { modalPluginId: reconciled.modalPluginId } : {}),
+        ...(authBrowserChanged ? { authBrowserSession: reconciled.authBrowserSession } : {}),
         ...(layoutChanged
           ? {
               activeRightDrawerPluginId: reconciled.activeRightDrawerPluginId,
@@ -1240,6 +1270,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     runtimeById: {},
     navigationById: {},
     modalPluginId: null,
+    authBrowserSession: null,
     rightDrawerOpen: initialLayout.rightDrawerOpen,
     activeRightDrawerPluginId: initialLayout.activeRightDrawerPluginId,
     rightDrawerWidth: initialLayout.rightDrawerWidth,
@@ -1619,6 +1650,8 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
           runtimeById: nextRuntime,
           layoutPreferencesById: nextLayoutPrefs,
           modalPluginId: state.modalPluginId === pluginId ? null : state.modalPluginId,
+          authBrowserSession:
+            state.authBrowserSession?.pluginId === pluginId ? null : state.authBrowserSession,
           rightDrawerOpen: state.rightDrawerOpen,
           activeRightDrawerPluginId: state.activeRightDrawerPluginId,
         });
@@ -1630,6 +1663,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
           layoutPreferencesById: nextLayoutPrefs,
           workspacePreferences: nextWorkspacePrefs,
           modalPluginId: reconciled.modalPluginId,
+          authBrowserSession: reconciled.authBrowserSession,
           activeRightDrawerPluginId: reconciled.activeRightDrawerPluginId,
           rightDrawerOpen: reconciled.rightDrawerOpen,
         };
@@ -1806,6 +1840,30 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
 
     closePluginModal: () => {
       set((state) => (state.modalPluginId === null ? state : { modalPluginId: null }));
+    },
+
+    openAuthBrowser: (session) => {
+      set({ authBrowserSession: session });
+    },
+
+    closeAuthBrowser: (target) => {
+      set((state) => {
+        if (!state.authBrowserSession) return state;
+        if (typeof target === "string") {
+          if (state.authBrowserSession.id !== target) return state;
+        } else if (target) {
+          if (target.sessionId !== undefined && state.authBrowserSession.id !== target.sessionId) {
+            return state;
+          }
+          if (
+            target.pluginId !== undefined &&
+            state.authBrowserSession.pluginId !== target.pluginId
+          ) {
+            return state;
+          }
+        }
+        return { authBrowserSession: null };
+      });
     },
 
     openRightDrawer: (pluginId, nav) => {
@@ -2082,6 +2140,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
         runtimeById: {},
         navigationById: {},
         modalPluginId: null,
+        authBrowserSession: null,
         rightDrawerOpen: false,
         activeRightDrawerPluginId: null,
         rightDrawerWidth: PLUGIN_RIGHT_DRAWER_DEFAULT_WIDTH,

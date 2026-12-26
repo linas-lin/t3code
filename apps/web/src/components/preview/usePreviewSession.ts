@@ -130,6 +130,7 @@ const desktopHostedPreviewSyncAtom = Atom.family((environmentId: EnvironmentId) 
       (result) => {
         if (!AsyncResult.isSuccess(result) || result.value.type === "closed") return;
         const threadId = result.value.threadId;
+        if (threadId.startsWith("ct-plugin-auth:")) return;
         if (releaseByThreadId.has(threadId)) return;
         const threadKey = scopedThreadKey(scopeThreadRef(environmentId, ThreadId.make(threadId)));
         const unmount = get.registry.mount(previewSessionSyncAtom(threadKey));

@@ -204,6 +204,7 @@ export function ServerBrowserSurface(props: {
   readonly onControlBarHeight?: (height: number) => void;
   readonly onControl?: (control: PreviewStreamControl | null) => void;
   readonly onPopup?: (tabId: string) => void;
+  readonly onGone?: () => void;
   readonly className?: string;
   readonly pdfUrl?: string | null;
   readonly ref?: Ref<ServerBrowserHandle>;
@@ -221,6 +222,7 @@ export function ServerBrowserSurface(props: {
     onControlBarHeight,
     onControl,
     onPopup,
+    onGone,
     className,
     pdfUrl = null,
     ref,
@@ -314,6 +316,7 @@ export function ServerBrowserSurface(props: {
   const controlBarResized = useEffectEvent((height: number) => onControlBarHeight?.(height));
   const controlChanged = useEffectEvent((next: PreviewStreamControl | null) => onControl?.(next));
   const popupOpened = useEffectEvent((popupTabId: string) => onPopup?.(popupTabId));
+  const tabGone = useEffectEvent(() => onGone?.());
   // A ref, not state: a new cap goes to the open stream, since reconnecting drops control.
   // Bumping the generation reconnects with it when the stream cannot take it in place.
   const capRef = useRef<{ width: number; height: number } | null>(null);
@@ -579,6 +582,7 @@ export function ServerBrowserSurface(props: {
         onClipboard: (text) => void copyPageText(text),
         onDownload: (download) => downloadReady(download),
         onPopup: popupOpened,
+        onGone: tabGone,
         onFileChooser: setFileChooser,
         onSelectMenu: setSelectMenu,
         onViewport: (viewport) => {

@@ -5,6 +5,7 @@ services:
       dockerfile: packaging/docker/Dockerfile
     image: ct-code:local
     restart: unless-stopped
+    shm_size: "1gb"
     ports:
       # Bind to loopback by default so public servers do not expose plain HTTP directly.
       # Set CT_CODE_BIND=0.0.0.0 only on trusted private networks or use a reverse proxy / Tailscale.
@@ -15,6 +16,8 @@ services:
       T3CODE_HOST: 0.0.0.0
       T3CODE_PORT: 3773
       T3CODE_NO_BROWSER: "true"
+      # Non-root containers run under Docker's default seccomp profile which blocks Chromium userns sandboxing.
+      T3CODE_SERVER_BROWSER_SANDBOX: ${T3CODE_SERVER_BROWSER_SANDBOX:-0}
       # Optional: pass Google ADC file path when mounting credentials for BigQuery
       # GOOGLE_APPLICATION_CREDENTIALS: /home/ct/.config/gcloud/application_default_credentials.json
     volumes:

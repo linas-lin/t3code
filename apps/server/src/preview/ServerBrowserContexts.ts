@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Owns Playwright resources and their idle timer outside the Effect runtime.
 import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile";
 import * as Function from "effect/Function";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
@@ -85,7 +86,9 @@ interface Options {
   readonly idleBrowserMs?: number;
   readonly onContextClose?: (context: BrowserContext) => void;
   readonly browserType?: Launcher;
-  readonly fs?: Pick<typeof NodeFSP, "mkdir" | "rm">;
+  readonly fs?: Pick<typeof NodeFSP, "mkdir" | "rm"> & {
+    readonly readdir?: typeof NodeFSP.readdir;
+  };
 }
 
 const UA_PLATFORMS: Partial<Record<NodeJS.Platform, string>> = {
@@ -353,16 +356,23 @@ export class ServerBrowserContexts {
     await browser.close().catch(Function.constVoid);
   }
 
-  contextFor(profileId: string, isolationKey?: string): Promise<BrowserContext> {
+  contextFor(
+    profileId: string,
+    isolationKey?: string,
+    proxyServer?: string,
+  ): Promise<BrowserContext> {
     if (this.closing) return Promise.reject(new Error("The preview browser is closed."));
-    const key = JSON.stringify([profileId, isolationKey ?? null]);
+    const key = JSON.stringify([profileId, isolationKey ?? null, proxyServer ?? null]);
     const cached = this.contexts.get(key);
     if (cached) return cached;
-    const cleared = this.clearing.get(key)?.catch(Function.constVoid) ?? Promise.resolve();
+    const cleared =
+      (isolationKey === undefined ? this.clearing.get(profileId) : undefined)?.catch(
+        Function.constVoid,
+      ) ?? Promise.resolve();
     const pending = cleared
       .then(() => {
         if (this.closing) throw new Error("The preview browser is closed.");
-        return this.createContext(profileId, isolationKey);
+        return this.createContext(profileId, isolationKey, proxyServer);
       })
       .then(async (context) => {
         context.on("close", () => {
@@ -384,12 +394,18 @@ export class ServerBrowserContexts {
     return pending;
   }
 
-  private async createContext(profileId: string, isolationKey?: string) {
-    const contextOptions = { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 };
+  private async createContext(profileId: string, isolationKey?: string, proxyServer?: string) {
+    const contextOptions = {
+      viewport: { width: 1280, height: 800 },
+      deviceScaleFactor: 2,
+      ...(proxyServer ? { proxy: { server: proxyServer } } : {}),
+    };
     if (isolationKey !== undefined || profileId === INCOGNITO_BROWSER_PROFILE_ID) {
       return this.sharedContext(contextOptions);
     }
-    const directory = this.profileDirectory(profileId);
+    // Separate persistent profile directories per proxyServer so direct and proxied contexts
+    // never collide on Chromium's SingletonLock inside the same user-data-dir.
+    const directory = this.profileDirectory(profileId, proxyServer);
     await this.fs().mkdir(directory, { recursive: true });
     const { executable, ...options } = await this.launchOptions();
     const chromium = this.chromium();
@@ -404,12 +420,18 @@ export class ServerBrowserContexts {
     return context;
   }
 
-  private profileDirectory(profileId: string) {
+  private profileDirectoryBase(profileId: string) {
     const encoded = encodeURIComponent(profileId);
-    return NodePath.join(
-      this.options.profilesDir,
-      profileId === "." || profileId === ".." ? encoded.replaceAll(".", "%2E") : encoded,
-    );
+    return profileId === "." || profileId === ".." ? encoded.replaceAll(".", "%2E") : encoded;
+  }
+
+  private profileDirectory(profileId: string, proxyServer?: string) {
+    const base = this.profileDirectoryBase(profileId);
+    if (!proxyServer) {
+      return NodePath.join(this.options.profilesDir, base);
+    }
+    const suffix = NodeCrypto.createHash("sha256").update(proxyServer).digest("hex").slice(0, 12);
+    return NodePath.join(this.options.profilesDir, `${base}--proxy-${suffix}`);
   }
 
   async scratchPage() {
@@ -439,23 +461,47 @@ export class ServerBrowserContexts {
 
   async clearProfile(profileId: string) {
     if (profileId === INCOGNITO_BROWSER_PROFILE_ID) return;
-    const key = JSON.stringify([profileId, null]);
-    const existing = this.clearing.get(key);
+    const existing = this.clearing.get(profileId);
     if (existing) return existing;
     const clearing = (async () => {
-      const pending = this.contexts.get(key);
-      if (pending) {
-        this.contexts.delete(key);
-        const context = await pending.catch(() => undefined);
-        await context?.close();
+      const matchingKeys = [...this.contexts.keys()].filter((k) => {
+        try {
+          const parsed = JSON.parse(k) as [string, string | null, string | null];
+          return parsed[0] === profileId && parsed[1] === null;
+        } catch {
+          return false;
+        }
+      });
+      for (const matchKey of matchingKeys) {
+        const pending = this.contexts.get(matchKey);
+        if (pending) {
+          this.contexts.delete(matchKey);
+          const context = await pending.catch(() => undefined);
+          await context?.close();
+        }
       }
-      await this.fs().rm(this.profileDirectory(profileId), { recursive: true, force: true });
+      const fs = this.fs();
+      const base = this.profileDirectoryBase(profileId);
+      const targets = new Set<string>([NodePath.join(this.options.profilesDir, base)]);
+      const proxyPrefix = `${base}--proxy-`;
+      if (fs.readdir) {
+        const entries = await fs.readdir(this.options.profilesDir).catch(() => [] as string[]);
+        for (const entry of entries) {
+          const name = String(entry);
+          if (name === base || name.startsWith(proxyPrefix)) {
+            targets.add(NodePath.join(this.options.profilesDir, name));
+          }
+        }
+      }
+      for (const target of targets) {
+        await fs.rm(target, { recursive: true, force: true });
+      }
     })();
-    this.clearing.set(key, clearing);
+    this.clearing.set(profileId, clearing);
     try {
       await clearing;
     } finally {
-      if (this.clearing.get(key) === clearing) this.clearing.delete(key);
+      if (this.clearing.get(profileId) === clearing) this.clearing.delete(profileId);
     }
   }
 

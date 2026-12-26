@@ -12,6 +12,7 @@ const launches = {
   persistent: vi.fn<BrowserType["launchPersistentContext"]>(),
   mkdir: vi.fn().mockResolvedValue(undefined),
   rm: vi.fn().mockResolvedValue(undefined),
+  readdir: vi.fn().mockResolvedValue([]),
 };
 
 const makeContext = () => {
@@ -63,6 +64,7 @@ const options = () => ({
   fs: {
     mkdir: launches.mkdir,
     rm: launches.rm,
+    readdir: launches.readdir,
   },
 });
 
@@ -82,6 +84,7 @@ beforeEach(() => {
   launches.persistent.mockReset();
   launches.mkdir.mockClear();
   launches.rm.mockClear();
+  launches.readdir.mockReset().mockResolvedValue([]);
 });
 
 describe("ServerBrowserContexts", () => {
@@ -281,6 +284,87 @@ describe("ServerBrowserContexts", () => {
     expect(launches.launch).toHaveBeenLastCalledWith(
       expect.objectContaining({ chromiumSandbox: true }),
     );
+    await pool.close();
+  });
+
+  it("isolates proxied persistent contexts in separate directories and clears both on clearProfile", async () => {
+    const direct = makeContext();
+    const proxied = makeContext();
+    launches.persistent
+      .mockResolvedValueOnce(direct as unknown as BrowserContext)
+      .mockResolvedValueOnce(proxied as unknown as BrowserContext);
+    const pool = new ServerBrowserContexts(options());
+
+    const directCtx = await pool.contextFor("ct-plugin-auth");
+    const proxiedCtx = await pool.contextFor(
+      "ct-plugin-auth",
+      undefined,
+      "socks5://127.0.0.1:1081",
+    );
+    expect(directCtx).not.toBe(proxiedCtx);
+    expect(launches.persistent).toHaveBeenCalledTimes(2);
+    const directDir = launches.persistent.mock.calls[0]![0];
+    const proxiedDir = launches.persistent.mock.calls[1]![0];
+    expect(directDir).toBe("/test/profiles/ct-plugin-auth");
+    expect(proxiedDir).toMatch(/^\/test\/profiles\/ct-plugin-auth--proxy-[0-9a-f]{12}$/);
+    expect(launches.persistent.mock.calls[1]![1]).toMatchObject({
+      proxy: { server: "socks5://127.0.0.1:1081" },
+    });
+
+    const proxiedDirName = proxiedDir.split("/").pop()!;
+    launches.readdir.mockResolvedValueOnce([
+      "ct-plugin-auth",
+      proxiedDirName,
+      "other-profile",
+      "ct-plugin-auth-other",
+    ]);
+
+    const releaseRm = Promise.withResolvers<void>();
+    const rmStarted = Promise.withResolvers<void>();
+    launches.rm.mockImplementationOnce(async () => {
+      rmStarted.resolve();
+      await releaseRm.promise;
+    });
+
+    const clearing = pool.clearProfile("ct-plugin-auth");
+    await rmStarted.promise;
+
+    // A concurrent proxied contextFor on the same profile must wait for clearProfile to finish.
+    const nextProxied = makeContext();
+    launches.persistent.mockResolvedValueOnce(nextProxied as unknown as BrowserContext);
+    let reopened = false;
+    const reopenPromise = pool
+      .contextFor("ct-plugin-auth", undefined, "socks5://127.0.0.1:1081")
+      .then((ctx) => {
+        reopened = true;
+        return ctx;
+      });
+    await Promise.resolve();
+    expect(reopened).toBe(false);
+
+    releaseRm.resolve();
+    await clearing;
+    expect(await reopenPromise).toBe(nextProxied);
+
+    expect(direct.close).toHaveBeenCalledTimes(1);
+    expect(proxied.close).toHaveBeenCalledTimes(1);
+    expect(launches.rm).toHaveBeenCalledWith("/test/profiles/ct-plugin-auth", {
+      recursive: true,
+      force: true,
+    });
+    expect(launches.rm).toHaveBeenCalledWith(proxiedDir, {
+      recursive: true,
+      force: true,
+    });
+    expect(launches.rm).not.toHaveBeenCalledWith(
+      expect.stringContaining("other-profile"),
+      expect.anything(),
+    );
+    expect(launches.rm).not.toHaveBeenCalledWith(
+      expect.stringContaining("ct-plugin-auth-other"),
+      expect.anything(),
+    );
+
     await pool.close();
   });
 });

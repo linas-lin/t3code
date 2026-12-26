@@ -12,6 +12,7 @@ import { primaryServerKeybindingsAtom } from "~/state/server";
 import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { CtPluginsWorkspaceShell, parsePluginSearchString } from "./CtPluginsWorkspaceShell";
+import { PluginAuthBrowserModal } from "./PluginAuthBrowserModal";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
 import { PluginRightDrawer } from "./PluginRightDrawer";
 import { isPluginsWorkspacePathname } from "./PluginSidebarEntries";
@@ -330,6 +331,7 @@ export const PluginHostLayer = memo(function PluginHostLayer() {
         </main>
       ) : null}
       <PluginRightDrawer />
+      <PluginAuthBrowserModal />
     </>
   );
 });

@@ -100,6 +100,29 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     procps \
     tini \
     tzdata \
+    # Shared libraries & fonts for CT Code's built-in ServerBrowser (chrome-headless-shell)
+    libnss3 \
+    libglib2.0-0t64 \
+    libatk1.0-0t64 \
+    libatk-bridge2.0-0t64 \
+    libatspi2.0-0t64 \
+    libdbus-1-3 \
+    libx11-6 \
+    libxcb1 \
+    libxcomposite1 \
+    libxdamage1 \
+    libxext6 \
+    libxfixes3 \
+    libxrandr2 \
+    libxkbcommon0 \
+    libgbm1 \
+    libasound2t64 \
+    libexpat1 \
+    libpango-1.0-0 \
+    libcairo2 \
+    fontconfig \
+    fonts-liberation \
+    fonts-wqy-zenhei \
     && rm -rf /var/lib/apt/lists/*
 
 # Install GitHub CLI (gh) from official apt repository
@@ -237,6 +260,7 @@ ENV HOME="/home/${CT_USER}" \
     T3CODE_HOST="0.0.0.0" \
     T3CODE_PORT="3773" \
     T3CODE_NO_BROWSER="true" \
+    T3CODE_SERVER_BROWSER_SANDBOX="0" \
     NODE_OPTIONS="--dns-result-order=ipv4first"
 
 EXPOSE 3773

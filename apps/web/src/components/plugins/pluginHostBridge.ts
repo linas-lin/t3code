@@ -42,7 +42,11 @@ import { m } from "./pluginI18n";
 import { newMessageId, newProjectId, newThreadId, randomUUID } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { useProjects, waitForProject } from "~/state/entities";
+import {
+  readEnvironmentSupportsServerBrowser,
+  useProjects,
+  waitForProject,
+} from "~/state/entities";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { projectEnvironment } from "~/state/projects";
 import {
@@ -74,6 +78,7 @@ import {
 import {
   CT_PLUGIN_API_VERSION,
   type CtPluginHostSdk,
+  type PluginAuthBrowserHandle,
   type PluginAvailabilityInfo,
   type PluginHeaderInset,
   type PluginHostAttachmentCapabilities,
@@ -87,6 +92,7 @@ import {
   type PluginHostWorkspaceSnapshot,
   type PluginNavigationEvent,
   type PluginNotificationSummary,
+  type PluginOpenAuthBrowserRequest,
   type PluginOpenDiffRequest,
   type PluginOpenDiffResult,
   type PluginOpenInEditorResult,
@@ -174,6 +180,103 @@ export interface PluginStartThreadOptions {
 
 export interface PluginSendThreadOptions {
   readonly pluginId?: string | undefined;
+}
+
+const SAFE_AUTH_PROFILE_ID_RE = /^ct-plugin-auth(?:-[a-z0-9_-]{1,40})?$/;
+
+function validateAuthProxyServer(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 256) return null;
+  const schemeIdx = trimmed.indexOf("://");
+  if (schemeIdx <= 0 || /[\s@/?#]/.test(trimmed.slice(schemeIdx + 3))) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "socks5:" && parsed.protocol !== "http:") return null;
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+  if (parsed.pathname && parsed.pathname !== "/") return null;
+  if (!parsed.port || !/^\d{1,5}$/.test(parsed.port)) return null;
+  const port = Number.parseInt(parsed.port, 10);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const host = parsed.hostname;
+  if (!host || host === "." || host === ".." || host.includes("..")) return null;
+  return trimmed;
+}
+
+function validateAuthBrowserUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) return null;
+    const encoded = parsed.toString();
+    if (encoded.length > 2_048) return null;
+    if (parsed.protocol === "https:") return encoded;
+    if (
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+    ) {
+      return encoded;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function openPluginAuthBrowser(
+  pluginId: string,
+  req: PluginOpenAuthBrowserRequest,
+  canOpenAuthBrowser?: () => boolean,
+): PluginAuthBrowserHandle | null {
+  const safeUrl = validateAuthBrowserUrl(req.url);
+  if (!safeUrl) return null;
+  const available =
+    canOpenAuthBrowser !== undefined
+      ? canOpenAuthBrowser()
+      : (() => {
+          const primaryEnvId = appAtomRegistry.get(primaryEnvironmentIdAtom);
+          return Boolean(primaryEnvId && readEnvironmentSupportsServerBrowser(primaryEnvId));
+        })();
+  if (!available) {
+    return null;
+  }
+
+  let safeProfileId: string | undefined;
+  if (req.profileId !== undefined && req.profileId.trim().length > 0) {
+    const candidate = req.profileId.trim();
+    if (!SAFE_AUTH_PROFILE_ID_RE.test(candidate)) {
+      return null;
+    }
+    safeProfileId = candidate;
+  }
+
+  let safeProxy: string | undefined;
+  if (req.proxyServer !== undefined && req.proxyServer.trim().length > 0) {
+    // Fail closed: never drop a requested proxy and silently connect directly.
+    const validated = validateAuthProxyServer(req.proxyServer);
+    if (!validated) return null;
+    safeProxy = validated;
+  }
+
+  const sessionId = randomUUID();
+  usePluginStore.getState().openAuthBrowser({
+    id: sessionId,
+    pluginId,
+    url: safeUrl,
+    ...(req.title?.trim() ? { title: req.title.trim() } : {}),
+    ...(req.subtitle?.trim() ? { subtitle: req.subtitle.trim() } : {}),
+    ...(safeProfileId ? { profileId: safeProfileId } : {}),
+    ...(safeProxy ? { proxyServer: safeProxy } : {}),
+  });
+  return {
+    close: () => {
+      usePluginStore.getState().closeAuthBrowser({ sessionId, pluginId });
+    },
+  };
 }
 
 export function buildPluginThreadMessageId(
@@ -929,6 +1032,7 @@ export interface CreatePluginHostSdkHooks {
     req: PluginSendThreadRequest,
     options?: PluginSendThreadOptions,
   ) => Promise<PluginSendThreadResult>;
+  readonly canOpenAuthBrowser?: () => boolean;
   readonly intercom?: PluginIntercomHub;
 }
 
@@ -1074,6 +1178,8 @@ export function createPluginHostSdk(
           ...(input.description ? { description: input.description } : {}),
         });
       },
+      openAuthBrowser: (req) => openPluginAuthBrowser(pluginId, req, hooks.canOpenAuthBrowser),
+      closeAuthBrowser: () => usePluginStore.getState().closeAuthBrowser({ pluginId }),
     },
     api: {
       fetch: apiFetch,

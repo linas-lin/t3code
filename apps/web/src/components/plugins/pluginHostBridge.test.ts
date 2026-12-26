@@ -820,4 +820,100 @@ describe("plugin workspace binding in host SDK", () => {
 
     dispose();
   });
+
+  it("validates openAuthBrowser inputs, enforces fail-closed proxy & profile namespace, and scopes closeAuthBrowser by plugin", async () => {
+    usePluginStore.setState({
+      plugins: [makePluginRecord("ct-ops", null), makePluginRecord("ct-personal", null)],
+      authBrowserSession: null,
+    });
+
+    let serverBrowserAvailable = false;
+    const ops = createPluginHostSdk("ct-ops", {
+      setNotification: () => {},
+      subscribeNavigate: () => () => {},
+      canOpenAuthBrowser: () => serverBrowserAvailable,
+    });
+    const personal = createPluginHostSdk("ct-personal", {
+      setNotification: () => {},
+      subscribeNavigate: () => () => {},
+      canOpenAuthBrowser: () => serverBrowserAvailable,
+    });
+
+    // Returns null gracefully when server browser is unavailable.
+    expect(ops.host.ui.openAuthBrowser?.({ url: "https://login.example.com/oauth" })).toBeNull();
+    expect(usePluginStore.getState().authBrowserSession).toBeNull();
+
+    serverBrowserAvailable = true;
+
+    // Rejects non-http(s) URLs, embedded credentials, overly long URLs, disallowed profileId, and invalid proxyServer (fail closed).
+    expect(ops.host.ui.openAuthBrowser?.({ url: "file:///etc/passwd" })).toBeNull();
+    expect(ops.host.ui.openAuthBrowser?.({ url: "https://user:pass@example.com/auth" })).toBeNull();
+    expect(
+      ops.host.ui.openAuthBrowser?.({ url: `https://example.com/?x=${"a".repeat(2100)}` }),
+    ).toBeNull();
+    expect(
+      ops.host.ui.openAuthBrowser?.({
+        url: "https://example.com/auth",
+        profileId: "default",
+      }),
+    ).toBeNull();
+    expect(
+      ops.host.ui.openAuthBrowser?.({
+        url: "https://example.com/auth",
+        proxyServer: "socks5://127.0.0.1:99999",
+      }),
+    ).toBeNull();
+    expect(
+      ops.host.ui.openAuthBrowser?.({
+        url: "https://example.com/auth",
+        proxyServer: "http://user:pass@127.0.0.1:8080",
+      }),
+    ).toBeNull();
+    expect(usePluginStore.getState().authBrowserSession).toBeNull();
+
+    // Opens a valid session with proxyServer and allows scoped handle.close().
+    const handle = ops.host.ui.openAuthBrowser?.({
+      url: "https://login.example.com/oauth",
+      title: "MongoDB OIDC",
+      proxyServer: "socks5://127.0.0.1:1081",
+    });
+    expect(handle).not.toBeNull();
+    expect(usePluginStore.getState().authBrowserSession).toMatchObject({
+      pluginId: "ct-ops",
+      url: "https://login.example.com/oauth",
+      title: "MongoDB OIDC",
+      proxyServer: "socks5://127.0.0.1:1081",
+    });
+
+    // Opening a newer session leaves the previous handle unable to close the newer session.
+    const nextHandle = ops.host.ui.openAuthBrowser?.({
+      url: "https://kibana.example.com/login",
+      profileId: "ct-plugin-auth-kibana",
+    });
+    expect(nextHandle).not.toBeNull();
+    expect(usePluginStore.getState().authBrowserSession?.profileId).toBe("ct-plugin-auth-kibana");
+    handle?.close();
+    expect(usePluginStore.getState().authBrowserSession?.profileId).toBe("ct-plugin-auth-kibana");
+
+    // Another plugin cannot close ct-ops's active auth browser modal.
+    personal.host.ui.closeAuthBrowser?.();
+    expect(usePluginStore.getState().authBrowserSession?.pluginId).toBe("ct-ops");
+
+    // The owning plugin can close its own session.
+    ops.host.ui.closeAuthBrowser?.();
+    expect(usePluginStore.getState().authBrowserSession).toBeNull();
+
+    // Disabling the owning plugin clears its active auth browser session via syncLoadedPlugins.
+    ops.host.ui.openAuthBrowser?.({ url: "https://login.example.com/oauth" });
+    expect(usePluginStore.getState().authBrowserSession?.pluginId).toBe("ct-ops");
+    const disabledOps = { ...makePluginRecord("ct-ops", null), enabled: false };
+    usePluginStore.setState({
+      plugins: [disabledOps, makePluginRecord("ct-personal", null)],
+    });
+    await usePluginStore.getState().syncLoadedPlugins([disabledOps]);
+    expect(usePluginStore.getState().authBrowserSession).toBeNull();
+
+    ops.dispose();
+    personal.dispose();
+  });
 });

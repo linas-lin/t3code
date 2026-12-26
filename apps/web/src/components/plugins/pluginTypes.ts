@@ -607,6 +607,18 @@ export interface PluginHostMcpServerSummary {
   readonly url?: string | undefined;
 }
 
+export interface PluginOpenAuthBrowserRequest {
+  readonly url: string;
+  readonly title?: string | undefined;
+  readonly subtitle?: string | undefined;
+  readonly profileId?: string | undefined;
+  readonly proxyServer?: string | undefined;
+}
+
+export interface PluginAuthBrowserHandle {
+  readonly close: () => void;
+}
+
 export interface CtPluginHostSdk {
   readonly apiVersion: 1;
   readonly hostInfo: {
@@ -642,6 +654,8 @@ export interface CtPluginHostSdk {
     isRightDrawerOpen(): boolean;
     navigateToMainApp(): void;
     toast(input: PluginToastInput): void;
+    openAuthBrowser?(req: PluginOpenAuthBrowserRequest): PluginAuthBrowserHandle | null;
+    closeAuthBrowser?(): void;
   };
   readonly api: {
     fetch(path: string, init?: RequestInit): Promise<Response>;

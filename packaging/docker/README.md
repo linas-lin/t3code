@@ -13,6 +13,7 @@
   - `copilot`（`@github/copilot` CLI）
   - `Grok Build`（内置进程内 `@cursor/sdk`，无需额外装 `grok` CLI）
 - **运维与插件常用 CLI**：`git`、`gh`、`kubectl`、`kubelogin`、`az`（Azure CLI）、`cloudflared`、`uv`、`python3`、`jq`、`rg`、`lsof`、`openssl`、`socat`
+- **内置浏览器运行依赖**：Chromium headless shell 所需 GTK/NSS/GBM/Pango/Cairo 系统库与中文字体（`fonts-wqy-zenhei`），供 CT Code 预览与插件内置授权弹窗使用
 
 所有预装 CLI 均安装在 `/usr/local/bin` 或 `/opt/`，挂载 `/home/ct` 持久卷不会覆盖任何预装程序。
 
@@ -160,3 +161,4 @@ docker compose -p ct-alice \
 - **Grok Build 沙箱（Ubuntu AppArmor）**：Ubuntu 23.10+ 默认 AppArmor 会拦截 `@cursor/sdk` 的 `cursorsandbox`。在容器里使用 Grok Build 时，将 runtime mode 设为 `Full access`，或在宿主机放行对应 AppArmor profile。
 - **BigQuery ADC**：镜像未预装重型 `gcloud` CLI；如需 BigQuery，将 `application_default_credentials.json` 挂载到容器并设置 `GOOGLE_APPLICATION_CREDENTIALS` 即可。
 - **权限边界与宿主机加固**：`ct-code` 主容器始终保持非 root、零特权、不挂 `docker.sock`；WARP Sidecar 仅授予建 TUN 隧道与 nftables 所需的 `NET_ADMIN` 和 `/dev/net/tun`（不开启 `privileged: true`）。多人共享宿主机时，建议在宿主机 `/proc` 挂载 `hidepid=2`，进一步隔离不同用户的进程命令行视图；若希望宿主机重启后自动拉起 WARP 容器，可在 `WARP_IDLE_TIMEOUT=0` 下设置 `WARP_RESTART_POLICY=unless-stopped`。
+- **内置浏览器沙箱与 `/dev/shm`**：`docker-compose.yml` 默认配置 `shm_size: "1gb"` 与 `T3CODE_SERVER_BROWSER_SANDBOX=0`（默认无特权容器无法开启 Chromium user namespace 沙箱）。如需直接 `docker run`，请附加 `--shm-size=1g` 避免 Chromium 渲染进程因 64 MB 默认 `/dev/shm` 崩溃；若在安全敏感的多租户宿主机需要启用 Chromium 内部沙箱，可为容器挂载允许 `clone(CLONE_NEWUSER)` 的自定义 seccomp profile 并将 `T3CODE_SERVER_BROWSER_SANDBOX` 设为 `1`。

@@ -163,6 +163,35 @@ export type PreviewNavStatus = typeof PreviewNavStatus.Type;
 export const PreviewRuntime = Schema.Literals(["desktop", "server"]);
 export type PreviewRuntime = typeof PreviewRuntime.Type;
 
+function isValidPreviewProxyServer(raw: string): boolean {
+  if (/[\s@/?#]/.test(raw.slice(raw.indexOf("://") + 3))) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "socks5:" && parsed.protocol !== "http:") return false;
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return false;
+  if (parsed.pathname && parsed.pathname !== "/") return false;
+  if (!parsed.port || !/^\d{1,5}$/.test(parsed.port)) return false;
+  const port = Number.parseInt(parsed.port, 10);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  const host = parsed.hostname;
+  if (!host || host === "." || host === ".." || host.includes("..")) return false;
+  return true;
+}
+
+export const PreviewProxyServer = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(256),
+  Schema.makeFilter(
+    (value) =>
+      isValidPreviewProxyServer(value) ||
+      "Proxy server must be a valid socks5://host:port or http://host:port endpoint.",
+  ),
+);
+export type PreviewProxyServer = typeof PreviewProxyServer.Type;
+
 /** Sent as a `hostSetup` message, then as the JSON reason for close code 4503 (shortened to fit 123 bytes). */
 export const PreviewStreamHostSetup = Schema.Struct({
   need: Schema.Literals(["sandbox", "libraries"]),
@@ -184,6 +213,7 @@ export const PreviewSessionSnapshot = Schema.Struct({
   zoomFactor: Schema.optional(PreviewZoomFactor),
   /** Fixed at open; Electron cannot change a webview partition after attach without losing page state. */
   profileId: Schema.optional(BrowserProfileId),
+  proxyServer: Schema.optional(PreviewProxyServer),
   runtime: Schema.optional(PreviewRuntime),
   /** The server runs this tab in headless Chromium, so the desktop streams it like other clients. */
   headless: Schema.optional(Schema.Boolean),
@@ -201,6 +231,7 @@ export const PreviewOpenInput = Schema.Struct({
   url: Schema.optional(Url),
   viewport: Schema.optional(PreviewViewportSetting),
   profileId: Schema.optional(BrowserProfileId),
+  proxyServer: Schema.optional(PreviewProxyServer),
   runtime: Schema.optional(PreviewRuntime),
   colorScheme: Schema.optional(PreviewAppearancePreference),
   zoomFactor: Schema.optional(PreviewZoomFactor),
