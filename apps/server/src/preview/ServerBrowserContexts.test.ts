@@ -287,34 +287,60 @@ describe("ServerBrowserContexts", () => {
     await pool.close();
   });
 
-  it("isolates proxied persistent contexts in separate directories and clears both on clearProfile", async () => {
+  it("reuses one persistent profile directory across proxy switches by closing the previous context first", async () => {
     const direct = makeContext();
-    const proxied = makeContext();
+    const qaProxied = makeContext();
+    const uatProxied = makeContext();
+    const closeGate = Promise.withResolvers<void>();
+    const directClosed = Promise.withResolvers<void>();
+    const origDirectClose = direct.close;
+    direct.close = vi.fn(async () => {
+      directClosed.resolve();
+      await closeGate.promise;
+      await origDirectClose();
+    });
+
     launches.persistent
       .mockResolvedValueOnce(direct as unknown as BrowserContext)
-      .mockResolvedValueOnce(proxied as unknown as BrowserContext);
-    const pool = new ServerBrowserContexts(options());
+      .mockResolvedValueOnce(qaProxied as unknown as BrowserContext)
+      .mockResolvedValueOnce(uatProxied as unknown as BrowserContext);
+    const onContextClose = vi.fn();
+    const pool = new ServerBrowserContexts({ ...options(), onContextClose });
 
     const directCtx = await pool.contextFor("ct-plugin-auth");
-    const proxiedCtx = await pool.contextFor(
-      "ct-plugin-auth",
-      undefined,
-      "socks5://127.0.0.1:1081",
-    );
-    expect(directCtx).not.toBe(proxiedCtx);
+    expect(await pool.contextFor("ct-plugin-auth")).toBe(directCtx);
+    expect(launches.persistent).toHaveBeenCalledTimes(1);
+    expect(launches.persistent.mock.calls[0]![0]).toBe("/test/profiles/ct-plugin-auth");
+
+    // Switching to a proxied context must wait until the direct context finishes closing.
+    const qaPromise = pool.contextFor("ct-plugin-auth", undefined, "socks5://127.0.0.1:1081");
+    await directClosed.promise;
+    expect(launches.persistent).toHaveBeenCalledTimes(1);
+
+    closeGate.resolve();
+    const qaCtx = await qaPromise;
+    expect(qaCtx).toBe(qaProxied);
+    expect(onContextClose).toHaveBeenCalledWith(directCtx);
     expect(launches.persistent).toHaveBeenCalledTimes(2);
-    const directDir = launches.persistent.mock.calls[0]![0];
-    const proxiedDir = launches.persistent.mock.calls[1]![0];
-    expect(directDir).toBe("/test/profiles/ct-plugin-auth");
-    expect(proxiedDir).toMatch(/^\/test\/profiles\/ct-plugin-auth--proxy-[0-9a-f]{12}$/);
+    expect(launches.persistent.mock.calls[1]![0]).toBe("/test/profiles/ct-plugin-auth");
     expect(launches.persistent.mock.calls[1]![1]).toMatchObject({
       proxy: { server: "socks5://127.0.0.1:1081" },
     });
 
-    const proxiedDirName = proxiedDir.split("/").pop()!;
+    // Switching to another proxy reuses the exact same profile directory after closing QA.
+    const uatCtx = await pool.contextFor("ct-plugin-auth", undefined, "socks5://127.0.0.1:1082");
+    expect(uatCtx).toBe(uatProxied);
+    expect(qaProxied.close).toHaveBeenCalledTimes(1);
+    expect(launches.persistent.mock.calls[2]![0]).toBe("/test/profiles/ct-plugin-auth");
+    expect(launches.persistent.mock.calls[2]![1]).toMatchObject({
+      proxy: { server: "socks5://127.0.0.1:1082" },
+    });
+
+    // clearProfile closes the active proxied context, removes base + legacy --proxy-* dirs,
+    // and blocks concurrent contextFor until deletion completes.
     launches.readdir.mockResolvedValueOnce([
       "ct-plugin-auth",
-      proxiedDirName,
+      "ct-plugin-auth--proxy-deadbeef1234",
       "other-profile",
       "ct-plugin-auth-other",
     ]);
@@ -329,7 +355,6 @@ describe("ServerBrowserContexts", () => {
     const clearing = pool.clearProfile("ct-plugin-auth");
     await rmStarted.promise;
 
-    // A concurrent proxied contextFor on the same profile must wait for clearProfile to finish.
     const nextProxied = makeContext();
     launches.persistent.mockResolvedValueOnce(nextProxied as unknown as BrowserContext);
     let reopened = false;
@@ -346,13 +371,12 @@ describe("ServerBrowserContexts", () => {
     await clearing;
     expect(await reopenPromise).toBe(nextProxied);
 
-    expect(direct.close).toHaveBeenCalledTimes(1);
-    expect(proxied.close).toHaveBeenCalledTimes(1);
+    expect(uatProxied.close).toHaveBeenCalledTimes(1);
     expect(launches.rm).toHaveBeenCalledWith("/test/profiles/ct-plugin-auth", {
       recursive: true,
       force: true,
     });
-    expect(launches.rm).toHaveBeenCalledWith(proxiedDir, {
+    expect(launches.rm).toHaveBeenCalledWith("/test/profiles/ct-plugin-auth--proxy-deadbeef1234", {
       recursive: true,
       force: true,
     });
@@ -366,5 +390,141 @@ describe("ServerBrowserContexts", () => {
     );
 
     await pool.close();
+  });
+
+  it("skips launching a superseded proxy switch when a newer proxy request arrives while closing", async () => {
+    const direct = makeContext();
+    const uatProxied = makeContext();
+    const closeGate = Promise.withResolvers<void>();
+    const directClosing = Promise.withResolvers<void>();
+    const origDirectClose = direct.close;
+    direct.close = vi.fn(async () => {
+      directClosing.resolve();
+      await closeGate.promise;
+      await origDirectClose();
+    });
+
+    launches.persistent
+      .mockResolvedValueOnce(direct as unknown as BrowserContext)
+      .mockResolvedValueOnce(uatProxied as unknown as BrowserContext);
+    const pool = new ServerBrowserContexts(options());
+
+    await pool.contextFor("ct-plugin-auth");
+    const qaPromise = pool.contextFor("ct-plugin-auth", undefined, "socks5://127.0.0.1:1081");
+    await directClosing.promise;
+    const uatPromise = pool.contextFor("ct-plugin-auth", undefined, "socks5://127.0.0.1:1082");
+
+    closeGate.resolve();
+    await expect(qaPromise).rejects.toThrow("The preview browser context was replaced.");
+    expect(await uatPromise).toBe(uatProxied);
+    // Only direct + UAT launched; superseded QA never spawned Chromium.
+    expect(launches.persistent).toHaveBeenCalledTimes(2);
+    expect(launches.persistent.mock.calls[1]![1]).toMatchObject({
+      proxy: { server: "socks5://127.0.0.1:1082" },
+    });
+
+    await pool.close();
+  });
+
+  it("restricts persistent proxy contexts to ct-plugin-auth profiles and supports switching back to direct", async () => {
+    const proxied = makeContext();
+    const direct = makeContext();
+    launches.persistent
+      .mockResolvedValueOnce(proxied as unknown as BrowserContext)
+      .mockResolvedValueOnce(direct as unknown as BrowserContext);
+    const pool = new ServerBrowserContexts(options());
+
+    await expect(pool.contextFor("default", undefined, "socks5://127.0.0.1:1081")).rejects.toThrow(
+      "restricted to dedicated plugin auth profiles",
+    );
+    expect(launches.persistent).not.toHaveBeenCalled();
+
+    expect(await pool.contextFor("ct-plugin-auth", undefined, "socks5://127.0.0.1:1081")).toBe(
+      proxied,
+    );
+    // Blank string normalizes to direct (undefined) and switches back cleanly on the same dir.
+    expect(await pool.contextFor("ct-plugin-auth", undefined, "")).toBe(direct);
+    expect(proxied.close).toHaveBeenCalledTimes(1);
+    expect(launches.persistent.mock.calls[1]![0]).toBe("/test/profiles/ct-plugin-auth");
+    expect(launches.persistent.mock.calls[1]![1]).not.toHaveProperty("proxy");
+
+    await pool.close();
+  });
+
+  it("closes an in-flight superseded persistent context before launching its replacement without firing onContextClose", async () => {
+    const first = makeContext();
+    const second = makeContext();
+    const firstLaunch = Promise.withResolvers<BrowserContext>();
+    const firstStarted = Promise.withResolvers<void>();
+    launches.persistent
+      .mockImplementationOnce(() => {
+        firstStarted.resolve();
+        return firstLaunch.promise;
+      })
+      .mockResolvedValueOnce(second as unknown as BrowserContext);
+
+    const onContextClose = vi.fn();
+    const pool = new ServerBrowserContexts({ ...options(), onContextClose });
+
+    const p1 = pool.contextFor("ct-plugin-auth");
+    await firstStarted.promise;
+    const p2 = pool.contextFor("ct-plugin-auth", undefined, "socks5://127.0.0.1:1081");
+
+    firstLaunch.resolve(first as unknown as BrowserContext);
+    await expect(p1).rejects.toThrow("The preview browser context was replaced.");
+    expect(await p2).toBe(second);
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(onContextClose).not.toHaveBeenCalledWith(first);
+
+    await pool.close();
+  });
+
+  it("closes leaked contexts on addInitScript failure and preserves clearProfile error boundaries", async () => {
+    const broken = makeContext();
+    broken.addInitScript = vi.fn(async () => {
+      throw new Error("init failed");
+    });
+    const healthy = makeContext();
+    launches.persistent
+      .mockResolvedValueOnce(broken as unknown as BrowserContext)
+      .mockResolvedValueOnce(healthy as unknown as BrowserContext);
+    const pool = new ServerBrowserContexts(options());
+
+    await expect(pool.contextFor("ct-plugin-auth")).rejects.toThrow("init failed");
+    expect(broken.close).toHaveBeenCalledTimes(1);
+
+    // Subsequent launch succeeds cleanly on the same profile.
+    expect(await pool.contextFor("ct-plugin-auth")).toBe(healthy);
+
+    // If clearProfile fails to close the running context, it must not delete the directory.
+    healthy.close = vi.fn(async () => {
+      throw new Error("still locked");
+    });
+    await expect(pool.clearProfile("ct-plugin-auth")).rejects.toThrow("still locked");
+    expect(launches.rm).not.toHaveBeenCalled();
+
+    // Non-legacy suffix like ct-plugin-auth--proxy-qa is never deleted by clearProfile.
+    const replaceable = makeContext();
+    launches.persistent.mockResolvedValueOnce(replaceable as unknown as BrowserContext);
+    await pool.contextFor("ct-plugin-auth");
+    launches.readdir.mockResolvedValueOnce([
+      "ct-plugin-auth",
+      "ct-plugin-auth--proxy-qa",
+      "ct-plugin-auth--proxy-0123456789ab",
+    ]);
+    await pool.clearProfile("ct-plugin-auth");
+    expect(launches.rm).toHaveBeenCalledWith("/test/profiles/ct-plugin-auth--proxy-0123456789ab", {
+      recursive: true,
+      force: true,
+    });
+    expect(launches.rm).not.toHaveBeenCalledWith(
+      "/test/profiles/ct-plugin-auth--proxy-qa",
+      expect.anything(),
+    );
+
+    await pool.close();
+    await expect(pool.clearProfile("ct-plugin-auth")).rejects.toThrow(
+      "The preview browser is closed.",
+    );
   });
 });

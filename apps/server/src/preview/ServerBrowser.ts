@@ -461,6 +461,7 @@ interface ServerTab {
   /** A desktop app was connected but did not take the tab, so it runs without the user's profile. */
   readonly desktopMissed: boolean;
   readonly profileId: string | undefined;
+  readonly proxyServer: string | undefined;
   readonly openerTabId: string | undefined;
 
   readonly downloads: Array<ServerDownload>;
@@ -1355,6 +1356,7 @@ const make = Effect.gen(function* () {
       desktop: desktop === null ? null : { close: desktop.close },
       desktopMissed: adopted?.desktopMissed ?? (desktopChannel.available && desktop === null),
       profileId: snapshot.profileId,
+      proxyServer: snapshot.proxyServer,
       openerTabId: adopted?.openerTabId,
       downloads: [],
       fileChooser: null,
@@ -1968,6 +1970,7 @@ const make = Effect.gen(function* () {
         ...(/^https?:/i.test(url) ? { url } : {}),
         runtime: "server",
         ...(opener.profileId === undefined ? {} : { profileId: opener.profileId }),
+        ...(opener.proxyServer === undefined ? {} : { proxyServer: opener.proxyServer }),
         colorScheme: opener.colorScheme,
         openerTabId: opener.tabId,
         ...(opener.control.agentId === null

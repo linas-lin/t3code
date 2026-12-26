@@ -1,7 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Owns Playwright resources and their idle timer outside the Effect runtime.
 import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile";
 import * as Function from "effect/Function";
-import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
@@ -18,6 +17,10 @@ const loadPlaywright = () =>
 
 const BADGE_STUB = `if (typeof WorkerNavigator === "function") for (const name of ["setAppBadge", "clearAppBadge"]) WorkerNavigator.prototype[name] = () => Promise.resolve();`;
 const PASSKEYS_SCRIPT = rawAsset("preview/passkeys.raw.js");
+const LEGACY_PROXY_DIR_SUFFIX_RE = /^--proxy-[0-9a-f]{12}$/;
+
+const isPluginAuthProfileId = (profileId: string) =>
+  profileId === "ct-plugin-auth" || profileId.startsWith("ct-plugin-auth-");
 
 interface CdpSession {
   send(method: string, params?: object): Promise<unknown>;
@@ -249,6 +252,11 @@ export const pagePainting = async (page: Page) => {
 export class ServerBrowserContexts {
   private readonly options: Options;
   private readonly contexts = new Map<string, Promise<BrowserContext>>();
+  private readonly persistentContexts = new Map<
+    string,
+    { readonly proxyServer: string | undefined; readonly pending: Promise<BrowserContext> }
+  >();
+  private readonly profileTransitions = new Map<string, Promise<void>>();
   private readonly clearing = new Map<string, Promise<void>>();
   private browser: Promise<Browser> | undefined;
   private closing: Promise<void> | undefined;
@@ -356,45 +364,144 @@ export class ServerBrowserContexts {
     await browser.close().catch(Function.constVoid);
   }
 
+  private retirePersistentContext(profileId: string, outgoing: Promise<BrowserContext>) {
+    const previous = this.profileTransitions.get(profileId);
+    const transition = (async () => {
+      await previous?.catch(Function.constVoid);
+      const context = await outgoing.catch(() => undefined);
+      await context?.close().catch(Function.constVoid);
+    })();
+    this.profileTransitions.set(profileId, transition);
+    void transition.finally(() => {
+      if (this.profileTransitions.get(profileId) === transition) {
+        this.profileTransitions.delete(profileId);
+      }
+    });
+    return transition;
+  }
+
   contextFor(
     profileId: string,
     isolationKey?: string,
     proxyServer?: string,
   ): Promise<BrowserContext> {
     if (this.closing) return Promise.reject(new Error("The preview browser is closed."));
-    const key = JSON.stringify([profileId, isolationKey ?? null, proxyServer ?? null]);
-    const cached = this.contexts.get(key);
-    if (cached) return cached;
-    const cleared =
-      (isolationKey === undefined ? this.clearing.get(profileId) : undefined)?.catch(
-        Function.constVoid,
-      ) ?? Promise.resolve();
-    const pending = cleared
+    const normalizedProxy = proxyServer?.trim() || undefined;
+    const isPersistent = isolationKey === undefined && profileId !== INCOGNITO_BROWSER_PROFILE_ID;
+    if (!isPersistent) {
+      const key = JSON.stringify([profileId, isolationKey ?? null, normalizedProxy ?? null]);
+      const cached = this.contexts.get(key);
+      if (cached) return cached;
+      const pending = this.createContext(profileId, isolationKey, normalizedProxy).then(
+        async (context) => {
+          let published = false;
+          context.on("close", () => {
+            if (this.contexts.get(key) === pending) this.contexts.delete(key);
+            if (published) this.options.onContextClose?.(context);
+          });
+          try {
+            for (const page of context.pages()) await page.close().catch(Function.constVoid);
+            if (this.closing) {
+              throw new Error("The preview browser is closed.");
+            }
+            await context.addInitScript(PASSKEYS_SCRIPT);
+            if (this.closing) {
+              throw new Error("The preview browser is closed.");
+            }
+            published = true;
+            return context;
+          } catch (cause) {
+            await context.close().catch(Function.constVoid);
+            throw cause;
+          }
+        },
+      );
+      this.contexts.set(key, pending);
+      void pending.catch(() => {
+        if (this.contexts.get(key) === pending) this.contexts.delete(key);
+      });
+      return pending;
+    }
+
+    if (normalizedProxy !== undefined && !isPluginAuthProfileId(profileId)) {
+      return Promise.reject(
+        new Error("Persistent proxy contexts are restricted to dedicated plugin auth profiles."),
+      );
+    }
+
+    const existing = this.persistentContexts.get(profileId);
+    if (existing) {
+      if (existing.proxyServer === normalizedProxy) {
+        return existing.pending;
+      }
+      // Reuse the same persistent profile directory across proxy changes so cookies/SSO
+      // stay shared: close the previous context first to flush state and release SingletonLock.
+      this.persistentContexts.delete(profileId);
+      this.retirePersistentContext(profileId, existing.pending);
+    }
+
+    const priorTransition = this.profileTransitions.get(profileId);
+    const cleared = this.clearing.get(profileId);
+    const pending: Promise<BrowserContext> = Promise.all([
+      priorTransition?.catch(Function.constVoid),
+      cleared?.catch(Function.constVoid),
+    ])
       .then(() => {
-        if (this.closing) throw new Error("The preview browser is closed.");
-        return this.createContext(profileId, isolationKey, proxyServer);
+        const assertCurrent = () => {
+          if (this.closing) throw new Error("The preview browser is closed.");
+          if (this.persistentContexts.get(profileId)?.pending !== pending) {
+            throw new Error("The preview browser context was replaced.");
+          }
+        };
+        assertCurrent();
+        return this.createContext(profileId, undefined, normalizedProxy, assertCurrent);
       })
       .then(async (context) => {
+        let published = false;
         context.on("close", () => {
-          if (this.contexts.get(key) === pending) this.contexts.delete(key);
-          this.options.onContextClose?.(context);
+          if (this.persistentContexts.get(profileId)?.pending === pending) {
+            this.persistentContexts.delete(profileId);
+          }
+          if (published) this.options.onContextClose?.(context);
         });
-        for (const page of context.pages()) await page.close().catch(Function.constVoid);
-        if (this.closing) {
+        try {
+          for (const page of context.pages()) await page.close().catch(Function.constVoid);
+          if (this.closing) {
+            throw new Error("The preview browser is closed.");
+          }
+          if (this.persistentContexts.get(profileId)?.pending !== pending) {
+            throw new Error("The preview browser context was replaced.");
+          }
+          await context.addInitScript(PASSKEYS_SCRIPT);
+          if (this.closing) {
+            throw new Error("The preview browser is closed.");
+          }
+          if (this.persistentContexts.get(profileId)?.pending !== pending) {
+            throw new Error("The preview browser context was replaced.");
+          }
+          published = true;
+          return context;
+        } catch (cause) {
           await context.close().catch(Function.constVoid);
-          throw new Error("The preview browser is closed.");
+          throw cause;
         }
-        await context.addInitScript(PASSKEYS_SCRIPT);
-        return context;
       });
-    this.contexts.set(key, pending);
+
+    this.persistentContexts.set(profileId, { proxyServer: normalizedProxy, pending });
     void pending.catch(() => {
-      if (this.contexts.get(key) === pending) this.contexts.delete(key);
+      if (this.persistentContexts.get(profileId)?.pending === pending) {
+        this.persistentContexts.delete(profileId);
+      }
     });
     return pending;
   }
 
-  private async createContext(profileId: string, isolationKey?: string, proxyServer?: string) {
+  private async createContext(
+    profileId: string,
+    isolationKey?: string,
+    proxyServer?: string,
+    beforeLaunch?: () => void,
+  ) {
     const contextOptions = {
       viewport: { width: 1280, height: 800 },
       deviceScaleFactor: 2,
@@ -403,11 +510,11 @@ export class ServerBrowserContexts {
     if (isolationKey !== undefined || profileId === INCOGNITO_BROWSER_PROFILE_ID) {
       return this.sharedContext(contextOptions);
     }
-    // Separate persistent profile directories per proxyServer so direct and proxied contexts
-    // never collide on Chromium's SingletonLock inside the same user-data-dir.
-    const directory = this.profileDirectory(profileId, proxyServer);
+    const directory = this.profileDirectory(profileId);
     await this.fs().mkdir(directory, { recursive: true });
+    beforeLaunch?.();
     const { executable, ...options } = await this.launchOptions();
+    beforeLaunch?.();
     const chromium = this.chromium();
     const context = await this.launch(executable, (executablePath) =>
       chromium.launchPersistentContext(directory, {
@@ -425,13 +532,8 @@ export class ServerBrowserContexts {
     return profileId === "." || profileId === ".." ? encoded.replaceAll(".", "%2E") : encoded;
   }
 
-  private profileDirectory(profileId: string, proxyServer?: string) {
-    const base = this.profileDirectoryBase(profileId);
-    if (!proxyServer) {
-      return NodePath.join(this.options.profilesDir, base);
-    }
-    const suffix = NodeCrypto.createHash("sha256").update(proxyServer).digest("hex").slice(0, 12);
-    return NodePath.join(this.options.profilesDir, `${base}--proxy-${suffix}`);
+  private profileDirectory(profileId: string) {
+    return NodePath.join(this.options.profilesDir, this.profileDirectoryBase(profileId));
   }
 
   async scratchPage() {
@@ -461,34 +563,30 @@ export class ServerBrowserContexts {
 
   async clearProfile(profileId: string) {
     if (profileId === INCOGNITO_BROWSER_PROFILE_ID) return;
+    if (this.closing) throw new Error("The preview browser is closed.");
     const existing = this.clearing.get(profileId);
     if (existing) return existing;
     const clearing = (async () => {
-      const matchingKeys = [...this.contexts.keys()].filter((k) => {
-        try {
-          const parsed = JSON.parse(k) as [string, string | null, string | null];
-          return parsed[0] === profileId && parsed[1] === null;
-        } catch {
-          return false;
-        }
-      });
-      for (const matchKey of matchingKeys) {
-        const pending = this.contexts.get(matchKey);
-        if (pending) {
-          this.contexts.delete(matchKey);
-          const context = await pending.catch(() => undefined);
-          await context?.close();
-        }
+      const persistent = this.persistentContexts.get(profileId);
+      if (persistent) {
+        this.persistentContexts.delete(profileId);
+      }
+      await this.profileTransitions.get(profileId)?.catch(Function.constVoid);
+      if (persistent) {
+        const context = await persistent.pending.catch(() => undefined);
+        await context?.close();
       }
       const fs = this.fs();
       const base = this.profileDirectoryBase(profileId);
       const targets = new Set<string>([NodePath.join(this.options.profilesDir, base)]);
-      const proxyPrefix = `${base}--proxy-`;
       if (fs.readdir) {
         const entries = await fs.readdir(this.options.profilesDir).catch(() => [] as string[]);
         for (const entry of entries) {
           const name = String(entry);
-          if (name === base || name.startsWith(proxyPrefix)) {
+          if (
+            name === base ||
+            (name.startsWith(base) && LEGACY_PROXY_DIR_SUFFIX_RE.test(name.slice(base.length)))
+          ) {
             targets.add(NodePath.join(this.options.profilesDir, name));
           }
         }
@@ -512,12 +610,19 @@ export class ServerBrowserContexts {
 
   private async dispose() {
     clearTimeout(this.idleTimer);
+    const clearings = [...this.clearing.values()];
+    const transitions = [...this.profileTransitions.values()];
+    const persistents = [...this.persistentContexts.values()];
+    const shared = [...this.contexts.values()];
+    this.persistentContexts.clear();
+    this.contexts.clear();
     await Promise.allSettled([
-      ...this.clearing.values(),
-      ...[...this.contexts.values()].map(async (pending) => (await pending).close()),
+      ...clearings,
+      ...transitions,
+      ...persistents.map(async ({ pending }) => (await pending).close()),
+      ...shared.map(async (pending) => (await pending).close()),
     ]);
     const browser = await this.browser?.catch(() => undefined);
     await browser?.close().catch(Function.constVoid);
-    this.contexts.clear();
   }
 }
