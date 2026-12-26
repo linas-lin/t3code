@@ -527,4 +527,258 @@ describe("ServerBrowserContexts", () => {
       "The preview browser is closed.",
     );
   });
+
+  it("carries session cookies in memory across ct-plugin-auth proxy switches without persisting or leaking past clearProfile", async () => {
+    const direct = Object.assign(makeContext(), {
+      cookies: vi.fn(async () => [
+        {
+          name: "ESTSAUTH",
+          value: "session-token-1",
+          domain: ".login.microsoftonline.com",
+          path: "/",
+          expires: -1,
+          httpOnly: true,
+          secure: true,
+          sameSite: "None" as const,
+        },
+        {
+          name: "ESTSAUTHPERSISTENT",
+          value: "persistent-token",
+          domain: ".login.microsoftonline.com",
+          path: "/",
+          expires: 1_900_000_000,
+          httpOnly: true,
+          secure: true,
+          sameSite: "None" as const,
+        },
+      ]),
+      addCookies: vi.fn(async () => {}),
+    });
+    const qaProxied = Object.assign(makeContext(), {
+      cookies: vi.fn(async () => [
+        {
+          name: "ESTSAUTH",
+          value: "session-token-rotated",
+          domain: ".login.microsoftonline.com",
+          path: "/",
+          expires: -1,
+          httpOnly: true,
+          secure: true,
+          sameSite: "None" as const,
+        },
+      ]),
+      addCookies: vi.fn(async () => {}),
+    });
+    const uatProxied = Object.assign(makeContext(), {
+      cookies: vi.fn(async () => []),
+      addCookies: vi.fn(async () => {}),
+    });
+    const afterClear = Object.assign(makeContext(), {
+      cookies: vi.fn(async () => []),
+      addCookies: vi.fn(async () => {}),
+    });
+
+    launches.persistent
+      .mockResolvedValueOnce(direct as unknown as BrowserContext)
+      .mockResolvedValueOnce(qaProxied as unknown as BrowserContext)
+      .mockResolvedValueOnce(uatProxied as unknown as BrowserContext)
+      .mockResolvedValueOnce(afterClear as unknown as BrowserContext);
+
+    const pool = new ServerBrowserContexts(options());
+
+    // 1. Direct -> QA proxy carries only session cookies (expires === -1), not persistent ones.
+    await pool.contextFor("ct-plugin-auth");
+    await pool.contextFor("ct-plugin-auth", undefined, "socks5://127.0.0.1:1081");
+    expect(direct.cookies).toHaveBeenCalledTimes(1);
+    expect(direct.close).toHaveBeenCalledTimes(1);
+    expect(qaProxied.addCookies).toHaveBeenCalledExactlyOnceWith([
+      {
+        name: "ESTSAUTH",
+        value: "session-token-1",
+        domain: ".login.microsoftonline.com",
+        path: "/",
+        expires: -1,
+        httpOnly: true,
+        secure: true,
+        sameSite: "None",
+      },
+    ]);
+
+    // 2. QA proxy -> UAT proxy carries rotated session cookie.
+    await pool.contextFor("ct-plugin-auth", undefined, "socks5://127.0.0.1:1082");
+    expect(uatProxied.addCookies).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ name: "ESTSAUTH", value: "session-token-rotated" }),
+    ]);
+
+    // 3. clearProfile wipes carried session cookies so reopening starts clean.
+    await pool.clearProfile("ct-plugin-auth");
+    await pool.contextFor("ct-plugin-auth");
+    expect(afterClear.addCookies).not.toHaveBeenCalled();
+
+    await pool.close();
+  });
+
+  it("preserves carried session cookies across rapid A -> B -> C proxy switches when B is superseded before publishing", async () => {
+    const ctxA = Object.assign(makeContext(), {
+      cookies: vi.fn(async () => [
+        {
+          name: "ESTSAUTH",
+          value: "from-A",
+          domain: ".login.microsoftonline.com",
+          path: "/",
+          expires: -1,
+          httpOnly: true,
+          secure: true,
+          sameSite: "None" as const,
+        },
+      ]),
+      addCookies: vi.fn(async () => {}),
+    });
+    const ctxB = Object.assign(makeContext(), {
+      cookies: vi.fn(async () => []),
+      addCookies: vi.fn(async () => {}),
+    });
+    const ctxC = Object.assign(makeContext(), {
+      cookies: vi.fn(async () => []),
+      addCookies: vi.fn(async () => {}),
+    });
+
+    const launchB = Promise.withResolvers<BrowserContext>();
+    const bStarted = Promise.withResolvers<void>();
+    launches.persistent
+      .mockResolvedValueOnce(ctxA as unknown as BrowserContext)
+      .mockImplementationOnce(() => {
+        bStarted.resolve();
+        return launchB.promise;
+      })
+      .mockResolvedValueOnce(ctxC as unknown as BrowserContext);
+
+    const pool = new ServerBrowserContexts(options());
+    await pool.contextFor("ct-plugin-auth");
+
+    const pB = pool.contextFor("ct-plugin-auth", undefined, "socks5://127.0.0.1:1081");
+    await bStarted.promise;
+    const pC = pool.contextFor("ct-plugin-auth", undefined, "socks5://127.0.0.1:1082");
+
+    launchB.resolve(ctxB as unknown as BrowserContext);
+    await expect(pB).rejects.toThrow("The preview browser context was replaced.");
+    expect(await pC).toBe(ctxC);
+    expect(ctxC.addCookies).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ name: "ESTSAUTH", value: "from-A" }),
+    ]);
+
+    await pool.close();
+  });
+
+  it("preserves CHIPS partitionKey, ignores expires=0, falls back per-cookie on batch error, and does not resurrect cookies after sign-out or concurrent clearProfile", async () => {
+    const cookiesReadGate = Promise.withResolvers<void>();
+    const ctx1 = Object.assign(makeContext(), {
+      cookies: vi.fn(async () => [
+        {
+          name: "ESTSAUTH",
+          value: "valid-session",
+          domain: ".login.microsoftonline.com",
+          path: "/",
+          expires: -1,
+          httpOnly: true,
+          secure: true,
+          sameSite: "None" as const,
+        },
+        {
+          name: "CHIPS_SESS",
+          value: "partitioned",
+          domain: ".example.com",
+          path: "/",
+          expires: -1,
+          httpOnly: true,
+          secure: true,
+          sameSite: "None" as const,
+          partitionKey: "https://app.example.com",
+          _crHasCrossSiteAncestor: true,
+        },
+        {
+          name: "EXPIRED_ZERO",
+          value: "should-skip",
+          domain: ".example.com",
+          path: "/",
+          expires: 0,
+          httpOnly: false,
+          secure: true,
+          sameSite: "Lax" as const,
+        },
+      ]),
+      addCookies: vi.fn(async () => {}),
+    });
+    const ctx2 = Object.assign(makeContext(), {
+      cookies: vi.fn(async () => []), // User signed out -> no session cookies remain
+      addCookies: vi.fn(async (batch: ReadonlyArray<{ name: string }>) => {
+        if (batch.length > 1) throw new Error("batch rejected");
+      }),
+    });
+    const ctx3 = Object.assign(makeContext(), {
+      cookies: vi.fn(async () => {
+        await cookiesReadGate.promise;
+        return [
+          {
+            name: "ESTSAUTH",
+            value: "stale-during-clear",
+            domain: ".login.microsoftonline.com",
+            path: "/",
+            expires: -1,
+            httpOnly: true,
+            secure: true,
+            sameSite: "None" as const,
+          },
+        ];
+      }),
+      addCookies: vi.fn(async () => {}),
+    });
+    const ctx4 = Object.assign(makeContext(), {
+      cookies: vi.fn(async () => []),
+      addCookies: vi.fn(async () => {}),
+    });
+
+    launches.persistent
+      .mockResolvedValueOnce(ctx1 as unknown as BrowserContext)
+      .mockResolvedValueOnce(ctx2 as unknown as BrowserContext)
+      .mockResolvedValueOnce(ctx3 as unknown as BrowserContext)
+      .mockResolvedValueOnce(ctx4 as unknown as BrowserContext);
+
+    const pool = new ServerBrowserContexts(options());
+
+    // 1. Batch addCookies failure falls back per-cookie, keeps partitionKey, and skips expires=0.
+    await pool.contextFor("ct-plugin-auth");
+    await pool.contextFor("ct-plugin-auth", undefined, "socks5://127.0.0.1:1081");
+    expect(ctx2.addCookies).toHaveBeenCalledTimes(3);
+    expect(ctx2.addCookies).toHaveBeenNthCalledWith(2, [
+      expect.objectContaining({ name: "ESTSAUTH", value: "valid-session", expires: -1 }),
+    ]);
+    expect(ctx2.addCookies).toHaveBeenNthCalledWith(3, [
+      expect.objectContaining({
+        name: "CHIPS_SESS",
+        partitionKey: "https://app.example.com",
+        _crHasCrossSiteAncestor: true,
+      }),
+    ]);
+
+    // 2. Signed-out ctx2 (empty cookies) -> switching to ctx3 does not resurrect ctx1 cookies.
+    await pool.contextFor("ct-plugin-auth", undefined, "socks5://127.0.0.1:1082");
+    expect(ctx3.addCookies).not.toHaveBeenCalled();
+
+    // 3. clearProfile racing with slow ctx3.cookies() during proxy switch must not write cookies back.
+    const switchPromise = pool.contextFor("ct-plugin-auth");
+    const clearPromise = pool.clearProfile("ct-plugin-auth");
+    cookiesReadGate.resolve();
+    await Promise.allSettled([switchPromise, clearPromise]);
+
+    const afterClearCtx = Object.assign(makeContext(), {
+      cookies: vi.fn(async () => []),
+      addCookies: vi.fn(async () => {}),
+    });
+    launches.persistent.mockResolvedValueOnce(afterClearCtx as unknown as BrowserContext);
+    await pool.contextFor("ct-plugin-auth");
+    expect(afterClearCtx.addCookies).not.toHaveBeenCalled();
+
+    await pool.close();
+  });
 });

@@ -19,6 +19,65 @@ const BADGE_STUB = `if (typeof WorkerNavigator === "function") for (const name o
 const PASSKEYS_SCRIPT = rawAsset("preview/passkeys.raw.js");
 const LEGACY_PROXY_DIR_SUFFIX_RE = /^--proxy-[0-9a-f]{12}$/;
 
+const COOKIE_CARRYOVER_TIMEOUT_MS = 2_500;
+
+type PlaywrightCookie = Awaited<ReturnType<BrowserContext["cookies"]>>[number] & {
+  readonly partitionKey?: string;
+  readonly _crHasCrossSiteAncestor?: boolean;
+};
+
+type CarriedSessionCookie = Parameters<BrowserContext["addCookies"]>[0][number] & {
+  readonly partitionKey?: string;
+  readonly _crHasCrossSiteAncestor?: boolean;
+};
+
+function extractSessionCookies(cookies: ReadonlyArray<PlaywrightCookie>): CarriedSessionCookie[] {
+  const result: CarriedSessionCookie[] = [];
+  for (const cookie of cookies) {
+    // Chromium CDP marks session cookies strictly with expires === -1. Persistent cookies (expires > 0)
+    // are flushed to SQLite on close, and expires === 0 / non-numeric entries are expired or invalid.
+    if (cookie.expires !== -1) continue;
+    if (!cookie.name || !cookie.domain) continue;
+    result.push({
+      name: cookie.name,
+      value: cookie.value,
+      domain: cookie.domain,
+      path: cookie.path || "/",
+      expires: -1,
+      httpOnly: Boolean(cookie.httpOnly),
+      secure: Boolean(cookie.secure),
+      ...(cookie.sameSite ? { sameSite: cookie.sameSite } : {}),
+      ...(typeof cookie.partitionKey === "string" && cookie.partitionKey.length > 0
+        ? { partitionKey: cookie.partitionKey }
+        : {}),
+      ...(typeof cookie._crHasCrossSiteAncestor === "boolean"
+        ? { _crHasCrossSiteAncestor: cookie._crHasCrossSiteAncestor }
+        : {}),
+    });
+  }
+  return result;
+}
+
+async function readContextCookiesWithTimeout(
+  context: BrowserContext,
+  timeoutMs = COOKIE_CARRYOVER_TIMEOUT_MS,
+): Promise<ReadonlyArray<PlaywrightCookie> | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(() => context.cookies()),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 const isPluginAuthProfileId = (profileId: string) =>
   profileId === "ct-plugin-auth" || profileId.startsWith("ct-plugin-auth-");
 
@@ -256,6 +315,8 @@ export class ServerBrowserContexts {
     string,
     { readonly proxyServer: string | undefined; readonly pending: Promise<BrowserContext> }
   >();
+  private readonly publishedPersistentContexts = new WeakSet<BrowserContext>();
+  private readonly carriedSessionCookies = new Map<string, ReadonlyArray<CarriedSessionCookie>>();
   private readonly profileTransitions = new Map<string, Promise<void>>();
   private readonly clearing = new Map<string, Promise<void>>();
   private browser: Promise<Browser> | undefined;
@@ -364,20 +425,63 @@ export class ServerBrowserContexts {
     await browser.close().catch(Function.constVoid);
   }
 
-  private retirePersistentContext(profileId: string, outgoing: Promise<BrowserContext>) {
+  private retirePersistentContext(
+    profileId: string,
+    outgoing: Promise<BrowserContext>,
+    { carrySessionCookies = false }: { readonly carrySessionCookies?: boolean } = {},
+  ) {
     const previous = this.profileTransitions.get(profileId);
     const transition = (async () => {
       await previous?.catch(Function.constVoid);
       const context = await outgoing.catch(() => undefined);
+      if (
+        context &&
+        carrySessionCookies &&
+        this.publishedPersistentContexts.has(context) &&
+        !this.closing &&
+        !this.clearing.has(profileId) &&
+        typeof context.cookies === "function"
+      ) {
+        const allCookies = await readContextCookiesWithTimeout(context);
+        if (allCookies !== null && !this.closing && !this.clearing.has(profileId)) {
+          const sessionCookies = extractSessionCookies(allCookies);
+          if (sessionCookies.length > 0) {
+            this.carriedSessionCookies.set(profileId, sessionCookies);
+          } else {
+            this.carriedSessionCookies.delete(profileId);
+          }
+        }
+      }
       await context?.close().catch(Function.constVoid);
     })();
     this.profileTransitions.set(profileId, transition);
-    void transition.finally(() => {
+    const cleanupTransition = () => {
       if (this.profileTransitions.get(profileId) === transition) {
         this.profileTransitions.delete(profileId);
       }
-    });
+    };
+    void transition.then(cleanupTransition, cleanupTransition);
     return transition;
+  }
+
+  private async restoreSessionCookies(
+    profileId: string,
+    context: BrowserContext,
+    isCurrent: () => boolean,
+  ) {
+    const cookies = this.carriedSessionCookies.get(profileId);
+    if (!cookies || cookies.length === 0 || typeof context.addCookies !== "function") {
+      return;
+    }
+    try {
+      await context.addCookies([...cookies]);
+    } catch {
+      // Fall back to best-effort per-cookie restore so one malformed cookie never blocks SSO reuse.
+      for (const cookie of cookies) {
+        if (!isCurrent()) return;
+        await context.addCookies([cookie]).catch(Function.constVoid);
+      }
+    }
   }
 
   contextFor(
@@ -435,9 +539,11 @@ export class ServerBrowserContexts {
         return existing.pending;
       }
       // Reuse the same persistent profile directory across proxy changes so cookies/SSO
-      // stay shared: close the previous context first to flush state and release SingletonLock.
+      // stay shared: carry session cookies in memory before closing the previous context.
       this.persistentContexts.delete(profileId);
-      this.retirePersistentContext(profileId, existing.pending);
+      this.retirePersistentContext(profileId, existing.pending, {
+        carrySessionCookies: isPluginAuthProfileId(profileId),
+      });
     }
 
     const priorTransition = this.profileTransitions.get(profileId);
@@ -479,6 +585,19 @@ export class ServerBrowserContexts {
           if (this.persistentContexts.get(profileId)?.pending !== pending) {
             throw new Error("The preview browser context was replaced.");
           }
+          if (isPluginAuthProfileId(profileId)) {
+            const isCurrent = () =>
+              !this.closing && this.persistentContexts.get(profileId)?.pending === pending;
+            await this.restoreSessionCookies(profileId, context, isCurrent);
+            if (this.closing) {
+              throw new Error("The preview browser is closed.");
+            }
+            if (this.persistentContexts.get(profileId)?.pending !== pending) {
+              throw new Error("The preview browser context was replaced.");
+            }
+            this.carriedSessionCookies.delete(profileId);
+          }
+          this.publishedPersistentContexts.add(context);
           published = true;
           return context;
         } catch (cause) {
@@ -567,6 +686,7 @@ export class ServerBrowserContexts {
     const existing = this.clearing.get(profileId);
     if (existing) return existing;
     const clearing = (async () => {
+      this.carriedSessionCookies.delete(profileId);
       const persistent = this.persistentContexts.get(profileId);
       if (persistent) {
         this.persistentContexts.delete(profileId);
@@ -614,6 +734,7 @@ export class ServerBrowserContexts {
     const transitions = [...this.profileTransitions.values()];
     const persistents = [...this.persistentContexts.values()];
     const shared = [...this.contexts.values()];
+    this.carriedSessionCookies.clear();
     this.persistentContexts.clear();
     this.contexts.clear();
     await Promise.allSettled([
