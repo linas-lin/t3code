@@ -46,6 +46,8 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import { resolveAndApplyThreadGroup } from "../ctThreadGroups.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ServerBrowser from "../preview/ServerBrowser.ts";
+import { validateSilentAuthInput } from "../preview/SilentAuthBrowser.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -681,6 +683,7 @@ export const layer = Layer.unwrap(
     const pathService = yield* Path.Path;
     const managedFolders = yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders);
     const textGeneration = yield* Effect.serviceOption(TextGeneration.TextGeneration);
+    const serverBrowserOption = yield* Effect.serviceOption(ServerBrowser.ServerBrowser);
     const sandboxStoreOption = yield* Effect.serviceOption(PluginThreadSandboxStore);
     const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
     const localRateTableReader = createLocalCachedRateTableReader(
@@ -2914,6 +2917,51 @@ export const layer = Layer.unwrap(
       ),
     );
 
+    const authBrowserRunRoute = HttpRouter.add(
+      "POST",
+      `${ROUTE_PREFIX}/auth-browser/run`,
+      Effect.gen(function* () {
+        const auth = yield* authenticateHostCallback().pipe(Effect.result);
+        if (auth._tag === "Failure") {
+          return pluginErrorResponse(auth.failure);
+        }
+        if (Option.isNone(serverBrowserOption)) {
+          return jsonNoStore(
+            {
+              error: "Host server browser is unavailable on this environment.",
+              code: "auth_browser_unavailable",
+            },
+            501,
+          );
+        }
+
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
+        if (body === null || typeof body !== "object" || Array.isArray(body)) {
+          return jsonNoStore(
+            { error: "Expected a JSON object body.", code: "invalid_request" },
+            400,
+          );
+        }
+        const validated = validateSilentAuthInput(body);
+        if (!validated.ok) {
+          return jsonNoStore({ error: validated.error, code: "invalid_request" }, 400);
+        }
+
+        const result = yield* serverBrowserOption.value.runSilentAuth(validated.value);
+        if (result.reason === "browser_unavailable") {
+          return jsonNoStore(
+            {
+              error: "Host server browser failed to launch on this environment.",
+              code: "auth_browser_unavailable",
+            },
+            501,
+          );
+        }
+        return jsonNoStore(result, 200);
+      }),
+    );
+
     return Layer.mergeAll(
       projectsRoute,
       providersRoute,
@@ -2929,6 +2977,7 @@ export const layer = Layer.unwrap(
       getRunUsageByMessageRoute,
       getRunUsageRoute,
       textGenerationRoute,
+      authBrowserRunRoute,
     );
   }),
 );

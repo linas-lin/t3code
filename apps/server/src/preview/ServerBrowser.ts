@@ -104,6 +104,11 @@ import {
   presentAsChrome,
   ServerBrowserContexts,
 } from "./ServerBrowserContexts.ts";
+import {
+  runSilentAuthBrowserSession,
+  type SilentAuthBrowserResult,
+  type ValidatedSilentAuthInput,
+} from "./SilentAuthBrowser.ts";
 import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 import { installPdfDocumentNavigation, isPdfAssetUrl } from "./PdfDocumentNavigation.ts";
 import { rawAsset } from "../rawAsset.ts";
@@ -433,6 +438,10 @@ export class ServerBrowser extends Context.Service<
       input: PreviewReadAuthCookiesInput,
     ) => Effect.Effect<PreviewReadAuthCookiesResult, PreviewError>;
 
+    readonly runSilentAuth: (
+      input: ValidatedSilentAuthInput,
+    ) => Effect.Effect<SilentAuthBrowserResult>;
+
     readonly profileReporter: Effect.Effect<ProfileReporter, never, Scope.Scope>;
   }
 >()("t3/preview/ServerBrowser") {}
@@ -736,8 +745,24 @@ const make = Effect.gen(function* () {
   const tabs = new Map<string, ServerTab>();
   const pendingTabs = new Map<
     string,
-    { readonly agentId: string | null; promise?: Promise<ServerTab> }
+    {
+      readonly agentId: string | null;
+      readonly profileId?: string | undefined;
+      promise?: Promise<ServerTab>;
+    }
   >();
+  const silentAuthLocks = new Map<string, Semaphore.Semaphore>();
+  const silentAuthLockFor = (profileId: string) => {
+    let lock = silentAuthLocks.get(profileId);
+    if (!lock) {
+      lock = Semaphore.makeUnsafe(1);
+      silentAuthLocks.set(profileId, lock);
+    }
+    return lock;
+  };
+  const hasInteractiveProfileTab = (profileId: string) =>
+    [...tabs.values()].some((tab) => !tab.closing && (tab.profileId ?? "default") === profileId) ||
+    [...pendingTabs.values()].some((entry) => (entry.profileId ?? "default") === profileId);
 
   const closedPendingTabs = new Set<string>();
   const adoptedPages = new Map<
@@ -824,7 +849,11 @@ const make = Effect.gen(function* () {
       closedPendingTabs.delete(key);
     });
     // Reserved before the dead page leaves, so a lookup in between waits for its replacement.
-    pendingTabs.set(key, { agentId: tab.control.agentId, promise: reopening });
+    pendingTabs.set(key, {
+      agentId: tab.control.agentId,
+      profileId: tab.profileId,
+      promise: reopening,
+    });
     await reopening.catch(Function.constVoid);
   };
 
@@ -2119,7 +2148,11 @@ const make = Effect.gen(function* () {
         pendingTabs.delete(key);
         closedPendingTabs.delete(key);
       });
-    pendingTabs.set(key, { agentId: snapshot.automationOwner ?? null, promise: opening });
+    pendingTabs.set(key, {
+      agentId: snapshot.automationOwner ?? null,
+      profileId: snapshot.profileId,
+      promise: opening,
+    });
     return opening;
   };
 
@@ -4569,10 +4602,39 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const runSilentAuth = Effect.fn("ServerBrowser.runSilentAuth")(function* (
+    input: ValidatedSilentAuthInput,
+  ) {
+    return yield* silentAuthLockFor(input.profileId).withPermits(1)(
+      Effect.gen(function* () {
+        // Never interrupt or retire a persistent context while an interactive tab is using the same profile.
+        if (hasInteractiveProfileTab(input.profileId)) {
+          return {
+            status: "needs_interaction" as const,
+            reason: "interactive_session_active" as const,
+            actionsTaken: [],
+            elapsedMs: 0,
+          };
+        }
+        return yield* Effect.promise((signal) =>
+          runSilentAuthBrowserSession({
+            contexts,
+            host,
+            input,
+            signal,
+            grantPermissions: contextsProvider.grantPreviewPermissions,
+            presentChrome: contextsProvider.presentAsChrome,
+          }),
+        );
+      }),
+    );
+  });
+
   return ServerBrowser.of({
     attachViewer,
     clearProfile,
     readAuthCookies,
+    runSilentAuth,
     profileReporter,
     openDownload,
     answerFileChooser,

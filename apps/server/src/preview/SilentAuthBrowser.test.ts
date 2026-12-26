@@ -1,0 +1,416 @@
+import { describe, expect, it, vi } from "vite-plus/test";
+import type { BrowserContext } from "playwright-core";
+
+import {
+  inspectAndActOnAuthPage,
+  runSilentAuthBrowserSession,
+  validateSilentAuthInput,
+} from "./SilentAuthBrowser.ts";
+
+function makeElement(spec: {
+  readonly tagName?: string;
+  readonly type?: string;
+  readonly id?: string;
+  readonly name?: string;
+  readonly value?: string;
+  readonly innerText?: string;
+  readonly testId?: string;
+  readonly hidden?: boolean;
+  readonly disabled?: boolean;
+  readonly onClick?: () => void;
+}) {
+  return {
+    tagName: spec.tagName ?? "BUTTON",
+    type: spec.type,
+    id: spec.id,
+    name: spec.name,
+    value: spec.value,
+    innerText: spec.innerText,
+    textContent: spec.innerText,
+    hidden: spec.hidden ?? false,
+    disabled: spec.disabled ?? false,
+    getAttribute: (attr: string) => (attr === "data-test-id" ? (spec.testId ?? null) : null),
+    getBoundingClientRect: () => ({ width: 100, height: 32 }),
+    click: spec.onClick ?? vi.fn(),
+  };
+}
+
+describe("validateSilentAuthInput", () => {
+  it("validates URL, runtime types, proxyServer, profileId namespace, and expectedHost", () => {
+    expect(validateSilentAuthInput(null).ok).toBe(false);
+    expect(validateSilentAuthInput([]).ok).toBe(false);
+    expect(validateSilentAuthInput({ url: "file:///etc/passwd" }).ok).toBe(false);
+    expect(validateSilentAuthInput({ url: "http://evil.com/auth" }).ok).toBe(false);
+    expect(validateSilentAuthInput({ url: "http://localhost:8080/callback" }).ok).toBe(true);
+    expect(validateSilentAuthInput({ url: "https://user:pass@kibana.example.com" }).ok).toBe(false);
+    expect(
+      validateSilentAuthInput({
+        url: "https://kibana.example.com/cdn-cgi/access/cli?token=abc",
+        profileId: 123,
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateSilentAuthInput({
+        url: "https://kibana.example.com/cdn-cgi/access/cli?token=abc",
+        proxyServer: null,
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateSilentAuthInput({
+        url: "https://kibana.example.com/cdn-cgi/access/cli?token=abc",
+        expectedHost: ["kibana.example.com"],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateSilentAuthInput({
+        url: "https://kibana.example.com/cdn-cgi/access/cli?token=abc",
+        autoClick: "unknown",
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateSilentAuthInput({
+        url: "https://kibana.example.com/cdn-cgi/access/cli?token=abc",
+        profileId: "default",
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateSilentAuthInput({
+        url: "https://kibana.example.com/cdn-cgi/access/cli?token=abc",
+        proxyServer: "socks5://127.0.0.1:99999",
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateSilentAuthInput({
+        url: "https://kibana.example.com/cdn-cgi/access/cli?token=abc",
+        autoClick: "cloudflare-access",
+        expectedHost: "other.example.com",
+      }).ok,
+    ).toBe(false);
+
+    const valid = validateSilentAuthInput({
+      url: "https://kibana-qa.example.com/cdn-cgi/access/cli?token=abc",
+      proxyServer: "socks5://127.0.0.1:1081",
+      autoClick: "cloudflare-access",
+      expectedHost: "kibana-qa.example.com",
+      silentTimeoutMs: 120_000,
+    });
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.value.profileId).toBe("ct-plugin-auth");
+      expect(valid.value.silentTimeoutMs).toBe(45_000);
+    }
+    const lowClamp = validateSilentAuthInput({
+      url: "https://kibana-qa.example.com",
+      silentTimeoutMs: 100,
+    });
+    expect(lowClamp.ok && lowClamp.value.silentTimeoutMs).toBe(3_000);
+  });
+});
+
+describe("inspectAndActOnAuthPage", () => {
+  const allowAll = {
+    autoClick: "cloudflare-access" as const,
+    expectedHost: "kibana-qa.example.com",
+    allowAzureAccountClick: true,
+    allowAzureKmsiClick: true,
+    allowCfIdpClick: true,
+    allowCfApproveClick: true,
+  };
+
+  it("clicks Cloudflare Access Approve only when exact expectedHost matches and rejects spoofed hosts", () => {
+    const click = vi.fn();
+    const approveBtn = makeElement({ innerText: "Approve", onClick: click });
+    const matched = inspectAndActOnAuthPage(allowAll, {
+      location: {
+        protocol: "https:",
+        hostname: "wonder.cloudflareaccess.com",
+        pathname: "/cdn-cgi/access/cli",
+      },
+      document: {
+        body: { innerText: "Access requested for kibana-qa.example.com" },
+        querySelectorAll: () => [approveBtn],
+      },
+    });
+    expect(matched).toEqual({ kind: "clicked", action: "clicked:approve" });
+    expect(click).toHaveBeenCalledTimes(1);
+
+    for (const spoofed of [
+      "Access requested for sub.kibana-qa.example.com",
+      "Access requested for kibana-qa.example.com.evil.com",
+      "Access requested for kibana-prod.example.com",
+    ]) {
+      const spoofClick = vi.fn();
+      const res = inspectAndActOnAuthPage(allowAll, {
+        location: {
+          protocol: "https:",
+          hostname: "wonder.cloudflareaccess.com",
+          pathname: "/cdn-cgi/access/cli",
+        },
+        document: {
+          body: { innerText: spoofed },
+          querySelectorAll: () => [makeElement({ innerText: "Approve", onClick: spoofClick })],
+        },
+      });
+      expect(res).toEqual({ kind: "noop" });
+      expect(spoofClick).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses clicks on non-allowlisted domains, non-HTTPS, or autoClick=none", () => {
+    const click = vi.fn();
+    expect(
+      inspectAndActOnAuthPage(allowAll, {
+        location: { protocol: "https:", hostname: "evil.example.com", pathname: "/login" },
+        document: {
+          body: { innerText: "Access requested for kibana-qa.example.com" },
+          querySelectorAll: () => [makeElement({ innerText: "Approve", onClick: click })],
+        },
+      }),
+    ).toEqual({ kind: "noop" });
+    expect(
+      inspectAndActOnAuthPage(
+        { ...allowAll, autoClick: "none" },
+        {
+          location: {
+            protocol: "https:",
+            hostname: "wonder.cloudflareaccess.com",
+            pathname: "/cdn-cgi/access/cli",
+          },
+          document: {
+            body: { innerText: "Access requested for kibana-qa.example.com" },
+            querySelectorAll: () => [makeElement({ innerText: "Approve", onClick: click })],
+          },
+        },
+      ),
+    ).toEqual({ kind: "noop" });
+    expect(click).not.toHaveBeenCalled();
+  });
+
+  it("clicks Azure AD button on Cloudflare Access sign-in chooser and detects success page", () => {
+    const click = vi.fn();
+    const res = inspectAndActOnAuthPage(allowAll, {
+      location: { protocol: "https:", hostname: "wonder.cloudflareaccess.com", pathname: "/login" },
+      document: {
+        body: { innerText: "Sign in with your identity provider" },
+        querySelectorAll: () => [makeElement({ innerText: "Azure AD", onClick: click })],
+      },
+    });
+    expect(res).toEqual({ kind: "clicked", action: "clicked:azure-ad" });
+    expect(click).toHaveBeenCalledTimes(1);
+
+    const done = inspectAndActOnAuthPage(allowAll, {
+      location: {
+        protocol: "https:",
+        hostname: "kibana-qa.example.com",
+        pathname: "/cdn-cgi/access/cli",
+      },
+      document: {
+        body: { innerText: "You have successfully authenticated. You may close this window." },
+        querySelectorAll: () => [],
+      },
+    });
+    expect(done).toEqual({ kind: "completed", reason: "access_approved" });
+  });
+
+  it("stops immediately on Microsoft password, email prompt, MFA, consent, or multiple-account screens", () => {
+    const msLoc = {
+      protocol: "https:",
+      hostname: "login.microsoftonline.com",
+      pathname: "/common/oauth2",
+    };
+    expect(
+      inspectAndActOnAuthPage(allowAll, {
+        location: msLoc,
+        document: {
+          body: { innerText: "Enter password" },
+          querySelectorAll: (sel) =>
+            sel === "input" ? [makeElement({ tagName: "INPUT", type: "password" })] : [],
+        },
+      }),
+    ).toEqual({ kind: "needs_interaction", reason: "password_required" });
+
+    expect(
+      inspectAndActOnAuthPage(allowAll, {
+        location: msLoc,
+        document: {
+          body: { innerText: "Sign in" },
+          querySelectorAll: (sel) =>
+            sel === "input"
+              ? [makeElement({ tagName: "INPUT", type: "email", name: "loginfmt" })]
+              : [],
+        },
+      }),
+    ).toEqual({ kind: "needs_interaction", reason: "password_required" });
+
+    expect(
+      inspectAndActOnAuthPage(allowAll, {
+        location: msLoc,
+        document: {
+          body: { innerText: "Approve sign in request in your Authenticator app" },
+          querySelectorAll: () => [],
+        },
+      }),
+    ).toEqual({ kind: "needs_interaction", reason: "mfa_required" });
+
+    expect(
+      inspectAndActOnAuthPage(allowAll, {
+        location: msLoc,
+        document: {
+          body: { innerText: "Permissions requested by app" },
+          querySelectorAll: () => [],
+        },
+      }),
+    ).toEqual({ kind: "needs_interaction", reason: "consent_required" });
+
+    expect(
+      inspectAndActOnAuthPage(allowAll, {
+        location: msLoc,
+        document: {
+          body: { innerText: "Pick an account" },
+          querySelectorAll: (sel) =>
+            sel.includes("tilesHolder")
+              ? [
+                  makeElement({ innerText: "alice@wonder.com" }),
+                  makeElement({ innerText: "bob@wonder.com" }),
+                ]
+              : [],
+        },
+      }),
+    ).toEqual({ kind: "needs_interaction", reason: "multiple_accounts" });
+  });
+
+  it("auto-clicks single Microsoft account tile (excluding otherTile) and KMSI Yes/是", () => {
+    const accountClick = vi.fn();
+    expect(
+      inspectAndActOnAuthPage(allowAll, {
+        location: {
+          protocol: "https:",
+          hostname: "login.microsoftonline.com",
+          pathname: "/common",
+        },
+        document: {
+          body: { innerText: "Pick an account" },
+          querySelectorAll: (sel) =>
+            sel.includes("tilesHolder")
+              ? [
+                  makeElement({ innerText: "linas@wonder.com", onClick: accountClick }),
+                  makeElement({ testId: "otherTile", innerText: "Other" }),
+                ]
+              : [],
+        },
+      }),
+    ).toEqual({ kind: "clicked", action: "clicked:azure-account" });
+    expect(accountClick).toHaveBeenCalledTimes(1);
+
+    const kmsiClick = vi.fn();
+    expect(
+      inspectAndActOnAuthPage(allowAll, {
+        location: { protocol: "https:", hostname: "login.microsoftonline.com", pathname: "/kmsi" },
+        document: {
+          body: { innerText: "保持登录状态?" },
+          querySelectorAll: (sel) =>
+            sel.includes("#idSIButton9")
+              ? [makeElement({ tagName: "INPUT", value: "是", onClick: kmsiClick })]
+              : [],
+        },
+      }),
+    ).toEqual({ kind: "clicked", action: "clicked:azure-kmsi" });
+    expect(kmsiClick).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("runSilentAuthBrowserSession", () => {
+  it("runs silent clicks, completes, and always closes the temporary page", async () => {
+    const pageClose = vi.fn(async () => {});
+    const evalResults = [
+      { kind: "clicked", action: "clicked:azure-ad" },
+      { kind: "clicked", action: "clicked:approve" },
+      { kind: "completed", reason: "access_approved" },
+    ];
+    let idx = 0;
+    const fakePage = {
+      setDefaultTimeout: vi.fn(),
+      setDefaultNavigationTimeout: vi.fn(),
+      goto: vi.fn(async () => null),
+      isClosed: vi.fn(() => false),
+      evaluate: vi.fn(async () => evalResults[Math.min(idx++, evalResults.length - 1)]),
+      close: pageClose,
+    };
+    const fakeContext = {
+      newPage: vi.fn(async () => fakePage),
+      newCDPSession: vi.fn(async () => ({ detach: vi.fn(async () => {}) })),
+    } as unknown as BrowserContext;
+
+    const validated = validateSilentAuthInput({
+      url: "https://kibana-qa.example.com/cdn-cgi/access/cli?token=abc",
+      proxyServer: "socks5://127.0.0.1:1081",
+      autoClick: "cloudflare-access",
+      expectedHost: "kibana-qa.example.com",
+    });
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+
+    const result = await runSilentAuthBrowserSession({
+      contexts: { contextFor: vi.fn(async () => fakeContext) },
+      host: { platform: "linux", arch: "arm64" },
+      input: validated.value,
+      grantPermissions: vi.fn(async () => {}),
+      presentChrome: vi.fn(async () => {}),
+      pollIntervalMs: 1,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.reason).toBe("access_approved");
+    expect(result.actionsTaken).toEqual(["clicked:azure-ad", "clicked:approve"]);
+    expect(pageClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports browser_unavailable when contextFor throws and aborts cleanly when evaluate hangs", async () => {
+    const validated = validateSilentAuthInput({
+      url: "https://kibana-qa.example.com/cdn-cgi/access/cli?token=abc",
+      autoClick: "cloudflare-access",
+      expectedHost: "kibana-qa.example.com",
+    });
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+
+    const unavailable = await runSilentAuthBrowserSession({
+      contexts: { contextFor: vi.fn(async () => Promise.reject(new Error("chromium missing"))) },
+      host: { platform: "linux", arch: "arm64" },
+      input: validated.value,
+    });
+    expect(unavailable.reason).toBe("browser_unavailable");
+
+    const pageClose = vi.fn(async () => {});
+    const controller = new AbortController();
+    const hangingPage = {
+      setDefaultTimeout: vi.fn(),
+      setDefaultNavigationTimeout: vi.fn(),
+      goto: vi.fn(async () => null),
+      isClosed: vi.fn(() => false),
+      evaluate: vi.fn(
+        () =>
+          new Promise(() => {
+            controller.abort();
+          }),
+      ),
+      close: pageClose,
+    };
+    const fakeContext = {
+      newPage: vi.fn(async () => hangingPage),
+      newCDPSession: vi.fn(async () => ({ detach: vi.fn(async () => {}) })),
+    } as unknown as BrowserContext;
+
+    const aborted = await runSilentAuthBrowserSession({
+      contexts: { contextFor: vi.fn(async () => fakeContext) },
+      host: { platform: "linux", arch: "arm64" },
+      input: validated.value,
+      signal: controller.signal,
+      grantPermissions: vi.fn(async () => {}),
+      presentChrome: vi.fn(async () => {}),
+      pollIntervalMs: 1,
+    });
+    expect(aborted.reason).toBe("aborted");
+    expect(pageClose).toHaveBeenCalledTimes(1);
+  });
+});
