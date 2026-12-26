@@ -48,6 +48,7 @@ import {
   waitForProject,
 } from "~/state/entities";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
+import { previewEnvironment } from "~/state/preview";
 import { projectEnvironment } from "~/state/projects";
 import {
   environmentServerConfigsAtom,
@@ -183,6 +184,7 @@ export interface PluginSendThreadOptions {
 }
 
 const SAFE_AUTH_PROFILE_ID_RE = /^ct-plugin-auth(?:-[a-z0-9_-]{1,40})?$/;
+const SAFE_COOKIE_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,128}$/;
 
 function validateAuthProxyServer(raw: string): string | null {
   const trimmed = raw.trim();
@@ -230,13 +232,22 @@ function validateAuthBrowserUrl(rawUrl: string): string | null {
 function openPluginAuthBrowser(
   pluginId: string,
   req: PluginOpenAuthBrowserRequest,
-  canOpenAuthBrowser?: () => boolean,
+  hooks?: {
+    readonly canOpenAuthBrowser?: (() => boolean) | undefined;
+    readonly readAuthBrowserCookies?:
+      | ((input: {
+          readonly threadId: ThreadId;
+          readonly url: string;
+          readonly names: ReadonlyArray<string>;
+        }) => Promise<Readonly<Record<string, string>>>)
+      | undefined;
+  },
 ): PluginAuthBrowserHandle | null {
   const safeUrl = validateAuthBrowserUrl(req.url);
   if (!safeUrl) return null;
   const available =
-    canOpenAuthBrowser !== undefined
-      ? canOpenAuthBrowser()
+    hooks?.canOpenAuthBrowser !== undefined
+      ? hooks.canOpenAuthBrowser()
       : (() => {
           const primaryEnvId = appAtomRegistry.get(primaryEnvironmentIdAtom);
           return Boolean(primaryEnvId && readEnvironmentSupportsServerBrowser(primaryEnvId));
@@ -263,6 +274,7 @@ function openPluginAuthBrowser(
   }
 
   const sessionId = randomUUID();
+  const threadId = ThreadId.make(`ct-plugin-auth:${sessionId}`);
   usePluginStore.getState().openAuthBrowser({
     id: sessionId,
     pluginId,
@@ -275,6 +287,49 @@ function openPluginAuthBrowser(
   return {
     close: () => {
       usePluginStore.getState().closeAuthBrowser({ sessionId, pluginId });
+    },
+    readCookies: async (names) => {
+      const current = usePluginStore.getState().authBrowserSession;
+      if (!current || current.id !== sessionId || current.pluginId !== pluginId) {
+        return null;
+      }
+      const uniqueNames: string[] = [];
+      const seen = new Set<string>();
+      for (const rawName of names) {
+        if (typeof rawName !== "string") continue;
+        const trimmed = rawName.trim();
+        if (
+          !trimmed ||
+          seen.has(trimmed) ||
+          !SAFE_COOKIE_NAME_RE.test(trimmed) ||
+          trimmed === "__proto__" ||
+          trimmed === "constructor" ||
+          trimmed === "prototype"
+        ) {
+          continue;
+        }
+        seen.add(trimmed);
+        uniqueNames.push(trimmed);
+        if (uniqueNames.length >= 16) break;
+      }
+      if (uniqueNames.length === 0) return {};
+      const reader =
+        hooks?.readAuthBrowserCookies ?? pluginHostBridge.actions.readAuthBrowserCookies;
+      let result: Readonly<Record<string, string>>;
+      try {
+        result = await reader({ threadId, url: safeUrl, names: uniqueNames });
+      } catch (error) {
+        const afterErr = usePluginStore.getState().authBrowserSession;
+        if (!afterErr || afterErr.id !== sessionId || afterErr.pluginId !== pluginId) {
+          return null;
+        }
+        throw error;
+      }
+      const after = usePluginStore.getState().authBrowserSession;
+      if (!after || after.id !== sessionId || after.pluginId !== pluginId) {
+        return null;
+      }
+      return result;
     },
   };
 }
@@ -667,6 +722,11 @@ interface HostBridgeActions {
   toggleRightDrawer: (pluginId: string, subpath?: string, search?: Record<string, string>) => void;
   isRightDrawerOpen: (pluginId: string) => boolean;
   navigateToMainApp: () => void;
+  readAuthBrowserCookies: (input: {
+    readonly threadId: ThreadId;
+    readonly url: string;
+    readonly names: ReadonlyArray<string>;
+  }) => Promise<Readonly<Record<string, string>>>;
 }
 
 const DEFAULT_WORKSPACE_SNAPSHOT: PluginHostWorkspaceSnapshot = {
@@ -831,6 +891,9 @@ const DEFAULT_ACTIONS: HostBridgeActions = {
     return state.rightDrawerOpen && state.activeRightDrawerPluginId === pluginId;
   },
   navigateToMainApp: () => {},
+  readAuthBrowserCookies: async () => {
+    throw new Error("UNSUPPORTED_AUTH_COOKIE_READER");
+  },
 };
 
 class PluginHostBridgeState {
@@ -1033,6 +1096,11 @@ export interface CreatePluginHostSdkHooks {
     options?: PluginSendThreadOptions,
   ) => Promise<PluginSendThreadResult>;
   readonly canOpenAuthBrowser?: () => boolean;
+  readonly readAuthBrowserCookies?: (input: {
+    readonly threadId: ThreadId;
+    readonly url: string;
+    readonly names: ReadonlyArray<string>;
+  }) => Promise<Readonly<Record<string, string>>>;
   readonly intercom?: PluginIntercomHub;
 }
 
@@ -1178,7 +1246,11 @@ export function createPluginHostSdk(
           ...(input.description ? { description: input.description } : {}),
         });
       },
-      openAuthBrowser: (req) => openPluginAuthBrowser(pluginId, req, hooks.canOpenAuthBrowser),
+      openAuthBrowser: (req) =>
+        openPluginAuthBrowser(pluginId, req, {
+          canOpenAuthBrowser: hooks.canOpenAuthBrowser,
+          readAuthBrowserCookies: hooks.readAuthBrowserCookies,
+        }),
       closeAuthBrowser: () => usePluginStore.getState().closeAuthBrowser({ pluginId }),
     },
     api: {
@@ -1310,6 +1382,9 @@ export function useSyncPluginHostBridge(options: {
     reportFailure: false,
   });
   const createWorktree = useAtomCommand(vcsEnvironment.createWorktree, { reportFailure: false });
+  const readPreviewAuthCookies = useAtomCommand(previewEnvironment.readAuthCookies, {
+    reportFailure: false,
+  });
 
   const ensureProjectForCwd = useEffectEvent(
     async (
@@ -1872,6 +1947,30 @@ export function useSyncPluginHostBridge(options: {
     void navigateToMainApp();
   });
 
+  const handleReadAuthBrowserCookies = useEffectEvent(
+    async (input: {
+      readonly threadId: ThreadId;
+      readonly url: string;
+      readonly names: ReadonlyArray<string>;
+    }): Promise<Readonly<Record<string, string>>> => {
+      if (primaryEnvironmentId === null) {
+        throw new Error("UNSUPPORTED_AUTH_COOKIE_READER");
+      }
+      const result = await readPreviewAuthCookies({
+        environmentId: primaryEnvironmentId,
+        input: {
+          threadId: input.threadId,
+          url: input.url,
+          names: [...input.names],
+        },
+      });
+      if (result._tag === "Failure") {
+        throw squashAtomCommandFailure(result);
+      }
+      return result.value.cookies;
+    },
+  );
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds live React router/command handlers onto the plugin host bridge singleton
   useEffect(() => {
     pluginHostBridge.actions = {
@@ -1895,6 +1994,7 @@ export function useSyncPluginHostBridge(options: {
       toggleRightDrawer: handleToggleRightDrawer,
       isRightDrawerOpen: handleIsRightDrawerOpen,
       navigateToMainApp: handleNavigateToMainApp,
+      readAuthBrowserCookies: handleReadAuthBrowserCookies,
     };
     return () => {
       pluginHostBridge.actions = DEFAULT_ACTIONS;

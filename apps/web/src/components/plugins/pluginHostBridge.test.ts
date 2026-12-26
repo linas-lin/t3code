@@ -828,10 +828,12 @@ describe("plugin workspace binding in host SDK", () => {
     });
 
     let serverBrowserAvailable = false;
+    const readCookiesSpy = vi.fn(async () => ({ SessionId: "cookie-123" }));
     const ops = createPluginHostSdk("ct-ops", {
       setNotification: () => {},
       subscribeNavigate: () => () => {},
       canOpenAuthBrowser: () => serverBrowserAvailable,
+      readAuthBrowserCookies: readCookiesSpy,
     });
     const personal = createPluginHostSdk("ct-personal", {
       setNotification: () => {},
@@ -885,13 +887,28 @@ describe("plugin workspace binding in host SDK", () => {
       proxyServer: "socks5://127.0.0.1:1081",
     });
 
-    // Opening a newer session leaves the previous handle unable to close the newer session.
+    // Scoped cookie reader filters invalid names and targets the handle's exact threadId + initial URL.
+    const cookies = await handle?.readCookies?.([
+      "SessionId",
+      "bad;name",
+      "__proto__",
+      "SessionId",
+    ]);
+    expect(cookies).toEqual({ SessionId: "cookie-123" });
+    expect(readCookiesSpy).toHaveBeenLastCalledWith({
+      threadId: expect.stringMatching(/^ct-plugin-auth:/),
+      url: "https://login.example.com/oauth",
+      names: ["SessionId"],
+    });
+
+    // Opening a newer session leaves the previous handle unable to close or read cookies from the newer session.
     const nextHandle = ops.host.ui.openAuthBrowser?.({
       url: "https://kibana.example.com/login",
       profileId: "ct-plugin-auth-kibana",
     });
     expect(nextHandle).not.toBeNull();
     expect(usePluginStore.getState().authBrowserSession?.profileId).toBe("ct-plugin-auth-kibana");
+    expect(await handle?.readCookies?.(["SessionId"])).toBeNull();
     handle?.close();
     expect(usePluginStore.getState().authBrowserSession?.profileId).toBe("ct-plugin-auth-kibana");
 

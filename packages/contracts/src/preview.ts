@@ -290,6 +290,18 @@ export const PreviewClearProfileInput = Schema.Struct({
 });
 export type PreviewClearProfileInput = typeof PreviewClearProfileInput.Type;
 
+export const PreviewReadAuthCookiesInput = Schema.Struct({
+  threadId: ThreadId,
+  url: Url,
+  names: Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
+});
+export type PreviewReadAuthCookiesInput = typeof PreviewReadAuthCookiesInput.Type;
+
+export const PreviewReadAuthCookiesResult = Schema.Struct({
+  cookies: Schema.Record(Schema.String, Schema.String),
+});
+export type PreviewReadAuthCookiesResult = typeof PreviewReadAuthCookiesResult.Type;
+
 export const PreviewListInput = Schema.Struct({
   threadId: ThreadId,
 });

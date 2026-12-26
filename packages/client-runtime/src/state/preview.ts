@@ -97,6 +97,10 @@ export function createPreviewEnvironmentAtoms<R, E>(
       label: "environment-data:preview:clear-profile",
       tag: WS_METHODS.previewClearProfile,
     }),
+    readAuthCookies: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:preview:read-auth-cookies",
+      tag: WS_METHODS.previewReadAuthCookies,
+    }),
     reportProfiles: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:preview:report-profiles",
       tag: WS_METHODS.previewReportProfiles,

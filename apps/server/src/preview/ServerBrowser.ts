@@ -19,8 +19,12 @@ import {
   FILL_PREVIEW_VIEWPORT,
   PreviewViewportSetting as PreviewViewportSettingSchema,
   PreviewClearProfileError,
+  PreviewInvalidUrlError,
   PREVIEW_TITLE_MAX_LENGTH,
   truncatePreviewTitle,
+  type PreviewError,
+  type PreviewReadAuthCookiesInput,
+  type PreviewReadAuthCookiesResult,
   type PreviewReportProfilesInput,
   type PreviewReportStatusInput,
   type PreviewEvent,
@@ -65,6 +69,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -202,6 +207,82 @@ const NAVIGATION_TIMEOUT_MS = 15_000;
 const STATUS_READ_MS = 250;
 const VIEWER_NAVIGATION_OPTIONS = { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS } as const;
 const ACTION_TIMELINE_LIMIT = 50;
+
+export interface AuthCookieCandidate {
+  readonly name: string;
+  readonly value: string;
+  readonly domain: string;
+  readonly path: string;
+  readonly expires: number;
+  readonly secure?: boolean;
+}
+
+/**
+ * Filters allowlisted `Path=/` cookies for `origin` under RFC 6265 (rejecting parent host-only and
+ * `Secure`-over-HTTP cookies, preferring exact host then longer domain/path).
+ */
+export function selectAuthOriginCookies(
+  rawCookies: ReadonlyArray<AuthCookieCandidate>,
+  origin: string,
+  requestedNames: ReadonlySet<string>,
+  nowMs: number,
+): Record<string, string> {
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(origin);
+  } catch {
+    return {};
+  }
+  const host = parsedOrigin.hostname.toLowerCase();
+  const isHttps = parsedOrigin.protocol === "https:";
+  const bestByName = new Map<
+    string,
+    {
+      readonly value: string;
+      readonly exactHost: boolean;
+      readonly domainLen: number;
+      readonly pathLen: number;
+    }
+  >();
+
+  for (const cookie of rawCookies) {
+    if (!requestedNames.has(cookie.name) || !cookie.value) continue;
+    if (cookie.expires !== -1 && cookie.expires * 1000 <= nowMs) continue;
+    if (cookie.secure && !isHttps) continue;
+
+    const rawDomain = cookie.domain.toLowerCase();
+    const isDomainCookie = rawDomain.startsWith(".");
+    const normalizedDomain = isDomainCookie ? rawDomain.slice(1) : rawDomain;
+    const exactHost = !isDomainCookie && normalizedDomain === host;
+    const domainMatches =
+      exactHost || (isDomainCookie && (host === normalizedDomain || host.endsWith(rawDomain)));
+    if (!domainMatches) continue;
+
+    const pathLen = cookie.path?.length ?? 0;
+    const candidate = {
+      value: cookie.value,
+      exactHost,
+      domainLen: normalizedDomain.length,
+      pathLen,
+    };
+    const prev = bestByName.get(cookie.name);
+    if (
+      !prev ||
+      (candidate.exactHost && !prev.exactHost) ||
+      (candidate.exactHost === prev.exactHost &&
+        (candidate.domainLen > prev.domainLen ||
+          (candidate.domainLen === prev.domainLen && candidate.pathLen >= prev.pathLen)))
+    ) {
+      bestByName.set(cookie.name, candidate);
+    }
+  }
+
+  const matched: Record<string, string> = {};
+  for (const [name, entry] of bestByName) {
+    matched[name] = entry.value;
+  }
+  return matched;
+}
 
 export class ServerBrowserTabNotFoundError extends Schema.TaggedError<ServerBrowserTabNotFoundError>()(
   "ServerBrowserTabNotFoundError",
@@ -348,6 +429,10 @@ export class ServerBrowser extends Context.Service<
 
     readonly clearProfile: (profileId: string) => Effect.Effect<void, PreviewClearProfileError>;
 
+    readonly readAuthCookies: (
+      input: PreviewReadAuthCookiesInput,
+    ) => Effect.Effect<PreviewReadAuthCookiesResult, PreviewError>;
+
     readonly profileReporter: Effect.Effect<ProfileReporter, never, Scope.Scope>;
   }
 >()("t3/preview/ServerBrowser") {}
@@ -462,6 +547,7 @@ interface ServerTab {
   readonly desktopMissed: boolean;
   readonly profileId: string | undefined;
   readonly proxyServer: string | undefined;
+  readonly initialOrigin: string | undefined;
   readonly openerTabId: string | undefined;
 
   readonly downloads: Array<ServerDownload>;
@@ -732,7 +818,7 @@ const make = Effect.gen(function* () {
       if (!snapshot) {
         throw new ServerBrowserTabNotFoundError({ threadId: tab.threadId, tabId: tab.tabId });
       }
-      return createTab(snapshot, tab.page.url());
+      return createTab(snapshot, tab.page.url(), tab.initialOrigin);
     })().finally(() => {
       pendingTabs.delete(key);
       closedPendingTabs.delete(key);
@@ -1267,10 +1353,11 @@ const make = Effect.gen(function* () {
   const createTab = async (
     snapshot: PreviewSessionSnapshot,
     crashedUrl?: string,
+    preservedInitialOrigin?: string,
   ): Promise<ServerTab> => {
     const opened: Array<() => Promise<void>> = [];
     try {
-      return await setUpTab(snapshot, opened, crashedUrl);
+      return await setUpTab(snapshot, opened, crashedUrl, preservedInitialOrigin);
     } catch (cause) {
       // An unpublished tab is in no list, so nothing else would ever close it.
       for (const close of opened.reverse()) await close().catch(Function.constVoid);
@@ -1278,10 +1365,24 @@ const make = Effect.gen(function* () {
     }
   };
 
+  const extractTabOrigin = (rawUrl: string | undefined): string | undefined => {
+    if (!rawUrl) return undefined;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return parsed.origin;
+      }
+    } catch {
+      // Ignore unparseable URLs
+    }
+    return undefined;
+  };
+
   const setUpTab = async (
     snapshot: PreviewSessionSnapshot,
     opened: Array<() => Promise<void>>,
     crashedUrl: string | undefined,
+    preservedInitialOrigin: string | undefined,
   ): Promise<ServerTab> => {
     const adopted = adoptedPages.get(tabKey(snapshot.threadId, snapshot.tabId));
     adoptedPages.delete(tabKey(snapshot.threadId, snapshot.tabId));
@@ -1357,7 +1458,12 @@ const make = Effect.gen(function* () {
       desktopMissed: adopted?.desktopMissed ?? (desktopChannel.available && desktop === null),
       profileId: snapshot.profileId,
       proxyServer: snapshot.proxyServer,
-      openerTabId: adopted?.openerTabId,
+      initialOrigin:
+        preservedInitialOrigin ??
+        (adopted === undefined && snapshot.openerTabId === undefined && "url" in snapshot.navStatus
+          ? extractTabOrigin(snapshot.navStatus.url)
+          : undefined),
+      openerTabId: adopted?.openerTabId ?? snapshot.openerTabId,
       downloads: [],
       fileChooser: null,
       dialog: null,
@@ -4384,9 +4490,89 @@ const make = Effect.gen(function* () {
       catch: (cause) => new PreviewClearProfileError({ profileId, cause }),
     });
 
+  const readAuthCookies = Effect.fn("ServerBrowser.readAuthCookies")(function* (
+    input: PreviewReadAuthCookiesInput,
+  ) {
+    const reject = (reason: "parse" | "unsupported-protocol" | "unexpected", cause: unknown) =>
+      Effect.fail(
+        new PreviewInvalidUrlError({
+          inputLength: input.url.length,
+          reason,
+          cause,
+        }),
+      );
+
+    if (!input.threadId.startsWith("ct-plugin-auth:")) {
+      return yield* reject(
+        "unexpected",
+        new Error("Cookie reads are restricted to dedicated plugin auth browser threads."),
+      );
+    }
+
+    const parsedUrl = yield* Effect.try({
+      try: () => new URL(input.url),
+      catch: (cause) =>
+        new PreviewInvalidUrlError({
+          inputLength: input.url.length,
+          reason: "parse",
+          cause,
+        }),
+    });
+    const isAllowedScheme =
+      parsedUrl.protocol === "https:" ||
+      (parsedUrl.protocol === "http:" &&
+        (parsedUrl.hostname === "localhost" || parsedUrl.hostname === "127.0.0.1"));
+    if (!isAllowedScheme || parsedUrl.username || parsedUrl.password) {
+      return yield* reject("unsupported-protocol", new Error("Unsupported auth cookie URL."));
+    }
+
+    const rootTab = [...tabs.values()].find(
+      (tab) => tab.threadId === input.threadId && tab.openerTabId === undefined,
+    );
+    if (!rootTab || rootTab.closing) {
+      return { cookies: {} };
+    }
+
+    const isAuthProfile =
+      rootTab.profileId === "ct-plugin-auth" ||
+      (rootTab.profileId?.startsWith("ct-plugin-auth-") ?? false);
+    if (
+      !isAuthProfile ||
+      !rootTab.initialOrigin ||
+      parsedUrl.origin.toLowerCase() !== rootTab.initialOrigin.toLowerCase()
+    ) {
+      return yield* reject(
+        "unexpected",
+        new Error("Auth cookie reads are restricted to the auth session's initial origin."),
+      );
+    }
+
+    const requestedNames = new Set(
+      input.names.filter(
+        (name) => name !== "__proto__" && name !== "constructor" && name !== "prototype",
+      ),
+    );
+    if (requestedNames.size === 0) {
+      return { cookies: {} };
+    }
+
+    const authoritativeOrigin = rootTab.initialOrigin;
+    const rawCookies = yield* Effect.promise(() =>
+      rootTab.page
+        .context()
+        .cookies([authoritativeOrigin])
+        .catch(() => []),
+    );
+    const nowMs = yield* Clock.currentTimeMillis;
+    return {
+      cookies: selectAuthOriginCookies(rawCookies, authoritativeOrigin, requestedNames, nowMs),
+    };
+  });
+
   return ServerBrowser.of({
     attachViewer,
     clearProfile,
+    readAuthCookies,
     profileReporter,
     openDownload,
     answerFileChooser,

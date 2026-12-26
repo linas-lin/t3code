@@ -617,6 +617,14 @@ export interface PluginOpenAuthBrowserRequest {
 
 export interface PluginAuthBrowserHandle {
   readonly close: () => void;
+  /**
+   * Reads explicitly allowlisted cookies scoped strictly to this auth browser session's
+   * initial origin (`Path=/`). Returns `null` only when this modal session has been closed
+   * or replaced; throws on RPC/network failures or when the remote server does not support it.
+   */
+  readonly readCookies?: (
+    names: ReadonlyArray<string>,
+  ) => Promise<Readonly<Record<string, string>> | null>;
 }
 
 export interface CtPluginHostSdk {
