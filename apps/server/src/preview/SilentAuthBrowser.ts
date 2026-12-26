@@ -305,6 +305,7 @@ interface DomElementLike {
   readonly textContent?: string | undefined;
   getAttribute?(name: string): string | null;
   getBoundingClientRect?(): { readonly width: number; readonly height: number };
+  contains?(other: unknown): boolean;
   click(): void;
 }
 
@@ -337,6 +338,7 @@ export function inspectAndActOnAuthPage(
     readonly allowAzureKmsiClick: boolean;
     readonly allowCfIdpClick: boolean;
     readonly allowCfApproveClick: boolean;
+    readonly skipCompletionText?: boolean;
   },
   env: PageEvalEnv = globalThis as unknown as PageEvalEnv,
 ): PageInspectionResult {
@@ -443,7 +445,7 @@ export function inspectAndActOnAuthPage(
     }
 
     if (params.autoClick === "cloudflare-access" || params.autoClick === "azure-single-account") {
-      const accountTiles = Array.from(
+      const rawAccountCandidates = Array.from(
         doc.querySelectorAll(
           '#tilesHolder [role="button"][data-test-id], #tilesHolder .table[role="button"]',
         ),
@@ -455,13 +457,48 @@ export function inspectAndActOnAuthPage(
             typeof el.getAttribute === "function"
               ? String(el.getAttribute("data-test-id") ?? "").toLowerCase()
               : "";
+          const ariaLabel =
+            typeof el.getAttribute === "function"
+              ? String(el.getAttribute("aria-label") ?? "").toLowerCase()
+              : "";
+          const hasPopup =
+            typeof el.getAttribute === "function"
+              ? String(el.getAttribute("aria-haspopup") ?? "").toLowerCase()
+              : "";
           const label = labelOf(el);
-          return (
-            id !== "othertile" &&
-            testId !== "othertile" &&
-            !/use another account|sign in with another/i.test(label)
-          );
+          // Exclude Microsoft's "Use another account" tile and the per-tile "⋯" overflow menu button.
+          // Real Entra ID account tiles carry the user's UPN/email in `data-test-id` (contains `@`),
+          // so never match menu keywords against email strings (e.g. `gilmore@` contains `more`).
+          if (hasPopup === "menu" || hasPopup === "true" || hasPopup === "listbox") return false;
+          const isEmailTestId = testId.includes("@");
+          const menuTokenRe =
+            /(?:^|[-_])(?:othertile|tilemenu|menu|more|options|forget|remove)(?:$|[-_])/i;
+          if (!isEmailTestId && (menuTokenRe.test(id) || menuTokenRe.test(testId))) return false;
+          if (
+            !ariaLabel.includes("@") &&
+            /^(?:more options|menu|forget|remove|use another account|更多选项|使用其他账[户号])/i.test(
+              ariaLabel,
+            )
+          ) {
+            return false;
+          }
+          if (!label || /^[\s.·•…⋯⋮]+$/.test(label)) return false;
+          if (
+            /use another account|sign in with another|more options|使用其他账[户号]|更多选项/i.test(
+              label,
+            )
+          ) {
+            return false;
+          }
+          return true;
         });
+      // Deduplicate nested elements (e.g. a tile container and its inner `.table[role="button"]`).
+      const accountTiles = rawAccountCandidates.filter(
+        (el) =>
+          !rawAccountCandidates.some(
+            (other) => other !== el && typeof other.contains === "function" && other.contains(el),
+          ),
+      );
       if (accountTiles.length > 1) {
         return { kind: "needs_interaction", reason: "multiple_accounts" };
       }
@@ -514,6 +551,7 @@ export function inspectAndActOnAuthPage(
   }
 
   if (
+    !params.skipCompletionText &&
     !/access requested/i.test(bodyText) &&
     /you have successfully authenticated|token transferred|you may close this window|successfully logged in/i.test(
       bodyText,
@@ -795,6 +833,7 @@ export async function runSilentAuthBrowserSession(params: {
         allowAzureKmsiClick: canClick("clicked:azure-kmsi"),
         allowCfIdpClick: canClick("clicked:azure-ad"),
         allowCfApproveClick: canClick("clicked:approve"),
+        skipCompletionText: Boolean(input.captureCookies),
       };
 
       const evalRace = await raceWithAbortAndTimeout<PageInspectionResult>(

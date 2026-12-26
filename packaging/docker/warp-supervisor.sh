@@ -146,7 +146,7 @@ connect() {
 }
 
 do_start() {
-  local org="$1" vnet="$2"
+  local org="$1" vnet="$2" reg_out="" status_out=""
   [ -f "$DATA_DIR/reg.json" ] || { fail not_registered; return; }
   if [ "$STATE" = running ] && [ "$ORG" = "$org" ]; then
     refresh_warp
@@ -155,10 +155,22 @@ do_start() {
   [ "$STATE" = running ] || STATE=starting
   lock_start
   start_daemon || { fail daemon_failed; return; }
-  ORG="$(warp registration show | sed -n 's/^Organization:[[:space:]]*//p' | head -n 1)"
+  reg_out="$(warp registration show 2>&1 || true)"
+  if printf '%s\n' "$reg_out" | grep -qiE 'registration missing|not registered|invalid registration'; then
+    fail token_rejected
+    return
+  fi
+  ORG="$(printf '%s\n' "$reg_out" | sed -n 's/^Organization:[[:space:]]*//p' | head -n 1)"
   # Also rejects a personal WARP registration, which connects but never reaches the company network.
   [ "$ORG" = "$org" ] || { fail wrong_organization; return; }
-  connect "$vnet" || fail connect_failed
+  if ! connect "$vnet"; then
+    status_out="$(warp status 2>&1 || true)"
+    if printf '%s\n' "$status_out" | grep -qiE 'registration missing|invalid registration|token.*expired|re-?authenticate'; then
+      fail token_rejected
+    else
+      fail connect_failed
+    fi
+  fi
 }
 
 do_register() {

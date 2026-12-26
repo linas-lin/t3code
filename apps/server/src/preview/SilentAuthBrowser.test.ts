@@ -270,17 +270,49 @@ describe("inspectAndActOnAuthPage", () => {
           querySelectorAll: (sel) =>
             sel.includes("tilesHolder")
               ? [
-                  makeElement({ innerText: "alice@wonder.com" }),
-                  makeElement({ innerText: "bob@wonder.com" }),
+                  makeElement({ testId: "gilmore@wonder.com", innerText: "gilmore@wonder.com" }),
+                  makeElement({ testId: "menu@wonder.com", innerText: "menu@wonder.com" }),
                 ]
               : [],
         },
       }),
     ).toEqual({ kind: "needs_interaction", reason: "multiple_accounts" });
+
+    // When captureCookies is active, completion text alone must NOT finish early without cookies.
+    expect(
+      inspectAndActOnAuthPage(
+        { ...allowAll, skipCompletionText: true },
+        {
+          location: {
+            protocol: "https:",
+            hostname: "wonder.cloudflareaccess.com",
+            pathname: "/warp",
+          },
+          document: {
+            body: { innerText: "You have successfully authenticated. You may close this window." },
+            querySelectorAll: () => [],
+          },
+        },
+      ),
+    ).toEqual({ kind: "noop" });
   });
 
-  it("auto-clicks single Microsoft account tile (excluding otherTile) and KMSI Yes/是", () => {
+  it("auto-clicks single Microsoft account tile (excluding otherTile and overflow menu button) and KMSI Yes/是", () => {
     const accountClick = vi.fn();
+    const overflowMenuBtn = {
+      ...makeElement({ innerText: "⋯", testId: "tileMenu" }),
+      getAttribute: (attr: string) =>
+        attr === "aria-haspopup" ? "menu" : attr === "aria-label" ? "More options" : null,
+    };
+    const innerTable = makeElement({ innerText: "linas@wonder.com" });
+    const outerTile = {
+      ...makeElement({
+        innerText: "linas@wonder.com",
+        testId: "linas@wonder.com",
+        onClick: accountClick,
+      }),
+      contains: (other: unknown) => other === innerTable,
+    };
     expect(
       inspectAndActOnAuthPage(allowAll, {
         location: {
@@ -293,7 +325,9 @@ describe("inspectAndActOnAuthPage", () => {
           querySelectorAll: (sel) =>
             sel.includes("tilesHolder")
               ? [
-                  makeElement({ innerText: "linas@wonder.com", onClick: accountClick }),
+                  outerTile,
+                  innerTable,
+                  overflowMenuBtn,
                   makeElement({ testId: "otherTile", innerText: "Other" }),
                 ]
               : [],
