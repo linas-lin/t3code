@@ -413,4 +413,145 @@ describe("runSilentAuthBrowserSession", () => {
     expect(aborted.reason).toBe("aborted");
     expect(pageClose).toHaveBeenCalledTimes(1);
   });
+
+  it("validates captureCookies and captures fresh origin-scoped cookies while skipping stale ignoreValues", async () => {
+    expect(
+      validateSilentAuthInput({
+        url: "https://bo-qa.example.com/login",
+        captureCookies: { names: [] },
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateSilentAuthInput({
+        url: "https://bo-qa.example.com/login",
+        captureCookies: { names: ["__proto__"] },
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateSilentAuthInput({
+        url: "https://bo-qa.example.com/login",
+        captureCookies: { names: ["bad name;"] },
+      }).ok,
+    ).toBe(false);
+
+    const validated = validateSilentAuthInput({
+      url: "https://bo-qa.example.com/login",
+      autoClick: "azure-single-account",
+      captureCookies: {
+        names: ["SessionId"],
+        ignoreValues: ["stale-session-1"],
+      },
+    });
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+
+    const urls = [
+      "https://login.microsoftonline.com/common/oauth2/authorize",
+      "https://bo-qa.example.com/",
+      "https://bo-qa.example.com/",
+    ];
+    let urlStep = 0;
+    let cookieStep = 0;
+    const pageClose = vi.fn(async () => {});
+    const fakePage = {
+      setDefaultTimeout: vi.fn(),
+      setDefaultNavigationTimeout: vi.fn(),
+      goto: vi.fn(async () => null),
+      isClosed: vi.fn(() => false),
+      url: vi.fn(() => urls[Math.min(urlStep++, urls.length - 1)]!),
+      evaluate: vi.fn(async () => ({ kind: "noop" as const })),
+      close: pageClose,
+    };
+    const fakeContext = {
+      newPage: vi.fn(async () => fakePage),
+      newCDPSession: vi.fn(async () => ({ detach: vi.fn(async () => {}) })),
+      cookies: vi.fn(async () => {
+        cookieStep += 1;
+        if (cookieStep === 1) {
+          // Stale cookie + parent host-only cookie must both be skipped.
+          return [
+            {
+              name: "SessionId",
+              value: "stale-session-1",
+              domain: "bo-qa.example.com",
+              path: "/",
+              expires: -1,
+              secure: true,
+            },
+            {
+              name: "SessionId",
+              value: "parent-host-only",
+              domain: "example.com",
+              path: "/",
+              expires: -1,
+              secure: true,
+            },
+          ];
+        }
+        return [
+          {
+            name: "SessionId",
+            value: "fresh-session-2",
+            domain: "bo-qa.example.com",
+            path: "/",
+            expires: -1,
+            secure: true,
+          },
+        ];
+      }),
+    } as unknown as BrowserContext;
+
+    const result = await runSilentAuthBrowserSession({
+      contexts: { contextFor: vi.fn(async () => fakeContext) },
+      host: { platform: "linux", arch: "arm64" },
+      input: validated.value,
+      grantPermissions: vi.fn(async () => {}),
+      presentChrome: vi.fn(async () => {}),
+      pollIntervalMs: 1,
+    });
+    expect(result.status).toBe("completed");
+    expect(result.reason).toBe("cookies_captured");
+    expect(result.cookies).toEqual({ SessionId: "fresh-session-2" });
+    expect(pageClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("detects loopback OAuth callback completion in azure-single-account mode and ignores failure text", () => {
+    const azureMode = {
+      autoClick: "azure-single-account" as const,
+      expectedHost: undefined,
+      allowAzureAccountClick: true,
+      allowAzureKmsiClick: true,
+      allowCfIdpClick: false,
+      allowCfApproveClick: false,
+    };
+    expect(
+      inspectAndActOnAuthPage(azureMode, {
+        location: { protocol: "http:", hostname: "localhost", pathname: "/" },
+        document: {
+          body: { innerText: "You have logged into Microsoft Azure! You can close this window." },
+          querySelectorAll: () => [],
+        },
+      }),
+    ).toEqual({ kind: "completed", reason: "callback_completed" });
+
+    expect(
+      inspectAndActOnAuthPage(azureMode, {
+        location: { protocol: "http:", hostname: "127.0.0.1", pathname: "/redirect" },
+        document: {
+          body: { innerText: "Authentication failed. Please try again." },
+          querySelectorAll: () => [],
+        },
+      }),
+    ).toEqual({ kind: "noop" });
+
+    expect(
+      inspectAndActOnAuthPage(azureMode, {
+        location: { protocol: "http:", hostname: "evil.example.com", pathname: "/" },
+        document: {
+          body: { innerText: "You have signed in. You may close this window." },
+          querySelectorAll: () => [],
+        },
+      }),
+    ).toEqual({ kind: "noop" });
+  });
 });

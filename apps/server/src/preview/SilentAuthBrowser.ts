@@ -2,6 +2,7 @@
 import type { BrowserContext, Page } from "playwright-core";
 import * as Function from "effect/Function";
 
+import { selectAuthOriginCookies } from "./AuthOriginCookies.ts";
 import {
   grantPreviewPermissions,
   presentAsChrome,
@@ -14,6 +15,8 @@ export type SilentAuthStatus = "completed" | "needs_interaction";
 
 export type SilentAuthReason =
   | "access_approved"
+  | "callback_completed"
+  | "cookies_captured"
   | "password_required"
   | "mfa_required"
   | "consent_required"
@@ -24,6 +27,11 @@ export type SilentAuthReason =
   | "aborted"
   | "navigation_failed";
 
+export interface SilentAuthCaptureCookiesInput {
+  readonly names: ReadonlyArray<string>;
+  readonly ignoreValues?: ReadonlyArray<string> | undefined;
+}
+
 export interface SilentAuthBrowserInput {
   readonly url: string;
   readonly proxyServer?: string | undefined;
@@ -31,6 +39,7 @@ export interface SilentAuthBrowserInput {
   readonly autoClick?: SilentAuthAutoClickMode | undefined;
   readonly expectedHost?: string | undefined;
   readonly silentTimeoutMs?: number | undefined;
+  readonly captureCookies?: SilentAuthCaptureCookiesInput | undefined;
 }
 
 export interface SilentAuthBrowserResult {
@@ -38,6 +47,12 @@ export interface SilentAuthBrowserResult {
   readonly reason: SilentAuthReason;
   readonly actionsTaken: ReadonlyArray<string>;
   readonly elapsedMs: number;
+  readonly cookies?: Readonly<Record<string, string>> | undefined;
+}
+
+export interface ValidatedSilentAuthCaptureCookies {
+  readonly names: ReadonlySet<string>;
+  readonly ignoreValues: ReadonlySet<string>;
 }
 
 export interface ValidatedSilentAuthInput {
@@ -47,10 +62,15 @@ export interface ValidatedSilentAuthInput {
   readonly autoClick: SilentAuthAutoClickMode;
   readonly expectedHost: string | undefined;
   readonly silentTimeoutMs: number;
+  readonly captureCookies: ValidatedSilentAuthCaptureCookies | undefined;
 }
 
 const DEFAULT_AUTH_PROFILE_ID = "ct-plugin-auth";
 const SAFE_AUTH_PROFILE_ID_RE = /^ct-plugin-auth(?:-[a-z0-9_-]{1,40})?$/;
+const SAFE_COOKIE_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,128}$/;
+const MAX_CAPTURE_COOKIE_NAMES = 16;
+const MAX_IGNORE_COOKIE_VALUES = 16;
+const MAX_IGNORE_COOKIE_VALUE_LEN = 4_096;
 const MIN_SILENT_TIMEOUT_MS = 3_000;
 const MAX_SILENT_TIMEOUT_MS = 45_000;
 const DEFAULT_SILENT_TIMEOUT_MS = 20_000;
@@ -188,6 +208,71 @@ export function validateSilentAuthInput(
     );
   }
 
+  let captureCookies: ValidatedSilentAuthCaptureCookies | undefined;
+  if (raw.captureCookies !== undefined) {
+    if (
+      raw.captureCookies === null ||
+      typeof raw.captureCookies !== "object" ||
+      Array.isArray(raw.captureCookies)
+    ) {
+      return { ok: false, error: "captureCookies must be an object." };
+    }
+    const rawCapture = raw.captureCookies as Record<string, unknown>;
+    if (!Array.isArray(rawCapture.names) || rawCapture.names.length === 0) {
+      return {
+        ok: false,
+        error: "captureCookies.names must be a non-empty array of cookie names.",
+      };
+    }
+    if (rawCapture.names.length > MAX_CAPTURE_COOKIE_NAMES) {
+      return {
+        ok: false,
+        error: `captureCookies.names must contain at most ${MAX_CAPTURE_COOKIE_NAMES} entries.`,
+      };
+    }
+    const names = new Set<string>();
+    for (const rawName of rawCapture.names) {
+      if (typeof rawName !== "string") {
+        return { ok: false, error: "captureCookies.names must contain strings." };
+      }
+      const trimmedName = rawName.trim();
+      if (
+        !SAFE_COOKIE_NAME_RE.test(trimmedName) ||
+        trimmedName === "__proto__" ||
+        trimmedName === "constructor" ||
+        trimmedName === "prototype"
+      ) {
+        return { ok: false, error: "captureCookies.names contains an invalid cookie name." };
+      }
+      names.add(trimmedName);
+    }
+
+    const ignoreValues = new Set<string>();
+    if (rawCapture.ignoreValues !== undefined) {
+      if (!Array.isArray(rawCapture.ignoreValues)) {
+        return { ok: false, error: "captureCookies.ignoreValues must be an array of strings." };
+      }
+      if (rawCapture.ignoreValues.length > MAX_IGNORE_COOKIE_VALUES) {
+        return {
+          ok: false,
+          error: `captureCookies.ignoreValues must contain at most ${MAX_IGNORE_COOKIE_VALUES} entries.`,
+        };
+      }
+      for (const rawIgnore of rawCapture.ignoreValues) {
+        if (typeof rawIgnore !== "string" || rawIgnore.length > MAX_IGNORE_COOKIE_VALUE_LEN) {
+          return {
+            ok: false,
+            error: "captureCookies.ignoreValues must contain strings within the size limit.",
+          };
+        }
+        if (rawIgnore.length > 0) {
+          ignoreValues.add(rawIgnore);
+        }
+      }
+    }
+    captureCookies = { names, ignoreValues };
+  }
+
   return {
     ok: true,
     value: {
@@ -197,6 +282,7 @@ export function validateSilentAuthInput(
       autoClick,
       expectedHost,
       silentTimeoutMs,
+      captureCookies,
     },
   };
 }
@@ -257,11 +343,34 @@ export function inspectAndActOnAuthPage(
   const loc = env?.location;
   const doc = env?.document;
   if (!loc || !doc || !doc.body) return { kind: "noop" };
-  if (loc.protocol !== "https:") return { kind: "noop" };
 
   const hostname = String(loc.hostname ?? "").toLowerCase();
   const pathname = String(loc.pathname ?? "");
   const bodyText = String(doc.body.innerText ?? doc.body.textContent ?? "");
+
+  // 0. Loopback OAuth callback completion page (e.g. Azure CLI / MongoDB OIDC local redirect server).
+  // Never clicks anything on HTTP; only observes completion text to exit early cleanly.
+  if (loc.protocol === "http:") {
+    if (
+      params.autoClick === "azure-single-account" &&
+      (hostname === "localhost" || hostname === "127.0.0.1")
+    ) {
+      const hasFailure =
+        /authentication failed|sign[- ]?in failed|login failed|error occurred|something went wrong|access denied|aadsts\d+|invalid_grant|unauthorized/i.test(
+          bodyText,
+        );
+      const hasSuccess =
+        /you have logged into microsoft azure|you have signed in|authentication succeeded|authentication complete|you (?:may|can)(?: now)? close this window|授权成功|登录已完成/i.test(
+          bodyText,
+        );
+      if (hasSuccess && !hasFailure) {
+        return { kind: "completed", reason: "callback_completed" };
+      }
+    }
+    return { kind: "noop" };
+  }
+
+  if (loc.protocol !== "https:") return { kind: "noop" };
 
   const isVisible = (el: DomElementLike | undefined): el is DomElementLike => {
     if (!el || el.disabled || el.hidden) return false;
@@ -577,6 +686,7 @@ export async function runSilentAuthBrowserSession(params: {
       await cdp.detach().catch(Function.constVoid);
     }
 
+    const initialOrigin = new URL(input.url).origin;
     const navTimeout = Math.min(NAVIGATION_TIMEOUT_MS, input.silentTimeoutMs);
     const navRace = await raceWithAbortAndTimeout(
       page.goto(input.url, { waitUntil: "domcontentloaded", timeout: navTimeout }),
@@ -618,6 +728,60 @@ export async function runSilentAuthBrowserSession(params: {
           actionsTaken,
           elapsedMs: Date.now() - startedAt,
         };
+      }
+
+      if (input.captureCookies) {
+        let onInitialOrigin = false;
+        try {
+          onInitialOrigin =
+            new URL(page.url()).origin.toLowerCase() === initialOrigin.toLowerCase();
+        } catch {
+          onInitialOrigin = false;
+        }
+        if (onInitialOrigin) {
+          const remainingForCookies = Math.max(1, deadline - Date.now());
+          const cookieRace = await raceWithAbortAndTimeout(
+            context.cookies([initialOrigin]),
+            Math.min(EVALUATE_TIMEOUT_MS, remainingForCookies),
+            signal,
+            [],
+          );
+          if (signal?.aborted) {
+            return {
+              status: "needs_interaction",
+              reason: "aborted",
+              actionsTaken,
+              elapsedMs: Date.now() - startedAt,
+            };
+          }
+          if (cookieRace.settled && cookieRace.value.length > 0) {
+            const selected = selectAuthOriginCookies(
+              cookieRace.value,
+              initialOrigin,
+              input.captureCookies.names,
+              Date.now(),
+            );
+            const fresh: Record<string, string> = {};
+            let allMatched = true;
+            for (const name of input.captureCookies.names) {
+              const value = selected[name];
+              if (!value || input.captureCookies.ignoreValues.has(value)) {
+                allMatched = false;
+                break;
+              }
+              fresh[name] = value;
+            }
+            if (allMatched && Object.keys(fresh).length === input.captureCookies.names.size) {
+              return {
+                status: "completed",
+                reason: "cookies_captured",
+                cookies: fresh,
+                actionsTaken,
+                elapsedMs: Date.now() - startedAt,
+              };
+            }
+          }
+        }
       }
 
       const now = Date.now();
