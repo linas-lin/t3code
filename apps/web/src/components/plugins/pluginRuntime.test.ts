@@ -1,7 +1,6 @@
 import { PRIMARY_LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts/ipc";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { __resetDesktopPrimaryAuthForTests } from "../../environments/primary/desktopAuth";
 import { createPluginApiFetch } from "./pluginClient";
 import { createPluginHostSdk } from "./pluginHostBridge";
 import {
@@ -94,7 +93,6 @@ function makeSampleRecord(overrides: Partial<PluginRecordView> = {}): PluginReco
 
 describe("pluginRuntime", () => {
   afterEach(() => {
-    __resetDesktopPrimaryAuthForTests();
     vi.unstubAllGlobals();
   });
 
