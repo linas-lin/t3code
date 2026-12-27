@@ -7,6 +7,14 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { Browser, BrowserContext, BrowserType, CDPSession, Page } from "playwright-core";
 
+import {
+  DEFAULT_PLUGIN_AUTH_PROFILE_ID,
+  extractSessionCookies,
+  isPluginAuthProfileId,
+  type AuthSessionCookieStore,
+  type CarriedSessionCookie,
+  type PlaywrightAuthCookie,
+} from "./AuthSessionCookieStore.ts";
 import { rawAsset } from "../rawAsset.ts";
 import { sandboxDisabled } from "./PreviewBrowserHost.ts";
 
@@ -20,52 +28,18 @@ const PASSKEYS_SCRIPT = rawAsset("preview/passkeys.raw.js");
 const LEGACY_PROXY_DIR_SUFFIX_RE = /^--proxy-[0-9a-f]{12}$/;
 
 const COOKIE_CARRYOVER_TIMEOUT_MS = 2_500;
-
-type PlaywrightCookie = Awaited<ReturnType<BrowserContext["cookies"]>>[number] & {
-  readonly partitionKey?: string;
-  readonly _crHasCrossSiteAncestor?: boolean;
-};
-
-type CarriedSessionCookie = Parameters<BrowserContext["addCookies"]>[0][number] & {
-  readonly partitionKey?: string;
-  readonly _crHasCrossSiteAncestor?: boolean;
-};
-
-function extractSessionCookies(cookies: ReadonlyArray<PlaywrightCookie>): CarriedSessionCookie[] {
-  const result: CarriedSessionCookie[] = [];
-  for (const cookie of cookies) {
-    // Chromium CDP marks session cookies strictly with expires === -1. Persistent cookies (expires > 0)
-    // are flushed to SQLite on close, and expires === 0 / non-numeric entries are expired or invalid.
-    if (cookie.expires !== -1) continue;
-    if (!cookie.name || !cookie.domain) continue;
-    result.push({
-      name: cookie.name,
-      value: cookie.value,
-      domain: cookie.domain,
-      path: cookie.path || "/",
-      expires: -1,
-      httpOnly: Boolean(cookie.httpOnly),
-      secure: Boolean(cookie.secure),
-      ...(cookie.sameSite ? { sameSite: cookie.sameSite } : {}),
-      ...(typeof cookie.partitionKey === "string" && cookie.partitionKey.length > 0
-        ? { partitionKey: cookie.partitionKey }
-        : {}),
-      ...(typeof cookie._crHasCrossSiteAncestor === "boolean"
-        ? { _crHasCrossSiteAncestor: cookie._crHasCrossSiteAncestor }
-        : {}),
-    });
-  }
-  return result;
-}
+const DEFAULT_PERSIST_DEBOUNCE_MS = 1_500;
 
 async function readContextCookiesWithTimeout(
   context: BrowserContext,
   timeoutMs = COOKIE_CARRYOVER_TIMEOUT_MS,
-): Promise<ReadonlyArray<PlaywrightCookie> | null> {
+): Promise<ReadonlyArray<PlaywrightAuthCookie> | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      Promise.resolve().then(() => context.cookies()),
+      Promise.resolve().then(
+        () => context.cookies() as Promise<ReadonlyArray<PlaywrightAuthCookie>>,
+      ),
       new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), timeoutMs);
         timer.unref?.();
@@ -77,9 +51,6 @@ async function readContextCookiesWithTimeout(
     if (timer !== undefined) clearTimeout(timer);
   }
 }
-
-const isPluginAuthProfileId = (profileId: string) =>
-  profileId === "ct-plugin-auth" || profileId.startsWith("ct-plugin-auth-");
 
 interface CdpSession {
   send(method: string, params?: object): Promise<unknown>;
@@ -151,6 +122,8 @@ interface Options {
   readonly fs?: Pick<typeof NodeFSP, "mkdir" | "rm"> & {
     readonly readdir?: typeof NodeFSP.readdir;
   };
+  readonly authSessionStore?: AuthSessionCookieStore;
+  readonly persistDebounceMs?: number;
 }
 
 const UA_PLATFORMS: Partial<Record<NodeJS.Platform, string>> = {
@@ -317,6 +290,8 @@ export class ServerBrowserContexts {
   >();
   private readonly publishedPersistentContexts = new WeakSet<BrowserContext>();
   private readonly carriedSessionCookies = new Map<string, ReadonlyArray<CarriedSessionCookie>>();
+  private readonly persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly persistQueues = new Map<string, Promise<void>>();
   private readonly profileTransitions = new Map<string, Promise<void>>();
   private readonly clearing = new Map<string, Promise<void>>();
   private browser: Promise<Browser> | undefined;
@@ -433,6 +408,7 @@ export class ServerBrowserContexts {
     const previous = this.profileTransitions.get(profileId);
     const transition = (async () => {
       await previous?.catch(Function.constVoid);
+      await this.persistQueues.get(profileId)?.catch(Function.constVoid);
       const context = await outgoing.catch(() => undefined);
       if (
         context &&
@@ -442,13 +418,17 @@ export class ServerBrowserContexts {
         !this.clearing.has(profileId) &&
         typeof context.cookies === "function"
       ) {
+        const capturedGeneration = this.options.authSessionStore?.captureGeneration(profileId);
         const allCookies = await readContextCookiesWithTimeout(context);
         if (allCookies !== null && !this.closing && !this.clearing.has(profileId)) {
           const sessionCookies = extractSessionCookies(allCookies);
-          if (sessionCookies.length > 0) {
-            this.carriedSessionCookies.set(profileId, sessionCookies);
-          } else {
-            this.carriedSessionCookies.delete(profileId);
+          // Always store the freshly observed snapshot (even when empty after sign-out) so a hot
+          // proxy switch distinguishes "signed out" from a cold restart and never resurrects disk cookies.
+          this.carriedSessionCookies.set(profileId, sessionCookies);
+          if (this.options.authSessionStore && isPluginAuthProfileId(profileId)) {
+            await this.options.authSessionStore
+              .save(profileId, sessionCookies, capturedGeneration)
+              .catch(Function.constVoid);
           }
         }
       }
@@ -464,13 +444,104 @@ export class ServerBrowserContexts {
     return transition;
   }
 
+  private cancelPersistTimer(profileId: string) {
+    const timer = this.persistTimers.get(profileId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.persistTimers.delete(profileId);
+    }
+  }
+
+  private enqueuePersist(profileId: string, fn: () => Promise<void>): Promise<void> {
+    const prev = this.persistQueues.get(profileId) ?? Promise.resolve();
+    const run = prev.catch(Function.constVoid).then(fn);
+    const tail = run.then(Function.constVoid, Function.constVoid);
+    this.persistQueues.set(profileId, tail);
+    void tail.finally(() => {
+      if (this.persistQueues.get(profileId) === tail) {
+        this.persistQueues.delete(profileId);
+      }
+    });
+    return run;
+  }
+
+  private async captureAndPersistContext(
+    profileId: string,
+    context: BrowserContext,
+    isStillCurrent?: () => boolean,
+  ) {
+    const store = this.options.authSessionStore;
+    if (!store || !isPluginAuthProfileId(profileId)) return;
+    if (!this.publishedPersistentContexts.has(context)) return;
+    if (typeof context.cookies !== "function") return;
+    const capturedGeneration = store.captureGeneration(profileId);
+    if (!(await store.isEnabled().catch(() => false))) return;
+    const allCookies = await readContextCookiesWithTimeout(context);
+    if (allCookies === null || this.clearing.has(profileId)) return;
+    if (isStillCurrent && !isStillCurrent()) return;
+    const sessionCookies = extractSessionCookies(allCookies);
+    await store.save(profileId, sessionCookies, capturedGeneration).catch(Function.constVoid);
+  }
+
+  async persistSessionCookies(profileId?: string): Promise<void> {
+    const store = this.options.authSessionStore;
+    if (!store || this.closing) return;
+    if (!(await store.isEnabled().catch(() => false))) return;
+    const targetIds =
+      profileId !== undefined
+        ? isPluginAuthProfileId(profileId)
+          ? [profileId]
+          : []
+        : [...this.persistentContexts.keys()].filter(isPluginAuthProfileId);
+    await Promise.allSettled(
+      targetIds.map((id) =>
+        this.enqueuePersist(id, async () => {
+          this.cancelPersistTimer(id);
+          if (this.closing || this.clearing.has(id)) return;
+          const entry = this.persistentContexts.get(id);
+          if (!entry) return;
+          const context = await entry.pending.catch(() => undefined);
+          if (!context || this.closing || this.clearing.has(id)) return;
+          if (this.persistentContexts.get(id)?.pending !== entry.pending) return;
+          await this.captureAndPersistContext(
+            id,
+            context,
+            () =>
+              !this.closing &&
+              !this.clearing.has(id) &&
+              this.persistentContexts.get(id)?.pending === entry.pending,
+          );
+        }),
+      ),
+    );
+  }
+
+  schedulePersistSessionCookies(profileId: string): void {
+    if (this.closing || !this.options.authSessionStore || !isPluginAuthProfileId(profileId)) return;
+    this.cancelPersistTimer(profileId);
+    const delayMs = this.options.persistDebounceMs ?? DEFAULT_PERSIST_DEBOUNCE_MS;
+    const timer = setTimeout(() => {
+      this.persistTimers.delete(profileId);
+      void this.persistSessionCookies(profileId).catch(Function.constVoid);
+    }, delayMs);
+    timer.unref?.();
+    this.persistTimers.set(profileId, timer);
+  }
+
   private async restoreSessionCookies(
     profileId: string,
     context: BrowserContext,
     isCurrent: () => boolean,
   ) {
-    const cookies = this.carriedSessionCookies.get(profileId);
-    if (!cookies || cookies.length === 0 || typeof context.addCookies !== "function") {
+    if (typeof context.addCookies !== "function") return;
+    const hasHotCarried = this.carriedSessionCookies.has(profileId);
+    let cookies = this.carriedSessionCookies.get(profileId);
+    if (!hasHotCarried && this.options.authSessionStore && isPluginAuthProfileId(profileId)) {
+      const persisted = await this.options.authSessionStore.load(profileId).catch(() => []);
+      if (!isCurrent()) return;
+      cookies = persisted;
+    }
+    if (!cookies || cookies.length === 0) {
       return;
     }
     try {
@@ -686,11 +757,14 @@ export class ServerBrowserContexts {
     const existing = this.clearing.get(profileId);
     if (existing) return existing;
     const clearing = (async () => {
+      this.cancelPersistTimer(profileId);
       this.carriedSessionCookies.delete(profileId);
       const persistent = this.persistentContexts.get(profileId);
       if (persistent) {
         this.persistentContexts.delete(profileId);
       }
+      await this.options.authSessionStore?.clearProfile(profileId).catch(Function.constVoid);
+      await this.persistQueues.get(profileId)?.catch(Function.constVoid);
       await this.profileTransitions.get(profileId)?.catch(Function.constVoid);
       if (persistent) {
         const context = await persistent.pending.catch(() => undefined);
@@ -723,6 +797,32 @@ export class ServerBrowserContexts {
     }
   }
 
+  async clearAllPluginAuthProfiles() {
+    if (this.closing) throw new Error("The preview browser is closed.");
+    const profileIds = new Set<string>([DEFAULT_PLUGIN_AUTH_PROFILE_ID]);
+    for (const id of this.persistentContexts.keys()) {
+      if (isPluginAuthProfileId(id)) profileIds.add(id);
+    }
+    for (const id of this.carriedSessionCookies.keys()) {
+      if (isPluginAuthProfileId(id)) profileIds.add(id);
+    }
+    const fs = this.fs();
+    if (fs.readdir) {
+      const entries = await fs.readdir(this.options.profilesDir).catch(() => [] as string[]);
+      for (const entry of entries) {
+        const name = String(entry);
+        const normalized = name.replace(/--proxy-[0-9a-f]{12}$/, "");
+        if (isPluginAuthProfileId(normalized)) {
+          profileIds.add(normalized);
+        }
+      }
+    }
+    for (const profileId of profileIds) {
+      await this.clearProfile(profileId);
+    }
+    await this.options.authSessionStore?.clearAll().catch(Function.constVoid);
+  }
+
   close() {
     this.closing ??= this.dispose();
     return this.closing;
@@ -730,17 +830,24 @@ export class ServerBrowserContexts {
 
   private async dispose() {
     clearTimeout(this.idleTimer);
+    for (const timer of this.persistTimers.values()) clearTimeout(timer);
+    this.persistTimers.clear();
     const clearings = [...this.clearing.values()];
+    const persistInFlight = [...this.persistQueues.values()];
     const transitions = [...this.profileTransitions.values()];
-    const persistents = [...this.persistentContexts.values()];
+    const persistentEntries = [...this.persistentContexts.entries()];
     const shared = [...this.contexts.values()];
     this.carriedSessionCookies.clear();
     this.persistentContexts.clear();
     this.contexts.clear();
+    await Promise.allSettled([...clearings, ...persistInFlight, ...transitions]);
     await Promise.allSettled([
-      ...clearings,
-      ...transitions,
-      ...persistents.map(async ({ pending }) => (await pending).close()),
+      ...persistentEntries.map(async ([profileId, { pending }]) => {
+        const context = await pending.catch(() => undefined);
+        if (!context) return;
+        await this.captureAndPersistContext(profileId, context).catch(Function.constVoid);
+        await context.close();
+      }),
       ...shared.map(async (pending) => (await pending).close()),
     ]);
     const browser = await this.browser?.catch(() => undefined);

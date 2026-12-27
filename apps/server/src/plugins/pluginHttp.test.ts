@@ -22,6 +22,13 @@ import * as ProcessRunner from "../processRunner.ts";
 import type { PluginInspectResult, PluginRecordView } from "./pluginContract.ts";
 import { getReadOnlyPolicySnapshot } from "../policy/readOnlyPolicyRegistry.ts";
 import { isSafeReadOnlyMcpTool } from "../policy/readOnlyPermissionPolicy.ts";
+import {
+  AuthSessionPersistenceError,
+  AuthSessionPersistencePolicyError,
+  isAuthSessionPersistencePolicyError,
+  type PluginAuthSessionSettings,
+} from "../preview/AuthSessionCookieStore.ts";
+import * as ServerBrowser from "../preview/ServerBrowser.ts";
 import * as PluginHttp from "./pluginHttp.ts";
 import * as PluginService from "./PluginService.ts";
 
@@ -35,6 +42,7 @@ function createTestWebHandler(options?: {
   readonly baseDir?: string;
   readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
   readonly workspaceSearchRoots?: ReadonlyArray<string>;
+  readonly serverBrowser?: Partial<ServerBrowser.ServerBrowser["Service"]>;
 }) {
   const baseLayer = Layer.mergeAll(
     NodeServices.layer,
@@ -53,8 +61,19 @@ function createTestWebHandler(options?: {
     workspaceSearchRoots: options?.workspaceSearchRoots ?? [],
   }).pipe(Layer.provide(configLayer), Layer.provide(baseLayer));
 
+  const routesLayer = options?.serverBrowser
+    ? PluginHttp.layer.pipe(
+        Layer.provide(
+          Layer.succeed(
+            ServerBrowser.ServerBrowser,
+            options.serverBrowser as ServerBrowser.ServerBrowser["Service"],
+          ),
+        ),
+      )
+    : PluginHttp.layer;
+
   const appLayer = Layer.mergeAll(
-    PluginHttp.layer,
+    routesLayer,
     ServerHttp.layerBrowserApiCors,
     makeAuthLayer(options?.scopes ?? [AuthOrchestrationOperateScope]),
   ).pipe(Layer.provide(pluginServiceLayer), Layer.provide(configLayer), Layer.provide(baseLayer));
@@ -71,6 +90,7 @@ function acquireTestWebHandler(options?: {
   readonly baseDir?: string;
   readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
   readonly workspaceSearchRoots?: ReadonlyArray<string>;
+  readonly serverBrowser?: Partial<ServerBrowser.ServerBrowser["Service"]>;
 }) {
   return Effect.acquireRelease(
     Effect.sync(() => createTestWebHandler(options)),
@@ -1928,5 +1948,114 @@ describe("pluginHttp", () => {
           }).pipe(Effect.provide(Layer.mergeAll(baseLayer, serverConfigLayer, pluginServiceLayer)));
         }),
       ).pipe(Effect.provide(testUtilLayer)),
+  );
+
+  it.live(
+    "exposes /api/plugins/_auth-session settings, toggle, policy lock, and clear routes",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          let state: PluginAuthSessionSettings = {
+            enabled: false,
+            userEnabled: false,
+            policy: "user_controlled",
+            hasPersistedSession: false,
+            savedAt: null,
+          };
+          let lockByEnv = false;
+
+          const { handler } = yield* acquireTestWebHandler({
+            serverBrowser: {
+              getPluginAuthSessionSettings: () => Effect.sync(() => state),
+              setPluginAuthSessionPersistence: (enabled) =>
+                Effect.try({
+                  try: () => {
+                    if (lockByEnv && enabled) {
+                      throw new AuthSessionPersistencePolicyError({
+                        message: "Disabled by policy.",
+                      });
+                    }
+                    state = {
+                      ...state,
+                      enabled,
+                      userEnabled: enabled,
+                      hasPersistedSession: enabled,
+                      savedAt: enabled ? 1_735_267_200_000 : null,
+                    };
+                    return state;
+                  },
+                  catch: (cause) =>
+                    isAuthSessionPersistencePolicyError(cause)
+                      ? cause
+                      : new AuthSessionPersistenceError({ cause }),
+                }),
+              clearPluginAuthSession: () =>
+                Effect.sync(() => {
+                  state = { ...state, hasPersistedSession: false, savedAt: null };
+                  return state;
+                }),
+            },
+          });
+
+          yield* Effect.promise(async () => {
+            const initial = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_auth-session"),
+            );
+            expect(initial.status).toBe(200);
+            expect(await initial.json()).toEqual({
+              enabled: false,
+              userEnabled: false,
+              policy: "user_controlled",
+              hasPersistedSession: false,
+              savedAt: null,
+            });
+
+            const badPost = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_auth-session", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ persistSessionCookies: "yes" }),
+              }),
+            );
+            expect(badPost.status).toBe(400);
+
+            const enabledRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_auth-session", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ persistSessionCookies: true }),
+              }),
+            );
+            expect(enabledRes.status).toBe(200);
+            expect(await enabledRes.json()).toMatchObject({
+              enabled: true,
+              hasPersistedSession: true,
+            });
+
+            const clearRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_auth-session/clear", {
+                method: "POST",
+              }),
+            );
+            expect(clearRes.status).toBe(200);
+            expect(await clearRes.json()).toMatchObject({
+              enabled: true,
+              hasPersistedSession: false,
+              savedAt: null,
+            });
+
+            lockByEnv = true;
+            const lockedRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_auth-session", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ persistSessionCookies: true }),
+              }),
+            );
+            expect(lockedRes.status).toBe(403);
+            expect(await lockedRes.json()).toMatchObject({ code: "policy_locked" });
+          });
+        }),
+      ),
   );
 });

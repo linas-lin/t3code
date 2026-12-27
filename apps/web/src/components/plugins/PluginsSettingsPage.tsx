@@ -48,6 +48,7 @@ import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { PluginAuthSessionSection } from "./PluginAuthSessionSection";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
 import { shortcutLabelForPluginToggle } from "./pluginKeybindings";
 import { reloadAllPluginsWithToast } from "./pluginReloadAll";
@@ -1865,6 +1866,8 @@ export function PluginManagementSections({
           </div>
         )}
       </SettingsSection>
+
+      <PluginAuthSessionSection />
 
       <Dialog
         open={configureTarget !== null}

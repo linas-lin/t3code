@@ -1,10 +1,14 @@
-// oxlint-disable effecttsgo/global-timers -- Hands a real file on disk to a real desktop browser; a fake timer holds a profile removal open.
+// oxlint-disable effecttsgo/global-timers, effecttsgo/node-builtin-import -- Hands a real file on disk to a real desktop browser; a fake timer holds a profile removal open.
 import * as NodeEvents from "node:events";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile";
 import { chromium, type Browser, type BrowserContext, type BrowserType } from "playwright-core";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { AuthSessionCookieStore } from "./AuthSessionCookieStore.ts";
 import { ServerBrowserContexts } from "./ServerBrowserContexts.ts";
 
 const launches = {
@@ -780,5 +784,125 @@ describe("ServerBrowserContexts", () => {
     expect(afterClearCtx.addCookies).not.toHaveBeenCalled();
 
     await pool.close();
+  });
+
+  it("persists encrypted plugin-auth session cookies on dispose and restores on cold start when enabled", async () => {
+    const tempDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "ctx-auth-persist-"));
+    try {
+      const store1 = new AuthSessionCookieStore({ baseDir: tempDir, env: {} });
+      await store1.setUserEnabled(true);
+
+      const sessionCookie = {
+        name: "ESTSAUTH",
+        value: "persisted-across-restart",
+        domain: ".login.microsoftonline.com",
+        path: "/",
+        expires: -1,
+        httpOnly: true,
+        secure: true,
+        sameSite: "None" as const,
+      };
+      const firstCtx = Object.assign(makeContext(), {
+        cookies: vi.fn(async () => [sessionCookie]),
+        addCookies: vi.fn(async () => {}),
+      });
+      launches.persistent.mockResolvedValueOnce(firstCtx as unknown as BrowserContext);
+
+      const pool1 = new ServerBrowserContexts({ ...options(), authSessionStore: store1 });
+      await pool1.contextFor("ct-plugin-auth");
+      // Dispose captures active session cookies to encrypted disk snapshot before closing.
+      await pool1.close();
+      expect((await store1.getSettings()).hasPersistedSession).toBe(true);
+
+      // Simulate cold restart with a fresh ServerBrowserContexts and fresh store instance.
+      const store2 = new AuthSessionCookieStore({ baseDir: tempDir, env: {} });
+      const restartedCtx = Object.assign(makeContext(), {
+        cookies: vi.fn(async () => [sessionCookie]),
+        addCookies: vi.fn(async () => {}),
+      });
+      launches.persistent.mockResolvedValueOnce(restartedCtx as unknown as BrowserContext);
+
+      const pool2 = new ServerBrowserContexts({ ...options(), authSessionStore: store2 });
+      await pool2.contextFor("ct-plugin-auth");
+      expect(restartedCtx.addCookies).toHaveBeenCalledWith([
+        expect.objectContaining({
+          name: "ESTSAUTH",
+          value: "persisted-across-restart",
+          expires: -1,
+        }),
+      ]);
+
+      // Clearing profile deletes disk snapshot too.
+      await pool2.clearProfile("ct-plugin-auth");
+      expect((await store2.getSettings()).hasPersistedSession).toBe(false);
+      await pool2.close();
+    } finally {
+      await NodeFSP.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not resurrect disk cookies on hot proxy switch after sign-out, slow persist vs clear race, or derived profile clearAll", async () => {
+    const tempDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "ctx-auth-races-"));
+    try {
+      const store = new AuthSessionCookieStore({ baseDir: tempDir, env: {} });
+      await store.setUserEnabled(true);
+
+      const sessionCookie = {
+        name: "ESTSAUTH",
+        value: "initial-session",
+        domain: ".login.microsoftonline.com",
+        path: "/",
+        expires: -1,
+        httpOnly: true,
+        secure: true,
+        sameSite: "None" as const,
+      };
+      // Seed disk snapshot before starting.
+      await store.save("ct-plugin-auth", [sessionCookie]);
+      await store.save("ct-plugin-auth-qa", [sessionCookie]);
+
+      // 1. Hot proxy switch after sign-out (empty cookies) must NOT fall back to disk even if save([]) fails.
+      const saveSpy = vi.spyOn(store, "save").mockRejectedValueOnce(new Error("disk write failed"));
+      const signedOutCtx = Object.assign(makeContext(), {
+        cookies: vi.fn(async () => []),
+        addCookies: vi.fn(async () => {}),
+      });
+      const switchedCtx = Object.assign(makeContext(), {
+        cookies: vi.fn(async () => []),
+        addCookies: vi.fn(async () => {}),
+      });
+      launches.persistent
+        .mockResolvedValueOnce(signedOutCtx as unknown as BrowserContext)
+        .mockResolvedValueOnce(switchedCtx as unknown as BrowserContext);
+
+      const pool = new ServerBrowserContexts({ ...options(), authSessionStore: store });
+      await pool.contextFor("ct-plugin-auth");
+      await pool.contextFor("ct-plugin-auth", undefined, "socks5://127.0.0.1:1081");
+      expect(switchedCtx.addCookies).not.toHaveBeenCalled();
+      saveSpy.mockRestore();
+
+      // 2. Slow persistSessionCookies racing with clearProfile must not resurrect cookies.
+      const gate = Promise.withResolvers<void>();
+      const slowQaCtx = Object.assign(makeContext(), {
+        cookies: vi.fn(async () => {
+          await gate.promise;
+          return [sessionCookie];
+        }),
+        addCookies: vi.fn(async () => {}),
+      });
+      launches.persistent.mockResolvedValueOnce(slowQaCtx as unknown as BrowserContext);
+      await pool.contextFor("ct-plugin-auth-qa");
+
+      const persisting = pool.persistSessionCookies("ct-plugin-auth-qa");
+      const clearingAll = pool.clearAllPluginAuthProfiles();
+      gate.resolve();
+      await Promise.all([persisting, clearingAll]);
+
+      expect(slowQaCtx.close).toHaveBeenCalled();
+      expect((await store.getSettings()).hasPersistedSession).toBe(false);
+      await pool.close();
+    } finally {
+      await NodeFSP.rm(tempDir, { recursive: true, force: true });
+    }
   });
 });

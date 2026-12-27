@@ -1,6 +1,7 @@
 import { readDesktopPrimaryBearerToken } from "../../environments/primary/desktopAuth";
 import { resolvePrimaryEnvironmentHttpUrl } from "../../environments/primary/target";
 import type {
+  PluginAuthSessionSettings,
   PluginInspectRequest,
   PluginInspectResult,
   PluginInstallRequest,
@@ -38,6 +39,15 @@ async function resolvePluginRequestAuth(): Promise<{
   return { credentials: "omit", bearerToken };
 }
 
+export interface PluginHttpError extends Error {
+  readonly status: number;
+  readonly code?: string | undefined;
+}
+
+export function isPluginHttpError(error: unknown): error is PluginHttpError {
+  return error instanceof Error && typeof (error as { status?: unknown }).status === "number";
+}
+
 async function requestPluginJson<T>(
   path: string,
   init: { readonly method?: "GET" | "POST"; readonly body?: unknown } = {},
@@ -60,15 +70,45 @@ async function requestPluginJson<T>(
     ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
   });
 
-  const payload = (await response.json().catch(() => ({}))) as { error?: string } & T;
+  const payload = (await response.json().catch(() => ({}))) as {
+    error?: string;
+    code?: string;
+  } & T;
   if (!response.ok) {
-    throw new Error(payload.error || `Plugin request failed (${response.status})`);
+    const error = Object.assign(
+      new Error(payload.error || `Plugin request failed (${response.status})`),
+      {
+        status: response.status,
+        ...(typeof payload.code === "string" ? { code: payload.code } : {}),
+      },
+    ) as PluginHttpError;
+    throw error;
   }
   return payload;
 }
 
 export function listPlugins(): Promise<PluginListResponse> {
   return requestPluginJson<PluginListResponse>("");
+}
+
+export function getPluginAuthSessionSettings(): Promise<PluginAuthSessionSettings> {
+  return requestPluginJson<PluginAuthSessionSettings>("/_auth-session");
+}
+
+export function setPluginAuthSessionPersistence(
+  persistSessionCookies: boolean,
+): Promise<PluginAuthSessionSettings> {
+  return requestPluginJson<PluginAuthSessionSettings>("/_auth-session", {
+    method: "POST",
+    body: { persistSessionCookies },
+  });
+}
+
+export function clearPluginAuthSession(): Promise<PluginAuthSessionSettings> {
+  return requestPluginJson<PluginAuthSessionSettings>("/_auth-session/clear", {
+    method: "POST",
+    body: {},
+  });
 }
 
 export function inspectPluginSource(request: PluginInspectRequest): Promise<PluginInspectResult> {

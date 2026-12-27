@@ -87,11 +87,21 @@ import * as Stream from "effect/Stream";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type { CDPSession, Download, FileChooser, Frame, Page } from "playwright-core";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { PENDING_ATTACHMENT_THREAD_SEGMENT } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
+import {
+  AuthSessionCookieStore,
+  AuthSessionPersistenceError,
+  type AuthSessionPersistencePolicyError,
+  DEFAULT_PLUGIN_AUTH_PROFILE_ID,
+  isAuthSessionPersistencePolicyError,
+  isPluginAuthProfileId,
+  type PluginAuthSessionSettings,
+} from "./AuthSessionCookieStore.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
 import * as PreviewManager from "./Manager.ts";
@@ -117,7 +127,11 @@ import { rawAsset } from "../rawAsset.ts";
 type ServerBrowserContextsLike = Pick<
   ServerBrowserContexts,
   "contextFor" | "scratchPage" | "connectDesktopPage" | "clearProfile" | "close"
->;
+> & {
+  readonly persistSessionCookies?: ServerBrowserContexts["persistSessionCookies"];
+  readonly schedulePersistSessionCookies?: ServerBrowserContexts["schedulePersistSessionCookies"];
+  readonly clearAllPluginAuthProfiles?: ServerBrowserContexts["clearAllPluginAuthProfiles"];
+};
 
 interface ServerBrowserContextsFactory {
   readonly create: (
@@ -368,6 +382,20 @@ export class ServerBrowser extends Context.Service<
     readonly runSilentAuth: (
       input: ValidatedSilentAuthInput,
     ) => Effect.Effect<SilentAuthBrowserResult>;
+
+    readonly getPluginAuthSessionSettings?: () => Effect.Effect<PluginAuthSessionSettings>;
+
+    readonly setPluginAuthSessionPersistence?: (
+      enabled: boolean,
+    ) => Effect.Effect<
+      PluginAuthSessionSettings,
+      AuthSessionPersistencePolicyError | AuthSessionPersistenceError
+    >;
+
+    readonly clearPluginAuthSession?: () => Effect.Effect<
+      PluginAuthSessionSettings,
+      PreviewClearProfileError
+    >;
 
     readonly profileReporter: Effect.Effect<ProfileReporter, never, Scope.Scope>;
   }
@@ -700,10 +728,28 @@ const make = Effect.gen(function* () {
   let hostConnectionId: string | null = null;
   let viewerResizeOrder = 0;
 
+  const secretStore = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
+  const authSessionStore = new AuthSessionCookieStore({
+    baseDir: NodePath.join(config.stateDir, "server-browser"),
+    env: process.env,
+    ...(Option.isSome(secretStore)
+      ? {
+          getOrCreateKey: () =>
+            runPromise(secretStore.value.getOrCreateRandom("ct-plugin-auth-session-key", 32)),
+        }
+      : {}),
+  });
+  if (authSessionStore.getPolicy() === "disabled_by_env") {
+    yield* Effect.promise(() =>
+      authSessionStore.enforcePolicyOnStartup().catch(Function.constVoid),
+    ).pipe(Effect.forkScoped);
+  }
+
   const contextsProvider = yield* ServerBrowserContextsProvider;
   const contexts = contextsProvider.create({
     profilesDir: NodePath.join(config.stateDir, "server-browser", "profiles"),
     idleBrowserMs: 5 * 60_000,
+    authSessionStore,
     executable: () => runPromise(previewBrowser.executable),
     chrome: { version: PreviewBrowser.VERSION, platform: host.platform },
     // An agent scope keeps Chrome out of the server's memory protection and OOM score.
@@ -958,6 +1004,9 @@ const make = Effect.gen(function* () {
       url: ServerBrowserPage.withoutDataPayload(url).slice(0, 2048),
       title,
     });
+    if (tab.profileId && isPluginAuthProfileId(tab.profileId)) {
+      contexts.schedulePersistSessionCookies?.(tab.profileId);
+    }
     void watchTitle(tab, title);
   };
 
@@ -1255,6 +1304,12 @@ const make = Effect.gen(function* () {
         .catch(Function.constVoid);
       if (tab.isolatedContext)
         void closed.then(() => page.context().close()).catch(Function.constVoid);
+      if (tab.profileId && isPluginAuthProfileId(tab.profileId)) {
+        const authProfileId = tab.profileId;
+        void closed
+          .then(() => contexts.persistSessionCookies?.(authProfileId))
+          .catch(Function.constVoid);
+      }
     }
     void tab.recording?.encoder.close().catch(Function.constVoid);
     void NodeFSP.rm(downloadDir(tab), { recursive: true, force: true }).catch(Function.constVoid);
@@ -4557,11 +4612,47 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const getPluginAuthSessionSettings = () => Effect.promise(() => authSessionStore.getSettings());
+
+  const setPluginAuthSessionPersistence = (enabled: boolean) =>
+    Effect.tryPromise({
+      try: async () => {
+        const updated = await authSessionStore.setUserEnabled(enabled);
+        if (enabled && updated.enabled) {
+          await contexts.persistSessionCookies?.().catch(Function.constVoid);
+          return await authSessionStore.getSettings();
+        }
+        return updated;
+      },
+      catch: (cause) =>
+        isAuthSessionPersistencePolicyError(cause)
+          ? cause
+          : new AuthSessionPersistenceError({ cause }),
+    });
+
+  const clearPluginAuthSession = () =>
+    Effect.tryPromise({
+      try: async () => {
+        if (contexts.clearAllPluginAuthProfiles) {
+          await contexts.clearAllPluginAuthProfiles();
+        } else {
+          await contexts.clearProfile(DEFAULT_PLUGIN_AUTH_PROFILE_ID);
+          await authSessionStore.clearAll();
+        }
+        return await authSessionStore.getSettings();
+      },
+      catch: (cause) =>
+        new PreviewClearProfileError({ profileId: DEFAULT_PLUGIN_AUTH_PROFILE_ID, cause }),
+    });
+
   return ServerBrowser.of({
     attachViewer,
     clearProfile,
     readAuthCookies,
     runSilentAuth,
+    getPluginAuthSessionSettings,
+    setPluginAuthSessionPersistence,
+    clearPluginAuthSession,
     profileReporter,
     openDownload,
     answerFileChooser,

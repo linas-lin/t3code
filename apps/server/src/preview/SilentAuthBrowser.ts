@@ -643,7 +643,9 @@ async function raceWithAbortAndTimeout<T>(
 }
 
 export async function runSilentAuthBrowserSession(params: {
-  readonly contexts: Pick<ServerBrowserContexts, "contextFor">;
+  readonly contexts: Pick<ServerBrowserContexts, "contextFor"> & {
+    readonly persistSessionCookies?: (profileId: string) => Promise<void>;
+  };
   readonly host: { readonly platform: NodeJS.Platform; readonly arch: string };
   readonly input: ValidatedSilentAuthInput;
   readonly signal?: AbortSignal | undefined;
@@ -891,5 +893,6 @@ export async function runSilentAuthBrowserSession(params: {
     };
   } finally {
     await page?.close().catch(Function.constVoid);
+    await contexts.persistSessionCookies?.(input.profileId).catch(Function.constVoid);
   }
 }

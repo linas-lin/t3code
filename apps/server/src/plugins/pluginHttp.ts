@@ -16,6 +16,8 @@ import {
   failEnvironmentInternal,
   failEnvironmentScopeRequired,
 } from "../auth/http.ts";
+import { isAuthSessionPersistencePolicyError } from "../preview/AuthSessionCookieStore.ts";
+import * as ServerBrowser from "../preview/ServerBrowser.ts";
 import { requestUrl } from "../requestUrl.ts";
 import {
   PLUGIN_API_VERSION,
@@ -505,6 +507,117 @@ export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const service = yield* PluginService.PluginService;
     const baseHttpClient = yield* HttpClient.HttpClient;
+    const serverBrowserOption = yield* Effect.serviceOption(ServerBrowser.ServerBrowser);
+
+    const authSessionGetRoute = HttpRouter.add(
+      "GET",
+      `${ROUTE_PREFIX}/_auth-session`,
+      Effect.gen(function* () {
+        yield* requireOperateSession;
+        const getSettings = Option.isSome(serverBrowserOption)
+          ? serverBrowserOption.value.getPluginAuthSessionSettings
+          : undefined;
+        if (!getSettings) {
+          return jsonNoStore(
+            {
+              error: "Shared plugin auth browser is unavailable on this server.",
+              code: "auth_browser_unavailable",
+            },
+            501,
+          );
+        }
+        const settings = yield* getSettings();
+        return jsonNoStore(settings);
+      }),
+    );
+
+    const authSessionSetRoute = HttpRouter.add(
+      "POST",
+      `${ROUTE_PREFIX}/_auth-session`,
+      Effect.gen(function* () {
+        yield* requireOperateSession;
+        const setPersistence = Option.isSome(serverBrowserOption)
+          ? serverBrowserOption.value.setPluginAuthSessionPersistence
+          : undefined;
+        if (!setPersistence) {
+          return jsonNoStore(
+            {
+              error: "Shared plugin auth browser is unavailable on this server.",
+              code: "auth_browser_unavailable",
+            },
+            501,
+          );
+        }
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(Effect.orElseSucceed(() => null));
+        if (!isRecord(body) || typeof body.persistSessionCookies !== "boolean") {
+          return jsonNoStore(
+            {
+              error: "Request body must include boolean field 'persistSessionCookies'.",
+              code: "invalid_request",
+            },
+            400,
+          );
+        }
+        return yield* setPersistence(body.persistSessionCookies).pipe(
+          Effect.map((settings) => jsonNoStore(settings)),
+          Effect.catch((error) => {
+            if (isAuthSessionPersistencePolicyError(error)) {
+              return Effect.succeed(jsonNoStore({ error: error.message, code: error.code }, 403));
+            }
+            return Effect.logWarning("Failed to update plugin auth session persistence.", {
+              error,
+            }).pipe(
+              Effect.as(
+                jsonNoStore(
+                  {
+                    error: "Failed to update plugin auth session persistence.",
+                    code: "internal_error",
+                  },
+                  500,
+                ),
+              ),
+            );
+          }),
+        );
+      }),
+    );
+
+    const authSessionClearRoute = HttpRouter.add(
+      "POST",
+      `${ROUTE_PREFIX}/_auth-session/clear`,
+      Effect.gen(function* () {
+        yield* requireOperateSession;
+        const clearSession = Option.isSome(serverBrowserOption)
+          ? serverBrowserOption.value.clearPluginAuthSession
+          : undefined;
+        if (!clearSession) {
+          return jsonNoStore(
+            {
+              error: "Shared plugin auth browser is unavailable on this server.",
+              code: "auth_browser_unavailable",
+            },
+            501,
+          );
+        }
+        return yield* clearSession().pipe(
+          Effect.map((settings) => jsonNoStore(settings)),
+          Effect.catch((error) =>
+            Effect.logWarning("Failed to clear shared plugin auth session.", { error }).pipe(
+              Effect.as(
+                jsonNoStore(
+                  {
+                    error: "Failed to clear shared plugin auth session.",
+                    code: "internal_error",
+                  },
+                  500,
+                ),
+              ),
+            ),
+          ),
+        );
+      }),
+    );
 
     const listRoute = HttpRouter.add(
       "GET",
@@ -779,6 +892,9 @@ export const layer = Layer.unwrap(
     );
 
     return Layer.mergeAll(
+      authSessionGetRoute,
+      authSessionSetRoute,
+      authSessionClearRoute,
       listRoute,
       inspectRoute,
       installRoute,

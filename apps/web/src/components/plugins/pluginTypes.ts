@@ -886,6 +886,19 @@ export interface CtPluginRegistration {
   readonly services?: Readonly<Record<string, PluginServiceHandler>> | undefined;
 }
 
+export type PluginAuthSessionPersistencePolicy =
+  | "user_controlled"
+  | "disabled_by_env"
+  | "enabled_by_env";
+
+export interface PluginAuthSessionSettings {
+  readonly enabled: boolean;
+  readonly userEnabled: boolean;
+  readonly policy: PluginAuthSessionPersistencePolicy;
+  readonly hasPersistedSession: boolean;
+  readonly savedAt: number | null;
+}
+
 export interface CtPluginContext {
   readonly pluginId: string;
   readonly manifest: CtPluginManifest;
