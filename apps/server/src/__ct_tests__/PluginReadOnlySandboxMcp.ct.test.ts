@@ -339,7 +339,9 @@ it.live(
             arguments: {},
           });
           expect(proxyBlocked?.isError).toBe(true);
-          expect(JSON.stringify(proxyBlocked?.content ?? [])).toContain("read-only sandbox");
+          expect(JSON.stringify(proxyBlocked?.content ?? [])).toContain(
+            "restricted plugin sandbox",
+          );
 
           const proxyAllowed = await roClient.call("tool_call", {
             name: "plugin_ro_query",
@@ -353,11 +355,11 @@ it.live(
 
           const roWrite = await roClient.call("probe_write");
           expect(roWrite?.isError).toBe(true);
-          expect(JSON.stringify(roWrite?.content ?? [])).toContain("read-only sandbox");
+          expect(JSON.stringify(roWrite?.content ?? [])).toContain("restricted plugin sandbox");
 
           const roAct = await roClient.call("probe_act");
           expect(roAct?.isError).toBe(true);
-          expect(JSON.stringify(roAct?.content ?? [])).toContain("read-only sandbox");
+          expect(JSON.stringify(roAct?.content ?? [])).toContain("restricted plugin sandbox");
 
           // Plugin MCP tools from read_only thread: only readOnly: true && !destructive allowed
           const roPluginOk = await roClient.call("plugin_ro_query");
@@ -370,7 +372,7 @@ it.live(
           ]) {
             const res = await roClient.call(blockedTool);
             expect(res?.isError).toBe(true);
-            expect(JSON.stringify(res?.content ?? [])).toContain("read-only sandbox");
+            expect(JSON.stringify(res?.content ?? [])).toContain("restricted plugin sandbox");
           }
 
           expect(builtinCallLog).toEqual(["probe_read"]);

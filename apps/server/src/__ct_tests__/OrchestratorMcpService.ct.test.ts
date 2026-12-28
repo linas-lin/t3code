@@ -19,6 +19,7 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -71,9 +72,12 @@ describe("OrchestratorMcpService provider resolution (CT)", () => {
     skills: [],
   });
 
-  const serverConfigLayer = ServerConfig.layerTest(process.cwd(), {
-    prefix: "t3-orchestrator-mcp-ct-",
-  }).pipe(Layer.provide(NodeServices.layer));
+  const serverConfigLayer = Layer.mergeAll(
+    ServerConfig.layerTest(process.cwd(), {
+      prefix: "t3-orchestrator-mcp-ct-",
+    }),
+    SqlitePersistence.layerMemory,
+  ).pipe(Layer.provide(NodeServices.layer));
 
   const providerRegistryLayer = (providers: ReadonlyArray<ServerProvider>) =>
     Layer.mock(ProviderRegistry.ProviderRegistry)({
