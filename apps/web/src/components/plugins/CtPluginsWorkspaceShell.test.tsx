@@ -116,9 +116,13 @@ vi.mock("../ui/menu", async (importOriginal) => ({
   MenuItemLabel: ({ children }: { children?: ReactNode }) => createElement("span", null, children),
 }));
 
+// Reads server and settings state this suite does not set up.
+vi.mock("./PluginAuthSessionSection", () => ({ PluginAuthSessionSection: () => null }));
+
 import { Select } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { CtPluginsSettingsPanel } from "./CtPluginsSettingsPanel";
+import { PluginSettingsView } from "./PluginSettingsView";
 import { CtPluginsTopBar } from "./CtPluginsTopBar";
 import { CtPluginsWorkspaceShell } from "./CtPluginsWorkspaceShell";
 import { usePluginCommandItems } from "./pluginCommandItems";
@@ -361,7 +365,13 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
     ]);
 
     const renderPanel = () =>
-      hookRuntime.withInstance("panel", () => CtPluginsSettingsPanel({ canClose: true, onClose }));
+      hookRuntime.withInstance("panel", () =>
+        CtPluginsSettingsPanel({
+          canClose: true,
+          onClose,
+          initialSection: { kind: "general" },
+        }),
+      );
 
     let tree = renderPanel();
 
@@ -411,16 +421,17 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
     (bgNavBtn.props.onClick as () => void)();
 
     tree = renderPanel();
-    const pluginSection = findElements(
-      tree,
-      (el) => el.props["data-slot"] === "ct-plugins-settings-plugin",
-    )[0];
-    expect(pluginSection?.props["data-target-plugin-id"]).toBe("bg-relay");
-    expect(pluginSection?.props["data-plugin-id"]).toBeUndefined();
+    const pluginView = findElements(tree, (el) => el.type === PluginSettingsView)[0]!;
+    expect(pluginView.props.plugin).toMatchObject({ id: "bg-relay" });
+    const pluginHtml = renderToStaticMarkup(pluginView);
+    expect(pluginHtml).toContain('data-target-plugin-id="bg-relay"');
+    expect(pluginHtml).not.toContain("data-plugin-id=");
+    expect(pluginHtml).toContain("Slack Relay Config");
+    expect(pluginHtml).toContain("BG Config Body");
 
     // 6. Close button invokes onClose.
     const closeBtn = findElements(
-      tree,
+      pluginView.props.closeButton as ReactNode,
       (el) => el.props["data-slot"] === "ct-plugins-settings-close",
     )[0]!;
     (closeBtn.props.onClick as () => void)();
@@ -635,11 +646,9 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
           initialSection: { kind: "plugin", pluginId: "tasks" },
         }),
       );
-    const chip = findElements(
-      renderPanel(),
-      (el) => el.props["data-slot"] === "plugin-workspace-header-chip",
-    )[0]!;
-    (chip.props.onClick as () => void)();
+    // The chip leads to the shared list, where the collection binding is managed.
+    const view = findElements(renderPanel(), (el) => el.type === PluginSettingsView)[0]!;
+    (view.props.onManagePlugins as () => void)();
     const manageSection = findElements(
       renderPanel(),
       (el) => el.props["data-slot"] === "ct-plugins-settings-manage",
@@ -878,14 +887,10 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
       search: { tab: "vpn" },
     });
     let tree = renderPanel();
-    const opsSection = findElements(
-      tree,
-      (el) => el.props["data-slot"] === "ct-plugins-settings-plugin",
-    )[0];
-    expect(opsSection?.props["data-target-plugin-id"]).toBe("ct-ops");
-    expect(opsSection?.props["data-plugin-id"]).toBeUndefined();
-    const opsCompEl = findElements(tree, (el) => el.type === OpsSettingsComp)[0];
-    expect(opsCompEl?.props.search).toEqual({ tab: "vpn" });
+    const pluginView = () => findElements(tree, (el) => el.type === PluginSettingsView)[0]!;
+    expect(pluginView().props.plugin).toMatchObject({ id: "ct-ops" });
+    renderToStaticMarkup(pluginView());
+    expect(receivedSearches).toEqual([{ tab: "vpn" }]);
 
     // 2. Clicking another plugin in the left nav overrides target and clears search
     const tasksNavBtn = findElements(
@@ -894,14 +899,8 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
     )[0]!;
     (tasksNavBtn.props.onClick as () => void)();
     tree = renderPanel();
-    const tasksSection = findElements(
-      tree,
-      (el) => el.props["data-slot"] === "ct-plugins-settings-plugin",
-    )[0];
-    expect(tasksSection?.props["data-target-plugin-id"]).toBe("ct-tasks");
-    expect(tasksSection?.props["data-plugin-id"]).toBeUndefined();
-    const otherCompEl = findElements(tree, (el) => el.type === OtherSettingsComp)[0];
-    expect(otherCompEl?.props.search).toBeUndefined();
+    expect(pluginView().props.plugin).toMatchObject({ id: "ct-tasks" });
+    expect(pluginView().props.search).toBeUndefined();
 
     // 3. Re-opening settings with a new nonce switches back to ct-ops with new search
     usePluginStore.getState().openWorkspaceSettings({
@@ -910,8 +909,8 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
       search: { tab: "logs" },
     });
     tree = renderPanel();
-    const opsCompEl2 = findElements(tree, (el) => el.type === OpsSettingsComp)[0];
-    expect(opsCompEl2?.props.search).toEqual({ tab: "logs" });
+    expect(pluginView().props.plugin).toMatchObject({ id: "ct-ops" });
+    expect(pluginView().props.search).toEqual({ tab: "logs" });
 
     // 4. Targeting an unavailable plugin opens Manage plugins section
     usePluginStore.getState().openWorkspaceSettings({
@@ -924,6 +923,5 @@ describe("CtPluginsWorkspaceShell & CtPluginsSettingsPanel", () => {
       (el) => el.props["data-slot"] === "ct-plugins-settings-manage",
     )[0];
     expect(manageSection).toBeDefined();
-    expect(receivedSearches).toHaveLength(0);
   });
 });

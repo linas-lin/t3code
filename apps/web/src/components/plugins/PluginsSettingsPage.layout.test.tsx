@@ -84,8 +84,9 @@ vi.mock("zustand", async (importOriginal) => {
   };
 });
 
+const navigate = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-router", () => ({
-  useNavigate: () => vi.fn(),
+  useNavigate: () => navigate,
 }));
 
 vi.mock("gt-react", async (importOriginal) => {
@@ -107,19 +108,21 @@ vi.mock("../ui/tooltip", async (importOriginal) => ({
   TooltipPopup: () => null,
 }));
 
-import { Dialog } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { MenuItem } from "../ui/menu";
 import { Select, SelectItem } from "../ui/select";
-import { Separator } from "../ui/separator";
 import { Switch } from "../ui/switch";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
+import { PluginLayoutPreferencesSection } from "./PluginLayoutPreferencesSection";
 import {
   hasCustomPluginLayoutPreferences,
-  PluginLayoutPreferencesSection,
-  PluginsSettingsPage,
+  hasPluginSettings,
+  resolvePluginHealth,
   resolvePluginLayoutCapabilities,
   resolvePluginSlots,
-} from "./PluginsSettingsPage";
+} from "./pluginPresentation";
+import { PluginSettingsView } from "./PluginSettingsView";
+import { PluginsSettingsPage } from "./PluginsSettingsPage";
 import {
   __setPluginStoreDepsForTests,
   resolvePluginSlotVisibility,
@@ -191,7 +194,13 @@ function makeRuntime(registration: CtPluginRegistration | null): PluginRuntimeEn
 const EXPANDABLE_COMPONENTS = new Set<string>([
   "PluginsSettingsPage",
   "PluginManagementSections",
-  "PluginRowCard",
+  "PluginListRow",
+  "PluginDetails",
+  "DetailRow",
+  "PluginInstallDialog",
+  "PluginInstallForms",
+  "InstallSource",
+  "PluginSettingsView",
   "PluginLayoutPreferencesSection",
   "PluginWorkspaceBindingCard",
   "Tooltip",
@@ -237,6 +246,37 @@ function renderPage(): ReactNode {
     hookRuntime.withInstance("root/PluginsSettingsPage", () => PluginsSettingsPage()),
     "root/PluginsSettingsPage",
   );
+}
+
+function renderSettings(pluginId: string): ReactNode {
+  const plugin = usePluginStore.getState().plugins.find((item) => item.id === pluginId)!;
+  return expandNode(
+    <PluginSettingsView
+      plugin={plugin}
+      search={undefined}
+      targetNonce={null}
+      closeButton={null}
+      onManagePlugins={() => {}}
+    />,
+    "root/settings",
+  );
+}
+
+function click(node: ReactNode, predicate: (el: ReactElement<Record<string, unknown>>) => boolean) {
+  const target = findFirstElement(node, predicate);
+  expect(target).toBeDefined();
+  (target!.props.onClick as () => void)();
+}
+
+const settingsTab = (tab: string) => (el: ReactElement<Record<string, unknown>>) =>
+  el.props["data-plugin-settings-tab"] === tab;
+
+/** Renders the list with every plugin's technical details unfolded. */
+function renderPageWithDetails(): ReactNode {
+  for (const item of findElements(renderPage(), (el) => el.type === MenuItem)) {
+    if (extractText(item) === "Show details") (item.props.onClick as () => void)();
+  }
+  return renderPage();
 }
 
 function extractText(node: ReactNode): string {
@@ -376,7 +416,7 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
       ["rightDrawer", "headerAction", "sidebarFooter", "sidebarUtility", "composerAction"],
     );
 
-    const tree = renderPage();
+    const tree = renderPageWithDetails();
     const badges = findElements(
       tree,
       (el) => typeof el.props["data-plugin-slot-badge"] === "string",
@@ -459,30 +499,117 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
     expect(extractText(withSettingsBtn)).toBe("Configure");
     expect(cmdOnlyBtn).toBeUndefined();
 
-    // Open layout dialog for UI-only plugin (no settingsSection)
-    const onOpenUiOnly = uiOnlyBtn?.props.onClick as (() => void) | undefined;
-    expect(onOpenUiOnly).toBeTypeOf("function");
-    onOpenUiOnly?.();
-    tree = renderPage();
+    // Configure leads to the one settings page every other entry point uses.
+    navigate.mockClear();
+    (withSettingsBtn!.props.onClick as () => void)();
+    expect(usePluginStore.getState().workspaceSettingsTarget).toMatchObject({
+      section: "plugin",
+      pluginId: "with-settings",
+    });
+    expect(navigate).toHaveBeenCalledWith({ to: "/plugins" });
 
-    const dialog = findFirstElement(tree, (el) => el.type === Dialog);
-    expect(dialog?.props.open).toBe(true);
+    // A plugin without its own settings goes straight to display options, without a lone tab.
+    tree = renderSettings("ui-only");
+    expect(findFirstElement(tree, (el) => el.props.role === "tab")).toBeUndefined();
     expect(
       findFirstElement(tree, (el) => el.props["data-plugin-layout-section"] === "ui-only"),
     ).toBeDefined();
-    expect(findFirstElement(tree, (el) => el.type === PluginErrorBoundary)).toBeUndefined();
-    expect(findFirstElement(tree, (el) => el.type === Separator)).toBeUndefined();
 
-    // Open configure dialog for plugin with both settingsSection and layout options
-    const onOpenWithSettings = withSettingsBtn?.props.onClick as (() => void) | undefined;
-    expect(onOpenWithSettings).toBeTypeOf("function");
-    onOpenWithSettings?.();
-    tree = renderPage();
+    // With both, settings come first and stay mounted behind the display tab.
+    const settingsPane = (node: ReactNode) =>
+      findFirstElement(
+        node,
+        (el) => el.type === "div" && isValidElement(el.props.children) && "hidden" in el.props,
+      );
+    tree = renderSettings("with-settings");
+    expect(settingsPane(tree)?.props.hidden).toBe(false);
+    expect(
+      findFirstElement(tree, (el) => el.props["data-plugin-layout-section"] === "with-settings"),
+    ).toBeUndefined();
+    click(tree, settingsTab("layout"));
+    tree = renderSettings("with-settings");
+    expect(settingsPane(tree)?.props.hidden).toBe(true);
     expect(findFirstElement(tree, (el) => el.type === PluginErrorBoundary)).toBeDefined();
-    expect(findFirstElement(tree, (el) => el.type === Separator)).toBeDefined();
     expect(
       findFirstElement(tree, (el) => el.props["data-plugin-layout-section"] === "with-settings"),
     ).toBeDefined();
+  });
+
+  it("gives diagnostics its own tab only when the plugin declares it", () => {
+    const Sectioned = () => null;
+    const withSections = makePlugin("sectioned", { contributes: { slots: ["settings"] } });
+    const plain = makePlugin("plain", { contributes: { slots: ["settings"] } });
+    usePluginStore.setState({
+      initialized: true,
+      plugins: [withSections, plain],
+      runtimeById: {
+        sectioned: makeRuntime({
+          settings: { Component: Sectioned, sections: ["config", "diagnostics"] },
+        }),
+        plain: makeRuntime({ settings: { Component: Sectioned } }),
+      },
+    });
+    const component = (node: ReactNode) => findFirstElement(node, (el) => el.type === Sectioned);
+
+    let tree = renderSettings("sectioned");
+    expect(component(tree)?.props.section).toBe("config");
+    click(tree, settingsTab("diagnostics"));
+    tree = renderSettings("sectioned");
+    expect(component(tree)?.props.section).toBe("diagnostics");
+    // A failed check can send the user back to the setting that fixes it.
+    (component(tree)!.props.onSectionChange as (section: string) => void)("config");
+    expect(component(renderSettings("sectioned"))?.props.section).toBe("config");
+
+    hookRuntime.resetAll();
+    tree = renderSettings("plain");
+    expect(component(tree)?.props).not.toHaveProperty("section");
+    expect(findFirstElement(tree, (el) => el.props.role === "tab")).toBeUndefined();
+  });
+
+  it("lists broken plugins first, disabled ones last, and explains what is wrong", () => {
+    const gt = ((strings: TemplateStringsArray) => strings.join("")) as unknown as Parameters<
+      typeof resolvePluginHealth
+    >[2];
+    const healthy = makePlugin("healthy", { contributes: { slots: ["commands"] } });
+    const off = makePlugin("off", {}, { enabled: false });
+    const broken = makePlugin(
+      "broken",
+      {},
+      {
+        backend: {
+          configured: true,
+          activation: "startup",
+          status: "error",
+          error: "port in use",
+          startedAt: null,
+        },
+      },
+    );
+    const unbuilt = makePlugin("unbuilt", {}, { uiReady: false });
+    usePluginStore.setState({
+      initialized: true,
+      plugins: [off, healthy, broken, unbuilt],
+      runtimeById: { healthy: makeRuntime({}), broken: makeRuntime({}) },
+    });
+
+    const tree = renderPage();
+    const groups = findElements(tree, (el) => typeof el.props["data-plugin-group"] === "string");
+    expect(
+      groups.map((group) => [
+        group.props["data-plugin-group"],
+        findElements(group, (el) => typeof el.props["data-plugin-card"] === "string").map(
+          (el) => el.props["data-plugin-card"],
+        ),
+      ]),
+    ).toEqual([
+      ["attention", ["broken", "unbuilt"]],
+      ["enabled", ["healthy"]],
+      ["disabled", ["off"]],
+    ]);
+    expect(extractText(groups[0])).toContain("port in use");
+    expect(hasPluginSettings(healthy, makeRuntime({}))).toBe(false);
+    expect(resolvePluginHealth(healthy, makeRuntime({}), gt).kind).toBe("ok");
+    expect(resolvePluginHealth(off, undefined, gt).kind).toBe("disabled");
   });
 
   it("updates usePluginStore when changing default container, toggling all visibility slots, and resetting layout", () => {
@@ -520,17 +647,7 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
       },
     });
 
-    // Open layout dialog
-    let tree = renderPage();
-    const layoutBtn = findFirstElement(
-      tree,
-      (el) => el.props["data-plugin-configure-button"] === "full-plugin",
-    );
-    expect(layoutBtn).toBeDefined();
-    const onOpenLayout = layoutBtn?.props.onClick as (() => void) | undefined;
-    onOpenLayout?.();
-
-    tree = renderPage();
+    let tree = renderSettings("full-plugin");
 
     // Initially Reset is disabled and container is "auto"
     const initialResetBtn = findFirstElement(
@@ -556,7 +673,7 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
         usePluginStore.getState().layoutPreferencesById["full-plugin"]?.preferredContainer,
       ).toBe(nextContainer);
 
-      tree = renderPage();
+      tree = renderSettings("full-plugin");
       const updatedSelect = findFirstElement(tree, (el) => el.type === Select);
       expect(updatedSelect?.props.value).toBe(nextContainer);
     }
@@ -571,7 +688,7 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
       "threadBanner",
     ];
     for (const slot of allVisibilitySlots) {
-      tree = renderPage();
+      tree = renderSettings("full-plugin");
       const slotRow = findFirstElement(
         tree,
         (el) => el.props["data-plugin-visibility-slot"] === slot,
@@ -592,7 +709,7 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
         ),
       ).toBe(false);
 
-      tree = renderPage();
+      tree = renderSettings("full-plugin");
       const updatedRow = findFirstElement(
         tree,
         (el) => el.props["data-plugin-visibility-slot"] === slot,
@@ -602,7 +719,7 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
     }
 
     // Reset layout button is now enabled and restores defaults
-    tree = renderPage();
+    tree = renderSettings("full-plugin");
     expect(
       hasCustomPluginLayoutPreferences(
         usePluginStore.getState().layoutPreferencesById["full-plugin"],
@@ -619,7 +736,7 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
 
     expect(usePluginStore.getState().layoutPreferencesById["full-plugin"]).toBeUndefined();
 
-    tree = renderPage();
+    tree = renderSettings("full-plugin");
     expect(findFirstElement(tree, (el) => el.type === Select)?.props.value).toBe("auto");
     expect(
       findFirstElement(tree, (el) => el.props["data-plugin-layout-reset"] === "full-plugin")?.props
@@ -960,17 +1077,17 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
       },
     });
 
-    const tree = renderPage();
+    const tree = renderPageWithDetails();
     const card = findFirstElement(tree, (el) => el.props["data-plugin-card"] === "metadata-only");
     expect(card).toBeDefined();
     const text = extractText(card);
     expect(text).toContain("Metadata Only");
     expect(text).toContain("workspace");
-    expect(text).not.toContain("UI not built");
-    expect(text).not.toContain("Backend:");
+    expect(text).not.toContain("not been built");
+    expect(text).not.toContain("Background service");
   });
 
-  it("renders Ops provider capability badge and stabilizes the Configure dialog scroll height", () => {
+  it("renders Ops provider capability badge in plugin details", () => {
     const opsPlugin = makePlugin("ct-ops", {
       name: "CT Ops",
       backend: { activation: "lazy", command: ["node", "server.mjs"] },
@@ -988,45 +1105,9 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
       },
     });
 
-    let tree = renderPage();
+    const tree = renderPageWithDetails();
     const card = findFirstElement(tree, (el) => el.props["data-plugin-card"] === "ct-ops");
     expect(card).toBeDefined();
     expect(extractText(card)).toContain("Ops provider");
-
-    // Open Configure dialog and verify stable height + scrollbar-gutter classes
-    const configureBtn = findFirstElement(
-      card,
-      (el) => el.props["data-plugin-configure-button"] === "ct-ops",
-    );
-    expect(configureBtn).toBeDefined();
-    (configureBtn?.props.onClick as (() => void) | undefined)?.();
-
-    tree = renderPage();
-    const configureDialog = findFirstElement(
-      tree,
-      (el) =>
-        typeof el.props.className === "string" &&
-        el.props.className.includes("max-w-5xl") &&
-        el.props.className.includes("overflow-hidden"),
-    );
-    expect(configureDialog).toBeDefined();
-    expect(configureDialog?.props.style).toMatchObject({
-      background: "var(--background)",
-      backdropFilter: "none",
-      WebkitBackdropFilter: "none",
-      willChange: "auto",
-    });
-
-    const scrollContainer = findFirstElement(
-      tree,
-      (el) =>
-        el.type === "div" &&
-        typeof el.props.className === "string" &&
-        el.props.className.includes("h-[75vh]") &&
-        el.props.className.includes("bg-background") &&
-        el.props.className.includes("overscroll-contain") &&
-        el.props.className.includes("[scrollbar-gutter:stable]"),
-    );
-    expect(scrollContainer).toBeDefined();
   });
 });

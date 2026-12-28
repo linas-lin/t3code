@@ -1,5 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
-import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
   ArrowDownIcon,
@@ -7,36 +5,30 @@ import {
   ArrowUpIcon,
   BellIcon,
   BlocksIcon,
-  FolderGit2Icon,
   HomeIcon,
   LayoutGridIcon,
-  PuzzleIcon,
-  RefreshCwIcon,
   RotateCcwIcon,
   SlidersHorizontalIcon,
 } from "lucide-react";
 import { useState } from "react";
 
 import { cn } from "~/lib/utils";
-import { primaryServerKeybindingsAtom } from "~/state/server";
-import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Separator } from "../ui/separator";
 import { Switch } from "../ui/switch";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { PluginErrorBoundary } from "./PluginErrorBoundary";
 import { PluginHint } from "./PluginHint";
 import {
-  PluginLayoutPreferencesSection,
-  PluginManagementSections,
-  resolvePluginLayoutCapabilities,
-} from "./PluginsSettingsPage";
-import { shortcutLabelForPluginToggle } from "./pluginKeybindings";
-import { PluginNotificationIndicator, PluginStatusDot } from "./pluginNotificationBadge";
+  hasPluginSettings,
+  orderPluginsForSettings,
+  pluginNeedsAttention,
+  resolvePluginHealth,
+} from "./pluginPresentation";
+import { PluginHealthDot } from "./PluginListRow";
+import { PluginSettingsHeader, PluginSettingsView } from "./PluginSettingsView";
+import { PluginManagementSections } from "./PluginsSettingsPage";
+import { PluginNotificationIndicator } from "./pluginNotificationBadge";
 import { PluginIcon } from "./pluginRuntime";
-import { PluginWorkspaceBindingCard } from "./PluginWorkspaceBindingCard";
 import {
   resolveOrderedTabPlugins,
   resolvePluginTabMeta,
@@ -44,7 +36,6 @@ import {
   type CtPluginsLandingMode,
   type PluginWorkspaceSettingsTarget,
 } from "./pluginStore";
-import { PLUGIN_UI_KIT } from "./pluginUiKit";
 
 export type CtPluginsSettingsSection =
   | { readonly kind: "general" }
@@ -64,7 +55,7 @@ function resolveSectionFromTarget(
       ? { kind: "plugin", pluginId: target.pluginId }
       : { kind: "manage" };
   }
-  return { kind: "general" };
+  return { kind: "manage" };
 }
 
 export interface CtPluginsSettingsPanelProps {
@@ -79,12 +70,8 @@ export function CtPluginsSettingsPanel({
   onClose,
 }: CtPluginsSettingsPanelProps) {
   const gt = useGT();
-  const navigate = useNavigate();
-  const serverKeybindings = useAtomValue(primaryServerKeybindingsAtom);
-
   const plugins = usePluginStore((state) => state.plugins);
   const runtimeById = usePluginStore((state) => state.runtimeById);
-  const layoutPreferencesById = usePluginStore((state) => state.layoutPreferencesById);
   const workspacePreferences = usePluginStore((state) => state.workspacePreferences);
   const workspaceSettingsTarget = usePluginStore((state) => state.workspaceSettingsTarget);
   const moveTabPlugin = usePluginStore((state) => state.moveTabPlugin);
@@ -93,18 +80,12 @@ export function CtPluginsSettingsPanel({
   const setDefaultPluginId = usePluginStore((state) => state.setDefaultPluginId);
   const setPluginNotificationMuted = usePluginStore((state) => state.setPluginNotificationMuted);
   const resetWorkspacePreferences = usePluginStore((state) => state.resetWorkspacePreferences);
-  const setPluginPreferredContainer = usePluginStore((state) => state.setPluginPreferredContainer);
-  const setPluginSlotVisibility = usePluginStore((state) => state.setPluginSlotVisibility);
-  const resetPluginLayoutPreferences = usePluginStore(
-    (state) => state.resetPluginLayoutPreferences,
-  );
-  const reloadPlugin = usePluginStore((state) => state.reloadPlugin);
 
   const [localSelection, setLocalSelection] = useState<{
     readonly section: CtPluginsSettingsSection;
     readonly overriddenNonce: number | null;
   }>(() => ({
-    section: initialSection ?? { kind: "general" },
+    section: initialSection ?? { kind: "manage" },
     overriddenNonce: null,
   }));
 
@@ -116,7 +97,17 @@ export function CtPluginsSettingsPanel({
   };
 
   const orderedTabPlugins = resolveOrderedTabPlugins(plugins, runtimeById, workspacePreferences);
-  const enabledPlugins = plugins.filter((plugin) => plugin.enabled);
+  const enabledPlugins = orderPluginsForSettings(
+    plugins.filter((plugin) => plugin.enabled),
+    runtimeById,
+    workspacePreferences,
+  );
+  const configurablePlugins = enabledPlugins.filter((plugin) =>
+    hasPluginSettings(plugin, runtimeById[plugin.id]),
+  );
+  const attentionCount = enabledPlugins.filter((plugin) =>
+    pluginNeedsAttention(resolvePluginHealth(plugin, runtimeById[plugin.id], gt)),
+  ).length;
   const hiddenSet = new Set(workspacePreferences.hiddenTabIds);
   const mutedSet = new Set(workspacePreferences.mutedNotificationIds);
 
@@ -130,7 +121,7 @@ export function CtPluginsSettingsPanel({
   const effectiveSection: CtPluginsSettingsSection =
     activeSection.kind === "plugin" &&
     !enabledPlugins.some((plugin) => plugin.id === activeSection.pluginId)
-      ? { kind: "general" }
+      ? { kind: "manage" }
       : activeSection;
 
   const activePluginSearch =
@@ -151,12 +142,6 @@ export function CtPluginsSettingsPanel({
     effectiveSection.kind === "plugin"
       ? (enabledPlugins.find((plugin) => plugin.id === effectiveSection.pluginId) ?? null)
       : null;
-  const selectedPluginRuntime = selectedPlugin ? runtimeById[selectedPlugin.id] : undefined;
-  const selectedPluginMeta = selectedPlugin
-    ? resolvePluginTabMeta(selectedPlugin, selectedPluginRuntime)
-    : null;
-  const selectedBinding = selectedPlugin?.workspaceBinding ?? null;
-
   const defaultPluginSelectValue =
     workspacePreferences.defaultPluginId &&
     orderedTabPlugins.some((plugin) => plugin.id === workspacePreferences.defaultPluginId)
@@ -171,20 +156,12 @@ export function CtPluginsSettingsPanel({
           runtimeById[defaultPluginSelectValue],
         ).label;
 
-  const headerTitle =
-    effectiveSection.kind === "general"
-      ? gt`General`
-      : effectiveSection.kind === "manage"
-        ? gt`Manage plugins`
-        : (selectedPluginRuntime?.registration?.settings?.title ??
-          selectedPluginMeta?.label ??
-          effectiveSection.pluginId);
-
-  const headerDescription =
-    effectiveSection.kind === "plugin"
-      ? (selectedPluginRuntime?.registration?.settings?.description ??
-        selectedPlugin?.manifest?.description)
-      : null;
+  const closeButton = canClose ? (
+    <Button size="xs" variant="outline" data-slot="ct-plugins-settings-close" onClick={onClose}>
+      <ArrowLeftIcon className="size-3" aria-hidden />
+      <span>{gt`Back to plugin`}</span>
+    </Button>
+  ) : null;
 
   return (
     <div
@@ -202,21 +179,6 @@ export function CtPluginsSettingsPanel({
           </div>
           <button
             type="button"
-            data-settings-nav="general"
-            data-active={effectiveSection.kind === "general" ? "true" : "false"}
-            onClick={() => selectSection({ kind: "general" })}
-            className={cn(
-              "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium transition-colors",
-              effectiveSection.kind === "general"
-                ? "bg-accent text-foreground"
-                : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-            )}
-          >
-            <SlidersHorizontalIcon className="size-3.5 shrink-0" aria-hidden />
-            <span className="truncate">{gt`General`}</span>
-          </button>
-          <button
-            type="button"
             data-settings-nav="manage"
             data-active={effectiveSection.kind === "manage" ? "true" : "false"}
             onClick={() => selectSection({ kind: "manage" })}
@@ -231,7 +193,31 @@ export function CtPluginsSettingsPanel({
               <BlocksIcon className="size-3.5 shrink-0" aria-hidden />
               <span className="truncate">{gt`Manage plugins`}</span>
             </span>
-            <span className="text-3xs tabular-nums text-muted-foreground">{plugins.length}</span>
+            {attentionCount > 0 ? (
+              <span
+                aria-label={gt`${{ count: attentionCount }} need attention`}
+                className="inline-flex h-4 min-w-4 items-center justify-center rounded-md border border-warning/35 bg-warning/15 px-1 text-3xs tabular-nums text-warning"
+              >
+                {attentionCount}
+              </span>
+            ) : (
+              <span className="text-3xs tabular-nums text-muted-foreground">{plugins.length}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            data-settings-nav="general"
+            data-active={effectiveSection.kind === "general" ? "true" : "false"}
+            onClick={() => selectSection({ kind: "general" })}
+            className={cn(
+              "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium transition-colors",
+              effectiveSection.kind === "general"
+                ? "bg-accent text-foreground"
+                : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+            )}
+          >
+            <SlidersHorizontalIcon className="size-3.5 shrink-0" aria-hidden />
+            <span className="truncate">{gt`General`}</span>
           </button>
         </div>
 
@@ -241,12 +227,13 @@ export function CtPluginsSettingsPanel({
           <div className="px-2 py-1 text-3xs font-medium uppercase tracking-wider text-muted-foreground">
             {gt`Plugin settings`}
           </div>
-          {enabledPlugins.length === 0 ? (
+          {configurablePlugins.length === 0 ? (
             <p className="px-2 py-1 text-xs text-muted-foreground">{gt`No enabled plugins.`}</p>
           ) : (
-            enabledPlugins.map((plugin) => {
+            configurablePlugins.map((plugin) => {
               const runtime = runtimeById[plugin.id];
               const meta = resolvePluginTabMeta(plugin, runtime);
+              const health = resolvePluginHealth(plugin, runtime, gt);
               const isSelected =
                 effectiveSection.kind === "plugin" && effectiveSection.pluginId === plugin.id;
               return (
@@ -267,7 +254,7 @@ export function CtPluginsSettingsPanel({
                     <PluginIcon name={meta.icon} className="size-3.5 shrink-0" />
                     <span className="truncate">{meta.label}</span>
                   </span>
-                  <PluginStatusDot status={meta.status} />
+                  <PluginHealthDot kind={health.kind} />
                 </button>
               );
             })
@@ -275,393 +262,241 @@ export function CtPluginsSettingsPanel({
         </div>
       </nav>
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/70 px-5 py-3">
-          <div className="flex min-w-0 items-center gap-1">
-            <h2 className="truncate text-sm font-semibold text-foreground">{headerTitle}</h2>
-            {headerDescription ? <PluginHint>{headerDescription}</PluginHint> : null}
-          </div>
-          {canClose ? (
-            <Button
-              size="xs"
-              variant="outline"
-              data-slot="ct-plugins-settings-close"
-              onClick={onClose}
-            >
-              <ArrowLeftIcon className="size-3" aria-hidden />
-              <span>{gt`Back to plugin`}</span>
-            </Button>
-          ) : null}
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-background scrollbar-gutter-both p-5">
-          {effectiveSection.kind === "general" ? (
-            <div data-slot="ct-plugins-settings-general" className="mx-auto max-w-5xl space-y-6">
-              <section className="space-y-3 rounded-xl border border-border/70 bg-card/50 p-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-2.5">
-                    <HomeIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                    <div className="flex items-center gap-1">
-                      <h3 className="text-sm font-medium text-foreground">{gt`Default landing page`}</h3>
-                      <PluginHint>{gt`The plugin that opens when you click CT Plugins in the sidebar.`}</PluginHint>
+      {selectedPlugin ? (
+        <PluginSettingsView
+          key={selectedPlugin.id}
+          plugin={selectedPlugin}
+          search={activePluginSearch}
+          targetNonce={isTargetActive ? workspaceSettingsTarget.nonce : null}
+          closeButton={closeButton}
+          onManagePlugins={() => selectSection({ kind: "manage" })}
+        />
+      ) : (
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <PluginSettingsHeader
+            title={effectiveSection.kind === "manage" ? gt`Manage plugins` : gt`General`}
+            actions={closeButton}
+          />
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-background scrollbar-gutter-both p-5">
+            {effectiveSection.kind === "manage" ? (
+              <div data-slot="ct-plugins-settings-manage" className="mx-auto max-w-5xl space-y-6">
+                <PluginManagementSections
+                  onOpenPluginConfigure={(pluginId) => selectSection({ kind: "plugin", pluginId })}
+                  onPluginOpened={onClose}
+                />
+              </div>
+            ) : (
+              <div data-slot="ct-plugins-settings-general" className="mx-auto max-w-5xl space-y-6">
+                <section className="space-y-3 rounded-xl border border-border/70 bg-card/50 p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <HomeIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                      <div className="flex items-center gap-1">
+                        <h3 className="text-sm font-medium text-foreground">{gt`Default landing page`}</h3>
+                        <PluginHint>{gt`The plugin that opens when you click CT Plugins in the sidebar.`}</PluginHint>
+                      </div>
                     </div>
-                  </div>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    disabled={!hasCustomWorkspacePrefs}
-                    data-slot="ct-plugins-workspace-reset"
-                    onClick={resetWorkspacePreferences}
-                  >
-                    <RotateCcwIcon className="size-3" aria-hidden />
-                    <span>{gt`Reset defaults`}</span>
-                  </Button>
-                </div>
-
-                <div className="grid gap-3 pt-1 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <p className="text-xs font-medium text-foreground">{gt`Landing behavior`}</p>
-                    <Select
-                      value={workspacePreferences.landingMode}
-                      onValueChange={(next) => {
-                        if (next === "fixed" || next === "lastActive") {
-                          setLandingMode(next as CtPluginsLandingMode);
-                        }
-                      }}
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={!hasCustomWorkspacePrefs}
+                      data-slot="ct-plugins-workspace-reset"
+                      onClick={resetWorkspacePreferences}
                     >
-                      <SelectTrigger
-                        size="sm"
-                        aria-label={gt`Landing behavior`}
-                        data-slot="ct-plugins-landing-mode-select"
-                      >
-                        <SelectValue>
-                          {workspacePreferences.landingMode === "lastActive"
-                            ? gt`Remember last opened plugin`
-                            : gt`Fixed default plugin`}
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectPopup align="start" alignItemWithTrigger={false}>
-                        <SelectItem value="fixed">{gt`Fixed default plugin`}</SelectItem>
-                        <SelectItem value="lastActive">
-                          {gt`Remember last opened plugin`}
-                        </SelectItem>
-                      </SelectPopup>
-                    </Select>
+                      <RotateCcwIcon className="size-3" aria-hidden />
+                      <span>{gt`Reset defaults`}</span>
+                    </Button>
                   </div>
 
-                  {workspacePreferences.landingMode === "fixed" ? (
+                  <div className="grid gap-3 pt-1 sm:grid-cols-2">
                     <div className="space-y-1.5">
-                      <p className="text-xs font-medium text-foreground">{gt`Default plugin`}</p>
+                      <p className="text-xs font-medium text-foreground">{gt`Landing behavior`}</p>
                       <Select
-                        value={defaultPluginSelectValue}
-                        disabled={orderedTabPlugins.length === 0}
+                        value={workspacePreferences.landingMode}
                         onValueChange={(next) => {
-                          if (!next) return;
-                          setDefaultPluginId(next === FIRST_AVAILABLE_VALUE ? null : next);
+                          if (next === "fixed" || next === "lastActive") {
+                            setLandingMode(next as CtPluginsLandingMode);
+                          }
                         }}
                       >
                         <SelectTrigger
                           size="sm"
-                          aria-label={gt`Default plugin`}
-                          data-slot="ct-plugins-default-plugin-select"
+                          aria-label={gt`Landing behavior`}
+                          data-slot="ct-plugins-landing-mode-select"
                         >
-                          <SelectValue>{defaultPluginSelectLabel}</SelectValue>
+                          <SelectValue>
+                            {workspacePreferences.landingMode === "lastActive"
+                              ? gt`Remember last opened plugin`
+                              : gt`Fixed default plugin`}
+                          </SelectValue>
                         </SelectTrigger>
                         <SelectPopup align="start" alignItemWithTrigger={false}>
-                          <SelectItem value={FIRST_AVAILABLE_VALUE}>
-                            {gt`First available plugin`}
+                          <SelectItem value="fixed">{gt`Fixed default plugin`}</SelectItem>
+                          <SelectItem value="lastActive">
+                            {gt`Remember last opened plugin`}
                           </SelectItem>
-                          {orderedTabPlugins.map((plugin) => {
-                            const meta = resolvePluginTabMeta(plugin, runtimeById[plugin.id]);
-                            return (
-                              <SelectItem key={plugin.id} value={plugin.id}>
-                                {meta.label}
-                              </SelectItem>
-                            );
-                          })}
                         </SelectPopup>
                       </Select>
                     </div>
-                  ) : null}
-                </div>
-              </section>
 
-              <section className="space-y-3 rounded-xl border border-border/70 bg-card/50 p-4">
-                <div className="flex items-center gap-2.5">
-                  <LayoutGridIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                  <div className="flex items-center gap-1">
-                    <h3 className="text-sm font-medium text-foreground">{gt`Tab order & visibility`}</h3>
-                    <PluginHint>{gt`Hidden plugins stay enabled and can still be opened from Search.`}</PluginHint>
-                  </div>
-                </div>
-
-                {orderedTabPlugins.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">
-                    {gt`No enabled plugins provide a workspace tab.`}
-                  </p>
-                ) : (
-                  <div className="divide-y divide-border/60 rounded-lg border border-border/70 bg-background/70">
-                    {orderedTabPlugins.map((plugin, index) => {
-                      const runtime = runtimeById[plugin.id];
-                      const meta = resolvePluginTabMeta(plugin, runtime);
-                      const isVisible = !hiddenSet.has(plugin.id);
-                      return (
-                        <div
-                          key={plugin.id}
-                          data-slot="ct-plugins-tab-order-row"
-                          data-target-plugin-id={plugin.id}
-                          className="flex items-center justify-between gap-3 px-3 py-2.5"
+                    {workspacePreferences.landingMode === "fixed" ? (
+                      <div className="space-y-1.5">
+                        <p className="text-xs font-medium text-foreground">{gt`Default plugin`}</p>
+                        <Select
+                          value={defaultPluginSelectValue}
+                          disabled={orderedTabPlugins.length === 0}
+                          onValueChange={(next) => {
+                            if (!next) return;
+                            setDefaultPluginId(next === FIRST_AVAILABLE_VALUE ? null : next);
+                          }}
                         >
-                          <div className="flex min-w-0 items-center gap-2">
-                            <PluginIcon name={meta.icon} className="size-3.5 shrink-0" />
-                            <span className="truncate text-xs font-medium text-foreground">
-                              {meta.label}
-                            </span>
+                          <SelectTrigger
+                            size="sm"
+                            aria-label={gt`Default plugin`}
+                            data-slot="ct-plugins-default-plugin-select"
+                          >
+                            <SelectValue>{defaultPluginSelectLabel}</SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup align="start" alignItemWithTrigger={false}>
+                            <SelectItem value={FIRST_AVAILABLE_VALUE}>
+                              {gt`First available plugin`}
+                            </SelectItem>
+                            {orderedTabPlugins.map((plugin) => {
+                              const meta = resolvePluginTabMeta(plugin, runtimeById[plugin.id]);
+                              return (
+                                <SelectItem key={plugin.id} value={plugin.id}>
+                                  {meta.label}
+                                </SelectItem>
+                              );
+                            })}
+                          </SelectPopup>
+                        </Select>
+                      </div>
+                    ) : null}
+                  </div>
+                </section>
+
+                <section className="space-y-3 rounded-xl border border-border/70 bg-card/50 p-4">
+                  <div className="flex items-center gap-2.5">
+                    <LayoutGridIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                    <div className="flex items-center gap-1">
+                      <h3 className="text-sm font-medium text-foreground">{gt`Tab order & visibility`}</h3>
+                      <PluginHint>{gt`Hidden plugins stay enabled and can still be opened from Search.`}</PluginHint>
+                    </div>
+                  </div>
+
+                  {orderedTabPlugins.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      {gt`No enabled plugins provide a workspace tab.`}
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-border/60 rounded-lg border border-border/70 bg-background/70">
+                      {orderedTabPlugins.map((plugin, index) => {
+                        const runtime = runtimeById[plugin.id];
+                        const meta = resolvePluginTabMeta(plugin, runtime);
+                        const isVisible = !hiddenSet.has(plugin.id);
+                        return (
+                          <div
+                            key={plugin.id}
+                            data-slot="ct-plugins-tab-order-row"
+                            data-target-plugin-id={plugin.id}
+                            className="flex items-center justify-between gap-3 px-3 py-2.5"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <PluginIcon name={meta.icon} className="size-3.5 shrink-0" />
+                              <span className="truncate text-xs font-medium text-foreground">
+                                {meta.label}
+                              </span>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <div className="flex items-center gap-0.5">
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  disabled={index === 0}
+                                  data-tab-move-up={plugin.id}
+                                  aria-label={gt`Move ${{ name: meta.label }} up`}
+                                  onClick={() => moveTabPlugin(plugin.id, "up")}
+                                >
+                                  <ArrowUpIcon className="size-3" aria-hidden />
+                                </Button>
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  disabled={index === orderedTabPlugins.length - 1}
+                                  data-tab-move-down={plugin.id}
+                                  aria-label={gt`Move ${{ name: meta.label }} down`}
+                                  onClick={() => moveTabPlugin(plugin.id, "down")}
+                                >
+                                  <ArrowDownIcon className="size-3" aria-hidden />
+                                </Button>
+                              </div>
+                              <Switch
+                                size="sm"
+                                checked={isVisible}
+                                data-tab-pin-switch={plugin.id}
+                                aria-label={gt`Show ${{ name: meta.label }} in tab bar`}
+                                onCheckedChange={(checked) => setTabHidden(plugin.id, !checked)}
+                              />
+                            </div>
                           </div>
-                          <div className="flex shrink-0 items-center gap-2">
-                            <div className="flex items-center gap-0.5">
-                              <Button
-                                size="icon-xs"
-                                variant="ghost"
-                                disabled={index === 0}
-                                data-tab-move-up={plugin.id}
-                                aria-label={gt`Move ${{ name: meta.label }} up`}
-                                onClick={() => moveTabPlugin(plugin.id, "up")}
-                              >
-                                <ArrowUpIcon className="size-3" aria-hidden />
-                              </Button>
-                              <Button
-                                size="icon-xs"
-                                variant="ghost"
-                                disabled={index === orderedTabPlugins.length - 1}
-                                data-tab-move-down={plugin.id}
-                                aria-label={gt`Move ${{ name: meta.label }} down`}
-                                onClick={() => moveTabPlugin(plugin.id, "down")}
-                              >
-                                <ArrowDownIcon className="size-3" aria-hidden />
-                              </Button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                <section className="space-y-3 rounded-xl border border-border/70 bg-card/50 p-4">
+                  <div className="flex items-center gap-2.5">
+                    <BellIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                    <div className="flex items-center gap-1">
+                      <h3 className="text-sm font-medium text-foreground">{gt`Notification aggregation`}</h3>
+                      <PluginHint>{gt`Plugins turned on here count toward the CT Plugins badge in the sidebar.`}</PluginHint>
+                    </div>
+                  </div>
+
+                  {enabledPlugins.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">{gt`No enabled plugins.`}</p>
+                  ) : (
+                    <div className="divide-y divide-border/60 rounded-lg border border-border/70 bg-background/70">
+                      {enabledPlugins.map((plugin) => {
+                        const runtime = runtimeById[plugin.id];
+                        const meta = resolvePluginTabMeta(plugin, runtime);
+                        const included = !mutedSet.has(plugin.id);
+                        return (
+                          <div
+                            key={plugin.id}
+                            data-slot="ct-plugins-notification-row"
+                            data-target-plugin-id={plugin.id}
+                            className="flex items-center justify-between gap-3 px-3 py-2.5"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <PluginIcon name={meta.icon} className="size-3.5 shrink-0" />
+                              <span className="truncate text-xs font-medium text-foreground">
+                                {meta.label}
+                              </span>
+                              <PluginNotificationIndicator notification={runtime?.notification} />
                             </div>
                             <Switch
                               size="sm"
-                              checked={isVisible}
-                              data-tab-pin-switch={plugin.id}
-                              aria-label={gt`Show ${{ name: meta.label }} in tab bar`}
-                              onCheckedChange={(checked) => setTabHidden(plugin.id, !checked)}
+                              checked={included}
+                              data-notification-include-switch={plugin.id}
+                              aria-label={gt`Include ${{ name: meta.label }} in sidebar badge`}
+                              onCheckedChange={(checked) =>
+                                setPluginNotificationMuted(plugin.id, !checked)
+                              }
                             />
                           </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-
-              <section className="space-y-3 rounded-xl border border-border/70 bg-card/50 p-4">
-                <div className="flex items-center gap-2.5">
-                  <BellIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                  <div className="flex items-center gap-1">
-                    <h3 className="text-sm font-medium text-foreground">{gt`Notification aggregation`}</h3>
-                    <PluginHint>{gt`Plugins turned on here count toward the CT Plugins badge in the sidebar.`}</PluginHint>
-                  </div>
-                </div>
-
-                {enabledPlugins.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">{gt`No enabled plugins.`}</p>
-                ) : (
-                  <div className="divide-y divide-border/60 rounded-lg border border-border/70 bg-background/70">
-                    {enabledPlugins.map((plugin) => {
-                      const runtime = runtimeById[plugin.id];
-                      const meta = resolvePluginTabMeta(plugin, runtime);
-                      const included = !mutedSet.has(plugin.id);
-                      return (
-                        <div
-                          key={plugin.id}
-                          data-slot="ct-plugins-notification-row"
-                          data-target-plugin-id={plugin.id}
-                          className="flex items-center justify-between gap-3 px-3 py-2.5"
-                        >
-                          <div className="flex min-w-0 items-center gap-2">
-                            <PluginIcon name={meta.icon} className="size-3.5 shrink-0" />
-                            <span className="truncate text-xs font-medium text-foreground">
-                              {meta.label}
-                            </span>
-                            <PluginNotificationIndicator notification={runtime?.notification} />
-                          </div>
-                          <Switch
-                            size="sm"
-                            checked={included}
-                            data-notification-include-switch={plugin.id}
-                            aria-label={gt`Include ${{ name: meta.label }} in sidebar badge`}
-                            onCheckedChange={(checked) =>
-                              setPluginNotificationMuted(plugin.id, !checked)
-                            }
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            </div>
-          ) : effectiveSection.kind === "manage" ? (
-            <div data-slot="ct-plugins-settings-manage" className="mx-auto max-w-5xl space-y-6">
-              <PluginManagementSections
-                onOpenPluginConfigure={(pluginId) => selectSection({ kind: "plugin", pluginId })}
-                onPluginOpened={onClose}
-              />
-            </div>
-          ) : selectedPlugin && selectedPluginMeta ? (
-            <div
-              data-slot="ct-plugins-settings-plugin"
-              data-target-plugin-id={selectedPlugin.id}
-              className="mx-auto max-w-5xl space-y-5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-muted/20 px-4 py-3">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <PluginIcon name={selectedPluginMeta.icon} className="size-4 shrink-0" />
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-sm font-medium text-foreground">
-                      {selectedPluginMeta.label}
-                    </span>
-                    {selectedPlugin.manifest?.version ? (
-                      <Badge variant="outline" size="sm">
-                        <span className="font-mono">v{selectedPlugin.manifest.version}</span>
-                      </Badge>
-                    ) : null}
-                    <Badge variant="secondary" size="sm">
-                      <span className="font-mono">{selectedPlugin.id}</span>
-                    </Badge>
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  {selectedBinding?.scope === "collection" && selectedBinding.status === "bound" ? (
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <Button
-                            size="xs"
-                            variant="ghost-muted"
-                            data-slot="plugin-workspace-header-chip"
-                            onClick={() => selectSection({ kind: "manage" })}
-                          >
-                            <FolderGit2Icon className="size-3" aria-hidden />
-                            <span className="max-w-44 truncate">{selectedBinding.label}</span>
-                          </Button>
-                        }
-                      />
-                      <TooltipPopup side="bottom">
-                        {selectedBinding.root
-                          ? gt`Manage shared workspace (${{ path: selectedBinding.root }})`
-                          : gt`Manage shared workspace`}
-                      </TooltipPopup>
-                    </Tooltip>
-                  ) : null}
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => void reloadPlugin(selectedPlugin.id)}
-                  >
-                    <RefreshCwIcon className="size-3" aria-hidden />
-                    <span>{gt`Reload`}</span>
-                  </Button>
-                </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
               </div>
-
-              {selectedBinding?.scope === "plugin" ? (
-                <PluginWorkspaceBindingCard
-                  key={selectedBinding.scopeKey}
-                  plugin={selectedPlugin}
-                  binding={selectedBinding}
-                />
-              ) : selectedBinding?.scope === "collection" &&
-                selectedBinding.status !== "bound" &&
-                selectedBinding.required ? (
-                <PluginWorkspaceBindingCard
-                  key={selectedBinding.scopeKey}
-                  plugin={selectedPlugin}
-                  binding={selectedBinding}
-                  onManageInPlugins={() => selectSection({ kind: "manage" })}
-                />
-              ) : null}
-
-              {selectedPluginRuntime?.status === "loaded" &&
-              selectedPluginRuntime.registration?.settings?.Component &&
-              selectedPluginRuntime.host ? (
-                (() => {
-                  const SettingsComponent = selectedPluginRuntime.registration.settings.Component;
-                  return (
-                    <PluginErrorBoundary
-                      pluginId={selectedPlugin.id}
-                      pluginName={selectedPluginMeta.label}
-                      slot="settings"
-                      resetKey={selectedPluginRuntime.loadedNonce ?? selectedPlugin.reloadNonce}
-                    >
-                      <SettingsComponent
-                        pluginId={selectedPlugin.id}
-                        plugin={selectedPlugin}
-                        host={selectedPluginRuntime.host}
-                        uiKit={PLUGIN_UI_KIT}
-                        search={activePluginSearch}
-                      />
-                    </PluginErrorBoundary>
-                  );
-                })()
-              ) : (
-                <Empty>
-                  <EmptyHeader>
-                    <EmptyMedia variant="icon">
-                      <PuzzleIcon />
-                    </EmptyMedia>
-                    <EmptyTitle>{gt`No custom settings`}</EmptyTitle>
-                    <EmptyDescription>
-                      {gt`This plugin does not expose a dedicated configuration panel.`}
-                    </EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              )}
-
-              {(() => {
-                const capabilities = resolvePluginLayoutCapabilities(
-                  selectedPlugin,
-                  selectedPluginRuntime,
-                );
-                if (!capabilities.hasLayoutOptions) return null;
-                return (
-                  <>
-                    <Separator />
-                    <PluginLayoutPreferencesSection
-                      pluginId={selectedPlugin.id}
-                      capabilities={capabilities}
-                      preferences={layoutPreferencesById[selectedPlugin.id]}
-                      shortcutLabel={shortcutLabelForPluginToggle(
-                        serverKeybindings,
-                        plugins,
-                        selectedPlugin.id,
-                      )}
-                      onConfigureShortcut={
-                        capabilities.availableContainers.includes("mainView") ||
-                        capabilities.availableContainers.includes("rightDrawer") ||
-                        Boolean(selectedPlugin.manifest?.contributes?.tab)
-                          ? () => {
-                              void navigate({ to: "/settings/keybindings" });
-                            }
-                          : undefined
-                      }
-                      onPreferredContainerChange={(container) =>
-                        setPluginPreferredContainer(selectedPlugin.id, container)
-                      }
-                      onSlotVisibilityChange={(slot, visible) =>
-                        setPluginSlotVisibility(selectedPlugin.id, slot, visible)
-                      }
-                      onReset={() => resetPluginLayoutPreferences(selectedPlugin.id)}
-                    />
-                  </>
-                );
-              })()}
-            </div>
-          ) : null}
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

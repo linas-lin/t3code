@@ -790,18 +790,25 @@ export interface PluginTabRegistration {
   readonly render?: ComponentType<PluginTabRenderProps> | undefined;
 }
 
+export type PluginSettingsSectionKind = "config" | "diagnostics";
+
 export interface PluginSettingsSectionProps {
   readonly pluginId: string;
   readonly plugin: PluginRecordView;
   readonly host: CtPluginHostSdk;
   readonly uiKit: CtPluginUiKit;
   readonly search?: Readonly<Record<string, string>> | undefined;
+  /** Section to show; only passed to plugins that declare `sections`. */
+  readonly section?: PluginSettingsSectionKind | undefined;
+  readonly onSectionChange?: ((section: PluginSettingsSectionKind) => void) | undefined;
 }
 
 export interface PluginSettingsRegistration {
   readonly Component: ComponentType<PluginSettingsSectionProps>;
   readonly title?: string | undefined;
   readonly description?: string | undefined;
+  /** Sections `Component` can show separately; the host gives each its own tab. */
+  readonly sections?: ReadonlyArray<PluginSettingsSectionKind> | undefined;
 }
 
 export interface PluginSearchItem {

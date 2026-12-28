@@ -213,18 +213,19 @@ export function PluginAuthSessionSection() {
             </span>
           ) : undefined
         }
-      >
-        <div className="flex items-center justify-end gap-2">
-          {loading ? <Spinner className="size-3.5" /> : null}
-          <Switch
-            checked={Boolean(settings?.enabled)}
-            disabled={controlsDisabled || isLockedByEnv}
-            data-plugin-auth-persist-toggle="true"
-            onCheckedChange={(checked) => void handleToggle(Boolean(checked))}
-            aria-label={gt`Keep sign-in session across restarts`}
-          />
-        </div>
-      </SettingsRow>
+        control={
+          <>
+            {loading ? <Spinner className="size-3.5" /> : null}
+            <Switch
+              checked={Boolean(settings?.enabled)}
+              disabled={controlsDisabled || isLockedByEnv}
+              data-plugin-auth-persist-toggle="true"
+              onCheckedChange={(checked) => void handleToggle(Boolean(checked))}
+              aria-label={gt`Keep sign-in session across restarts`}
+            />
+          </>
+        }
+      />
 
       <SettingsRow
         id="plugins-auth-session-clear"
@@ -236,8 +237,7 @@ export function PluginAuthSessionSection() {
             </PluginHint>
           </span>
         }
-      >
-        <div className="flex items-center justify-end">
+        control={
           <Button
             size="sm"
             variant="outline"
@@ -252,8 +252,8 @@ export function PluginAuthSessionSection() {
             )}
             <span>{clearing ? gt`Clearing...` : gt`Clear session`}</span>
           </Button>
-        </div>
-      </SettingsRow>
+        }
+      />
     </SettingsSection>
   );
 }
