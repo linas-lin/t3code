@@ -51,6 +51,11 @@ const WorkspaceConfig = Schema.Struct({
   allowBuilds: Schema.optional(Schema.Record(Schema.String, Schema.Boolean)),
 });
 const decodeWorkspaceConfig = Schema.decodeEffect(fromYaml(WorkspaceConfig));
+const WebManifestBrand = Schema.Struct({
+  name: Schema.optional(Schema.String),
+  short_name: Schema.optional(Schema.String),
+});
+const decodeWebManifestBrand = Schema.decodeEffect(Schema.fromJsonString(WebManifestBrand));
 const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const StageWorkspaceConfig = Schema.Struct({
   enableGlobalVirtualStore: Schema.optional(Schema.Boolean),
@@ -163,18 +168,51 @@ const stageCmd = Command.make(
         }
       }
 
-      // Apply CT Code brand web icons to dist/client when present.
+      // Verify CT Code web branding and apply CT brand web icons to dist/client.
       const clientDir = path.join(distDest, "client");
-      if (yield* fs.exists(path.join(clientDir, "index.html"))) {
-        for (const override of resolveWebIconOverrides("ct", "dist/client")) {
-          const src = path.join(repoRoot, override.sourceRelativePath);
-          const dst = path.join(outDir, override.targetRelativePath);
-          if (yield* fs.exists(src)) {
-            yield* fs.copyFile(src, dst);
-          }
-        }
-        yield* Effect.log("[docker-stage] Applied CT brand web icons to dist/client");
+      const clientIndexHtmlPath = path.join(clientDir, "index.html");
+      if (!(yield* fs.exists(clientIndexHtmlPath))) {
+        return yield* new DockerStageError({
+          detail:
+            "Missing staged dist/client/index.html. Build @t3tools/web with VITE_APP_BRAND=ct before running server build.",
+        });
       }
+
+      const indexHtml = yield* fs.readFileString(clientIndexHtmlPath);
+      if (!/<title>\s*CT Code\s*<\/title>/.test(indexHtml)) {
+        return yield* new DockerStageError({
+          detail:
+            "Staged dist/client/index.html does not carry CT Code branding. Build @t3tools/web with VITE_APP_BRAND=ct before running server build.",
+        });
+      }
+
+      const clientManifestPath = path.join(clientDir, "manifest.webmanifest");
+      if (yield* fs.exists(clientManifestPath)) {
+        const manifestRaw = yield* fs.readFileString(clientManifestPath);
+        const manifest = yield* decodeWebManifestBrand(manifestRaw).pipe(
+          Effect.mapError(
+            (cause) =>
+              new DockerStageError({
+                detail: `Invalid staged dist/client/manifest.webmanifest: ${String(cause)}`,
+              }),
+          ),
+        );
+        if (manifest.name !== "CT Code" || manifest.short_name !== "CT Code") {
+          return yield* new DockerStageError({
+            detail:
+              "Staged dist/client/manifest.webmanifest does not carry CT Code branding. Build @t3tools/web with VITE_APP_BRAND=ct before running server build.",
+          });
+        }
+      }
+
+      for (const override of resolveWebIconOverrides("ct", "dist/client")) {
+        const src = path.join(repoRoot, override.sourceRelativePath);
+        const dst = path.join(outDir, override.targetRelativePath);
+        if (yield* fs.exists(src)) {
+          yield* fs.copyFile(src, dst);
+        }
+      }
+      yield* Effect.log("[docker-stage] Applied CT brand web icons to dist/client");
 
       // Install hoisted runtime-external dependencies for Linux + target arch.
       const workspace = yield* decodeWorkspaceConfig(

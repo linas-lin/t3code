@@ -56,8 +56,8 @@ RUN set -eux; \
 RUN --mount=type=cache,id=ct-code-pnpm-store,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --config.engine-strict=false
 
-# Build web frontend + server bundle (embeds apps/web/dist into apps/server/dist/client)
-RUN ./node_modules/.bin/vp run --filter @t3tools/web build \
+# Build web frontend (CT Code brand) + server bundle (embeds apps/web/dist into apps/server/dist/client)
+RUN VITE_APP_BRAND=ct ./node_modules/.bin/vp run --filter @t3tools/web build \
     && node apps/server/scripts/cli.ts build
 
 # Stage pruned headless runtime (dist/ + hoisted external node_modules/)

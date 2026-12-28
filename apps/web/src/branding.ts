@@ -4,6 +4,7 @@ import {
   resolveHostedAppChannelLabel,
   resolveWebAppStageLabel,
 } from "./branding.logic";
+import { resolveCtWebAppBranding } from "./ctBranding";
 
 function readInjectedDesktopAppBranding(): DesktopAppBranding | null {
   if (typeof window === "undefined") {
@@ -14,20 +15,25 @@ function readInjectedDesktopAppBranding(): DesktopAppBranding | null {
 }
 
 const injectedDesktopAppBranding = readInjectedDesktopAppBranding();
+const configuredWebAppBranding = resolveCtWebAppBranding({
+  appBrand: import.meta.env.VITE_APP_BRAND,
+  development: import.meta.env.DEV,
+});
+const resolvedAppBranding = injectedDesktopAppBranding ?? configuredWebAppBranding;
 const hostedAppChannel = import.meta.env.VITE_HOSTED_APP_CHANNEL?.trim().toLowerCase();
 
 export const HOSTED_APP_CHANNEL =
   hostedAppChannel === "latest" || hostedAppChannel === "nightly" ? hostedAppChannel : null;
 export const HOSTED_APP_CHANNEL_LABEL = resolveHostedAppChannelLabel(HOSTED_APP_CHANNEL);
-export const APP_BASE_NAME = injectedDesktopAppBranding?.baseName ?? "T3 Code";
+export const APP_BASE_NAME = resolvedAppBranding?.baseName ?? "T3 Code";
 export const APP_STAGE_LABEL =
-  injectedDesktopAppBranding?.stageLabel ??
+  resolvedAppBranding?.stageLabel ??
   resolveWebAppStageLabel({
     hostedAppChannel: HOSTED_APP_CHANNEL,
     development: import.meta.env.DEV,
   });
 export const APP_DISPLAY_NAME =
-  injectedDesktopAppBranding?.displayName ??
+  resolvedAppBranding?.displayName ??
   formatAppDisplayName({ baseName: APP_BASE_NAME, stageLabel: APP_STAGE_LABEL });
 export const IS_CT_BRANDING = APP_STAGE_LABEL === "CT" || APP_BASE_NAME === "CT Code";
 export const APP_VERSION = import.meta.env.APP_VERSION || "0.0.0";
