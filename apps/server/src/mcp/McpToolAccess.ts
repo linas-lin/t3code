@@ -136,7 +136,7 @@ const refuseReadOnlyClient = McpInvocationContext.McpInvocationContext.pipe(
             new OrchestratorMcpFailure({
               code: "capability_denied",
               message:
-                "This tool changes the environment, and this thread runs in a read-only sandbox.",
+                "This tool changes the environment, and this thread runs in a restricted plugin sandbox.",
             }),
           )
         : Effect.void,

@@ -83,12 +83,16 @@ import {
 } from "./pluginRunUsage.ts";
 import {
   computeHostRunnerCapabilities,
+  computeProviderSandboxModes,
   findUnsafeReadOnlyModelOptionIds,
+  inspectGitWorktree,
   isPluginHostProviderAvailable,
   parsePluginHostSandboxMode,
   PluginThreadSandboxStore,
   stripUnsafeReadOnlyModelOptions,
   supportsReadOnlySandboxDriver,
+  supportsWorkspaceWriteSandboxDriver,
+  workspaceWriteInitialRuntimeMode,
 } from "./pluginThreadSandbox.ts";
 
 const ROUTE_PREFIX = "/api/plugins/_host";
@@ -884,11 +888,17 @@ export const layer = Layer.unwrap(
         }
 
         const rawProviders = yield* providerRegistry.getProviders;
+        const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+        const sandboxStoreAvailable = Option.isSome(sandboxStoreOption);
         const providers = rawProviders.map((provider) => ({
           id: provider.instanceId,
           driverKind: provider.driver,
           name: provider.displayName ?? PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.driver,
           available: isPluginHostProviderAvailable(provider),
+          sandboxModes: computeProviderSandboxModes(provider, {
+            settings,
+            sandboxStoreAvailable,
+          }),
           models: provider.models.map((model) => ({
             slug: model.slug,
             name: model.name,
@@ -900,10 +910,9 @@ export const layer = Layer.unwrap(
           })),
         }));
 
-        const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
         const capabilities = computeHostRunnerCapabilities(rawProviders, {
           settings,
-          sandboxStoreAvailable: Option.isSome(sandboxStoreOption),
+          sandboxStoreAvailable,
         });
         return jsonNoStore({
           providers,
@@ -1107,6 +1116,68 @@ export const layer = Layer.unwrap(
             );
           }
         }
+        if (
+          sandboxMode === "workspace_write" &&
+          workspaceStrategy.type !== "worktree" &&
+          workspaceStrategy.type !== "existing_worktree"
+        ) {
+          return jsonNoStore(
+            {
+              error:
+                'sandboxMode "workspace_write" requires an isolated worktree workspaceStrategy ("worktree" or "existing_worktree").',
+              code: "invalid_request",
+            },
+            400,
+          );
+        }
+        if (sandboxMode === "workspace_write" && workspaceStrategy.type === "existing_worktree") {
+          const [projectReal, worktreeReal] = yield* Effect.all([
+            fs
+              .realPath(project.workspaceRoot)
+              .pipe(Effect.orElseSucceed(() => pathService.resolve(project.workspaceRoot))),
+            fs.realPath(workspaceStrategy.worktreePath).pipe(Effect.orElseSucceed(() => null)),
+          ]);
+          if (worktreeReal === null || worktreeReal === projectReal) {
+            return jsonNoStore(
+              {
+                error:
+                  'sandboxMode "workspace_write" requires an existing isolated linked git worktree distinct from the project main checkout.',
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+          const [worktreeGit, projectGit] = yield* Effect.all([
+            inspectGitWorktree(worktreeReal, fs, pathService),
+            inspectGitWorktree(projectReal, fs, pathService),
+          ]);
+          const [worktreeCommonReal, projectCommonReal] = yield* Effect.all([
+            worktreeGit.commonDir
+              ? fs
+                  .realPath(worktreeGit.commonDir)
+                  .pipe(Effect.orElseSucceed(() => worktreeGit.commonDir))
+              : Effect.succeed(null),
+            projectGit.commonDir
+              ? fs
+                  .realPath(projectGit.commonDir)
+                  .pipe(Effect.orElseSucceed(() => projectGit.commonDir))
+              : Effect.succeed(null),
+          ]);
+          if (
+            !worktreeGit.isLinkedWorktree ||
+            projectCommonReal === null ||
+            worktreeCommonReal !== projectCommonReal
+          ) {
+            return jsonNoStore(
+              {
+                error:
+                  "workspaceStrategy.worktreePath must be an isolated linked git worktree belonging to this project, not the main checkout.",
+                code: "invalid_request",
+              },
+              400,
+            );
+          }
+        }
 
         let modelSelection: ModelSelection | null = null;
         if (body.modelSelection !== undefined) {
@@ -1142,6 +1213,17 @@ export const layer = Layer.unwrap(
                 ) {
                   modelSelection = stripUnsafeReadOnlyModelOptions(projectDefault);
                 }
+              } else if (sandboxMode === "workspace_write") {
+                const defaultProvider = rawProviders.find(
+                  (provider) => provider.instanceId === projectDefault.instanceId,
+                );
+                if (
+                  defaultProvider !== undefined &&
+                  isPluginHostProviderAvailable(defaultProvider) &&
+                  supportsWorkspaceWriteSandboxDriver(defaultProvider.driver)
+                ) {
+                  modelSelection = projectDefault;
+                }
               } else {
                 modelSelection = projectDefault;
               }
@@ -1157,7 +1239,15 @@ export const layer = Layer.unwrap(
                       isPluginHostProviderAvailable(p) &&
                       supportsReadOnlySandboxDriver(p.driver, p.instanceId, settings),
                   ) ?? rawProviders.find((p) => p.enabled && p.models.length > 0))
-                : rawProviders.find((p) => p.enabled && p.models.length > 0);
+                : sandboxMode === "workspace_write"
+                  ? (rawProviders.find(
+                      (p) =>
+                        p.enabled &&
+                        p.models.length > 0 &&
+                        isPluginHostProviderAvailable(p) &&
+                        supportsWorkspaceWriteSandboxDriver(p.driver),
+                    ) ?? rawProviders.find((p) => p.enabled && p.models.length > 0))
+                  : rawProviders.find((p) => p.enabled && p.models.length > 0);
             if (firstReady && firstReady.models[0]) {
               modelSelection = {
                 instanceId: firstReady.instanceId,
@@ -1207,6 +1297,28 @@ export const layer = Layer.unwrap(
             );
           }
           runtimeMode = "approval-required";
+        } else if (sandboxMode === "workspace_write") {
+          const selectedProvider = rawProviders.find(
+            (provider) => provider.instanceId === modelSelection.instanceId,
+          );
+          const supported =
+            Option.isSome(sandboxStoreOption) &&
+            selectedProvider !== undefined &&
+            isPluginHostProviderAvailable(selectedProvider) &&
+            supportsWorkspaceWriteSandboxDriver(selectedProvider.driver);
+          if (!supported) {
+            return jsonNoStore(
+              {
+                error:
+                  selectedProvider === undefined
+                    ? `Provider "${modelSelection.instanceId}" is unavailable and cannot enforce sandboxMode "workspace_write".`
+                    : `Provider "${selectedProvider.instanceId}" (driver "${selectedProvider.driver}") does not support enforced sandboxMode "workspace_write".`,
+                code: "workspace_write_sandbox_unsupported",
+              },
+              400,
+            );
+          }
+          runtimeMode = workspaceWriteInitialRuntimeMode(selectedProvider.driver);
         }
 
         const threadId = ThreadId.make(yield* randomUuidV4);
@@ -1234,9 +1346,13 @@ export const layer = Layer.unwrap(
         }
         const { attachments, savedPaths } = persistedResult.success;
 
-        if (sandboxMode === "read_only" && Option.isSome(sandboxStoreOption)) {
+        const persistedSandboxMode =
+          sandboxMode === "read_only" || sandboxMode === "workspace_write"
+            ? sandboxMode
+            : undefined;
+        if (persistedSandboxMode !== undefined && Option.isSome(sandboxStoreOption)) {
           const sandboxPersistResult = yield* sandboxStoreOption.value
-            .set(threadId, "read_only")
+            .set(threadId, persistedSandboxMode)
             .pipe(Effect.result);
           if (sandboxPersistResult._tag === "Failure") {
             yield* Effect.forEach(
@@ -1246,7 +1362,7 @@ export const layer = Layer.unwrap(
             );
             return jsonNoStore(
               {
-                error: `Failed to persist read_only sandbox state: ${sandboxPersistResult.failure.message}`,
+                error: `Failed to persist ${persistedSandboxMode} sandbox state: ${sandboxPersistResult.failure.message}`,
                 code: "internal_error",
               },
               500,
@@ -1278,7 +1394,7 @@ export const layer = Layer.unwrap(
           .pipe(Effect.result);
 
         if (launchResult._tag === "Failure") {
-          if (sandboxMode === "read_only" && Option.isSome(sandboxStoreOption)) {
+          if (persistedSandboxMode !== undefined && Option.isSome(sandboxStoreOption)) {
             yield* sandboxStoreOption.value.remove(threadId).pipe(Effect.ignore);
           }
           yield* Effect.forEach(
@@ -1297,11 +1413,13 @@ export const layer = Layer.unwrap(
 
         const launchedThreadId = launchResult.success.threadId;
         if (
-          sandboxMode === "read_only" &&
+          persistedSandboxMode !== undefined &&
           Option.isSome(sandboxStoreOption) &&
           launchedThreadId !== threadId
         ) {
-          yield* sandboxStoreOption.value.set(launchedThreadId, "read_only").pipe(Effect.ignore);
+          yield* sandboxStoreOption.value
+            .set(launchedThreadId, persistedSandboxMode)
+            .pipe(Effect.ignore);
           yield* sandboxStoreOption.value.remove(threadId).pipe(Effect.ignore);
         }
         if (body.groupTag !== undefined && body.groupTag.trim().length > 0) {
@@ -1464,6 +1582,30 @@ export const layer = Layer.unwrap(
                       ? `Provider "${selectedProvider.instanceId}" (driver "${selectedProvider.driver}") cannot preserve sandboxMode "read_only" for thread "${threadId}" with unsafe model options: ${unsafeOptionIds.join(", ")}.`
                       : `Provider "${selectedProvider.instanceId}" (driver "${selectedProvider.driver}") does not support enforced sandboxMode "read_only" for thread "${threadId}".`,
                 code: "read_only_sandbox_unsupported",
+              },
+              400,
+            );
+          }
+        } else if (existingSandboxMode === "workspace_write") {
+          const effectiveSelection = modelSelection ?? shell.modelSelection;
+          const rawProviders = yield* providerRegistry.getProviders.pipe(
+            Effect.orElseSucceed(() => []),
+          );
+          const selectedProvider = rawProviders.find(
+            (provider) => provider.instanceId === effectiveSelection.instanceId,
+          );
+          const supported =
+            selectedProvider !== undefined &&
+            isPluginHostProviderAvailable(selectedProvider) &&
+            supportsWorkspaceWriteSandboxDriver(selectedProvider.driver);
+          if (!supported) {
+            return jsonNoStore(
+              {
+                error:
+                  selectedProvider === undefined
+                    ? `Provider "${effectiveSelection.instanceId}" is unavailable and cannot preserve sandboxMode "workspace_write" for thread "${threadId}".`
+                    : `Provider "${selectedProvider.instanceId}" (driver "${selectedProvider.driver}") does not support enforced sandboxMode "workspace_write" for thread "${threadId}".`,
+                code: "workspace_write_sandbox_unsupported",
               },
               400,
             );

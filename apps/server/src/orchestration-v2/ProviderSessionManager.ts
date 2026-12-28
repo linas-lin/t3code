@@ -654,7 +654,7 @@ export const layerWithOptions = (
         function* (threadId: ThreadId) {
           const readOnlySandbox = Option.isSome(pluginThreadSandbox)
             ? yield* pluginThreadSandbox.value
-                .isReadOnly(threadId)
+                .isRestrictedSandbox(threadId)
                 .pipe(Effect.catchCause(() => Effect.succeed(false)))
             : false;
           if (readOnlySandbox) {

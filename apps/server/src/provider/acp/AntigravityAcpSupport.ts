@@ -277,16 +277,48 @@ function isAntigravityT3McpRequest(request: EffectAcpSchema.RequestPermissionReq
   return tool !== undefined && isAntigravityT3McpTool(tool, rawInput);
 }
 
+function isAntigravityAnyT3CodeMcpRequest(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): boolean {
+  const title = request.toolCall.title?.trim() ?? "";
+  const rawInput = unknownRecord(request.toolCall.rawInput);
+  const proxiedTool = ANTIGRAVITY_PROXIED_MCP_TITLE.exec(title)?.groups?.tool;
+  if (proxiedTool !== undefined) {
+    return rawInput?.ServerName === "t3-code" && rawInput.ToolName === proxiedTool;
+  }
+  if (typeof rawInput?.CommandLine === "string") return false;
+  return ANTIGRAVITY_T3_MCP_TITLE.test(title);
+}
+
+function isAntigravityShellCommandRequest(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): boolean {
+  if (request.subject?.type === "command") return true;
+  const rawInput = unknownRecord(request.toolCall.rawInput);
+  return request.toolCall.kind === "execute" && typeof rawInput?.CommandLine === "string";
+}
+
 export function antigravityPermissionDisposition(
   policy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
 ) {
   const disposition = acpPermissionDisposition(policy, request);
   if (disposition === "deny") {
+    const sandboxType = unknownRecord(policy.sandboxPolicy)?.type;
     if (
       policy.approvalPolicy === "never" &&
-      unknownRecord(policy.sandboxPolicy)?.type === "readOnly" &&
+      sandboxType === "readOnly" &&
       isSafeReadOnlyAcpRequest(policy, request)
+    ) {
+      return "allow";
+    }
+    // Under headless `workspaceWrite`, file edits are already path-confined by `acpPermissionDisposition`;
+    // allow shell commands (push-blocked & token-stripped via env) and `t3-code` MCP (filtered server-side),
+    // while keeping external user MCP servers from Antigravity's profile config hard-denied.
+    if (
+      policy.approvalPolicy === "never" &&
+      sandboxType === "workspaceWrite" &&
+      (isAntigravityShellCommandRequest(request) || isAntigravityAnyT3CodeMcpRequest(request))
     ) {
       return "allow";
     }

@@ -10,6 +10,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
@@ -51,6 +52,40 @@ export const READ_ONLY_SANDBOX_SUPPORTED_DRIVERS: ReadonlySet<string> = new Set(
   "acpRegistry",
 ]);
 
+/**
+ * Drivers proven to propagate `ProviderAdapterRuntimePolicy.environment` and enforce external MCP
+ * isolation under headless `workspace_write` (codex: OS workspaceWrite + user MCP disabled;
+ * antigravity: default-mode ACP file-path & external-MCP gate; claudeAgent: --strict-mcp-config).
+ */
+export const WORKSPACE_WRITE_SANDBOX_SUPPORTED_DRIVERS: ReadonlySet<string> = new Set([
+  "claudeAgent",
+  "codex",
+  "antigravity",
+]);
+
+const WORKSPACE_WRITE_STRIPPED_ENV_KEYS = [
+  "GH_TOKEN",
+  "GITHUB_TOKEN",
+  "GITLAB_TOKEN",
+  "GL_TOKEN",
+] as const;
+
+const WORKSPACE_WRITE_PUSH_INSTEAD_OF_PREFIXES = [
+  "",
+  "https://",
+  "http://",
+  "ssh://",
+  "git://",
+  "git@",
+  "file://",
+  "https://github.com/",
+  "git@github.com:",
+] as const;
+
+const WORKSPACE_WRITE_GIT_REMOTE_SECTION_PATTERN = /^\s*\[remote\s+"([^"\r\n]+)"\]\s*$/;
+const WORKSPACE_WRITE_GIT_SECTION_PATTERN = /^\s*\[/;
+const WORKSPACE_WRITE_BLOCKED_PUSH_BASE = "blocked://sandbox-no-push/";
+
 const UNSAFE_ACP_AUTO_APPROVE_ARG_PATTERN =
   /^--(allow-all|allow-all-tools|yolo|dangerously-skip-permissions|auto-approve|trust-all-tools|bypass-permissions)(?:=|$)/i;
 
@@ -65,6 +100,8 @@ export class PluginThreadSandboxStoreError extends Schema.TaggedError<PluginThre
 export interface PluginThreadSandboxStoreShape {
   readonly get: (threadId: ThreadId) => Effect.Effect<PluginHostSandboxMode | undefined>;
   readonly isReadOnly: (threadId: ThreadId) => Effect.Effect<boolean>;
+  /** True when the thread runs in a restricted plugin sandbox (`read_only` or `workspace_write`). */
+  readonly isRestrictedSandbox: (threadId: ThreadId) => Effect.Effect<boolean>;
   readonly set: (
     threadId: ThreadId,
     mode: PluginHostSandboxMode,
@@ -172,6 +209,12 @@ export class PluginThreadSandboxStore extends Context.Service<
         isReadOnly: Effect.fn("PluginThreadSandboxStore.isReadOnly")((threadId) =>
           Effect.sync(() => entries.get(threadId) === "read_only"),
         ),
+        isRestrictedSandbox: Effect.fn("PluginThreadSandboxStore.isRestrictedSandbox")((threadId) =>
+          Effect.sync(() => {
+            const mode = entries.get(threadId);
+            return mode === "read_only" || mode === "workspace_write";
+          }),
+        ),
         set: Effect.fn("PluginThreadSandboxStore.set")(function* (threadId, mode) {
           return yield* lock.withPermits(1)(
             Effect.gen(function* () {
@@ -213,6 +256,12 @@ export class PluginThreadSandboxStore extends Context.Service<
         ),
         isReadOnly: Effect.fn("PluginThreadSandboxStore.isReadOnly")((threadId) =>
           Effect.sync(() => entries.get(threadId) === "read_only"),
+        ),
+        isRestrictedSandbox: Effect.fn("PluginThreadSandboxStore.isRestrictedSandbox")((threadId) =>
+          Effect.sync(() => {
+            const mode = entries.get(threadId);
+            return mode === "read_only" || mode === "workspace_write";
+          }),
         ),
         set: Effect.fn("PluginThreadSandboxStore.set")((threadId, mode) =>
           Effect.sync(() => {
@@ -408,6 +457,33 @@ export function stripUnsafeReadOnlyModelOptions<
   return (filtered.length > 0 ? { ...rest, options: filtered } : rest) as T;
 }
 
+export function supportsWorkspaceWriteSandboxDriver(driver: string): boolean {
+  return WORKSPACE_WRITE_SANDBOX_SUPPORTED_DRIVERS.has(driver);
+}
+
+export function computeProviderSandboxModes(
+  provider: Pick<
+    ServerProvider,
+    "instanceId" | "driver" | "enabled" | "installed" | "status" | "availability"
+  >,
+  options?: {
+    readonly settings?: Pick<ServerSettings, "providerInstances"> | null | undefined;
+    readonly sandboxStoreAvailable?: boolean | undefined;
+  },
+): ReadonlyArray<PluginHostSandboxMode> {
+  if (options?.sandboxStoreAvailable === false || !isPluginHostProviderAvailable(provider)) {
+    return [];
+  }
+  const modes: PluginHostSandboxMode[] = [];
+  if (supportsReadOnlySandboxDriver(provider.driver, provider.instanceId, options?.settings)) {
+    modes.push("read_only");
+  }
+  if (supportsWorkspaceWriteSandboxDriver(provider.driver)) {
+    modes.push("workspace_write");
+  }
+  return modes;
+}
+
 export function computeHostRunnerCapabilities(
   providers: ReadonlyArray<
     Pick<
@@ -431,9 +507,172 @@ export function computeHostRunnerCapabilities(
       isPluginHostProviderAvailable(provider) &&
       supportsReadOnlySandboxDriver(provider.driver, provider.instanceId, options?.settings),
   );
+  const workspaceWriteSandbox = providers.some(
+    (provider) =>
+      isPluginHostProviderAvailable(provider) &&
+      supportsWorkspaceWriteSandboxDriver(provider.driver),
+  );
+  const sandboxModes: PluginHostSandboxMode[] = [];
+  if (readOnlySandbox) sandboxModes.push("read_only");
+  if (workspaceWriteSandbox) sandboxModes.push("workspace_write");
   return {
     readOnlySandbox,
-    sandboxModes: readOnlySandbox ? ["read_only"] : [],
+    sandboxModes,
+  };
+}
+
+export function parseGitConfigRemoteNames(configText: string): ReadonlyArray<string> {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const line of configText.split(/\r?\n/)) {
+    const match = WORKSPACE_WRITE_GIT_REMOTE_SECTION_PATTERN.exec(line);
+    if (match) {
+      const name = match[1]?.trim();
+      if (name && !seen.has(name)) {
+        seen.add(name);
+        names.push(name);
+      }
+      continue;
+    }
+    if (WORKSPACE_WRITE_GIT_SECTION_PATTERN.test(line)) {
+      continue;
+    }
+  }
+  return names;
+}
+
+export interface GitWorktreeInspection {
+  readonly commonDir: string | null;
+  readonly remoteNames: ReadonlyArray<string>;
+  /** True only when `cwd/.git` is a linked-worktree gitdir file with a valid `commondir`. */
+  readonly isLinkedWorktree: boolean;
+}
+
+export const inspectGitWorktree = Effect.fn("PluginThreadSandbox.inspectGitWorktree")(function* (
+  cwd: string | null,
+  fs: FileSystem.FileSystem,
+  pathApi: Path.Path,
+): Effect.fn.Return<GitWorktreeInspection> {
+  if (!cwd || cwd.trim().length === 0) {
+    return { commonDir: null, remoteNames: [], isLinkedWorktree: false };
+  }
+  const dotGit = pathApi.join(cwd, ".git");
+  const info = yield* fs.stat(dotGit).pipe(Effect.orElseSucceed(() => null));
+  if (!info) {
+    return { commonDir: null, remoteNames: [], isLinkedWorktree: false };
+  }
+
+  let gitDir = dotGit;
+  let isLinkedWorktree = false;
+  if (info.type === "File") {
+    const pointer = yield* fs.readFileString(dotGit).pipe(Effect.orElseSucceed(() => ""));
+    const match = /^gitdir:\s*(.+?)\s*$/m.exec(pointer);
+    if (!match) {
+      return { commonDir: null, remoteNames: [], isLinkedWorktree: false };
+    }
+    gitDir = pathApi.resolve(cwd, match[1]!);
+    const commonDirRaw = yield* fs
+      .readFileString(pathApi.join(gitDir, "commondir"))
+      .pipe(Effect.orElseSucceed(() => null));
+    if (commonDirRaw !== null && commonDirRaw.trim().length > 0) {
+      gitDir = pathApi.resolve(gitDir, commonDirRaw.trim());
+      isLinkedWorktree = true;
+    }
+  } else if (info.type !== "Directory") {
+    return { commonDir: null, remoteNames: [], isLinkedWorktree: false };
+  }
+
+  const configText = yield* fs
+    .readFileString(pathApi.join(gitDir, "config"))
+    .pipe(Effect.orElseSucceed(() => ""));
+  return {
+    commonDir: gitDir,
+    remoteNames: parseGitConfigRemoteNames(configText),
+    isLinkedWorktree,
+  };
+});
+
+/**
+ * Strips outbound forge write tokens and injects `GIT_CONFIG_*` entries that block every
+ * `git push` (including repos with explicit `remote.<name>.pushurl`) while leaving `git fetch`,
+ * `git merge`, and `git commit` untouched. `push.gpgSign=true` provides defense in depth against
+ * custom longer-prefix `pushInsteadOf` rules in a user's global `~/.gitconfig`.
+ */
+export function buildWorkspaceWriteSanitizedEnvironment(
+  existingEnv: Readonly<Record<string, Redacted.Redacted<string>>> | undefined,
+  remoteNames: ReadonlyArray<string> = [],
+): Record<string, Redacted.Redacted<string>> {
+  const next: Record<string, Redacted.Redacted<string>> = { ...existingEnv };
+  for (const key of WORKSPACE_WRITE_STRIPPED_ENV_KEYS) {
+    next[key] = Redacted.make("");
+  }
+  next.GIT_TERMINAL_PROMPT = Redacted.make("0");
+
+  const existingCountRaw = next.GIT_CONFIG_COUNT ? Redacted.value(next.GIT_CONFIG_COUNT) : "";
+  const parsedCount = /^\d+$/.test(existingCountRaw.trim()) ? Number(existingCountRaw.trim()) : 0;
+  let count = Number.isSafeInteger(parsedCount) && parsedCount >= 0 ? parsedCount : 0;
+
+  const appendGitConfig = (key: string, value: string) => {
+    next[`GIT_CONFIG_KEY_${count}`] = Redacted.make(key);
+    next[`GIT_CONFIG_VALUE_${count}`] = Redacted.make(value);
+    count += 1;
+  };
+
+  for (const prefix of WORKSPACE_WRITE_PUSH_INSTEAD_OF_PREFIXES) {
+    appendGitConfig(`url.${WORKSPACE_WRITE_BLOCKED_PUSH_BASE}.pushInsteadOf`, prefix);
+  }
+  appendGitConfig("push.gpgSign", "true");
+
+  const seenRemotes = new Set<string>();
+  for (const rawName of remoteNames) {
+    const name = rawName.trim();
+    if (!name || seenRemotes.has(name)) continue;
+    seenRemotes.add(name);
+    appendGitConfig(`remote.${name}.pushurl`, "");
+    appendGitConfig(`remote.${name}.pushurl`, `${WORKSPACE_WRITE_BLOCKED_PUSH_BASE}${name}`);
+  }
+  next.GIT_CONFIG_COUNT = Redacted.make(String(count));
+  return next;
+}
+
+export function workspaceWriteInitialRuntimeMode(
+  driverKind: string,
+): "auto" | "approval-required" | "full-access" {
+  if (driverKind === "codex") return "auto";
+  if (driverKind === "antigravity") return "approval-required";
+  return "full-access";
+}
+
+export function applyWorkspaceWriteSandboxPolicy(
+  policy: ProviderAdapter.ProviderAdapterRuntimePolicy,
+  options: {
+    readonly driverKind: string;
+    readonly gitCommonDir?: string | null | undefined;
+    readonly remoteNames?: ReadonlyArray<string> | undefined;
+  },
+): ProviderAdapter.ProviderAdapterRuntimePolicy {
+  const sanitizedEnv = buildWorkspaceWriteSanitizedEnvironment(
+    policy.environment,
+    options.remoteNames,
+  );
+  const writableRoots = [
+    ...new Set([
+      ...(policy.workspace?.extraRoots ?? []),
+      ...(options.gitCommonDir ? [options.gitCommonDir] : []),
+    ]),
+  ];
+  const runtimeMode = workspaceWriteInitialRuntimeMode(options.driverKind);
+  return {
+    ...policy,
+    runtimeMode,
+    maxRuntimeMode: runtimeMode,
+    approvalPolicy: "never",
+    sandboxPolicy: {
+      type: "workspaceWrite",
+      networkAccess: true,
+      ...(writableRoots.length > 0 ? { writableRoots } : {}),
+    },
+    environment: sanitizedEnv,
   };
 }
 
@@ -450,9 +689,9 @@ export function applyReadOnlySandboxPolicy(
 }
 
 /**
- * Wraps `RuntimePolicyV2` so every turn on a thread recorded as `read_only` in
- * `PluginThreadSandboxStore` receives `READ_ONLY_SANDBOX_POLICY` and fails closed if
- * switched to a provider driver or model option that cannot guarantee read-only execution.
+ * Wraps `RuntimePolicyV2` so every turn on a thread recorded in `PluginThreadSandboxStore`
+ * receives enforced `read_only` or `workspace_write` policy and fails closed if switched to an
+ * unsupported driver, unsafe model option, or non-worktree checkout.
  * No-ops when `PluginThreadSandboxStore` is absent (e.g. isolated upstream unit tests).
  */
 export const layerRuntimePolicyWithPluginSandbox: Layer.Layer<
@@ -468,6 +707,8 @@ export const layerRuntimePolicyWithPluginSandbox: Layer.Layer<
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const serverSettings = yield* ServerSettingsService.ServerSettingsService;
     const sandboxStoreOption = yield* Effect.serviceOption(PluginThreadSandboxStore);
+    const fsOption = yield* Effect.serviceOption(FileSystem.FileSystem);
+    const pathOption = yield* Effect.serviceOption(Path.Path);
     if (Option.isNone(sandboxStoreOption)) {
       return base;
     }
@@ -475,10 +716,59 @@ export const layerRuntimePolicyWithPluginSandbox: Layer.Layer<
     return RuntimePolicy.RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolveWithPluginSandbox")(function* (input) {
         const sandboxMode = yield* sandboxStore.get(input.thread.id);
-        if (sandboxMode !== "read_only") {
+        if (sandboxMode !== "read_only" && sandboxMode !== "workspace_write") {
           return yield* base.resolve(input);
         }
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
+        if (sandboxMode === "workspace_write") {
+          if (instance === undefined || !supportsWorkspaceWriteSandboxDriver(instance.driverKind)) {
+            return yield* new RuntimePolicy.RuntimePolicyResolveError({
+              projectId: input.thread.projectId,
+              providerInstanceId: input.modelSelection.instanceId,
+              cause: new Error(
+                `workspace_write_sandbox_unsupported: provider instance "${input.modelSelection.instanceId}"${instance ? ` (driver "${instance.driverKind}")` : ""} cannot enforce workspace_write sandbox.`,
+              ),
+            });
+          }
+          if (!input.thread.worktreePath || input.thread.worktreePath.trim().length === 0) {
+            return yield* new RuntimePolicy.RuntimePolicyResolveError({
+              projectId: input.thread.projectId,
+              providerInstanceId: input.modelSelection.instanceId,
+              cause: new Error(
+                `workspace_write_sandbox_requires_worktree: thread "${input.thread.id}" must run inside an isolated worktree.`,
+              ),
+            });
+          }
+          const resolved = yield* base.resolve(input);
+          if (Option.isNone(fsOption) || Option.isNone(pathOption)) {
+            return yield* new RuntimePolicy.RuntimePolicyResolveError({
+              projectId: input.thread.projectId,
+              providerInstanceId: input.modelSelection.instanceId,
+              cause: new Error(
+                `workspace_write_sandbox_requires_worktree: filesystem unavailable to verify isolated worktree for thread "${input.thread.id}".`,
+              ),
+            });
+          }
+          const gitInfo = yield* inspectGitWorktree(
+            input.thread.worktreePath,
+            fsOption.value,
+            pathOption.value,
+          );
+          if (!gitInfo.isLinkedWorktree) {
+            return yield* new RuntimePolicy.RuntimePolicyResolveError({
+              projectId: input.thread.projectId,
+              providerInstanceId: input.modelSelection.instanceId,
+              cause: new Error(
+                `workspace_write_sandbox_requires_worktree: thread "${input.thread.id}" worktreePath is not an isolated linked git worktree.`,
+              ),
+            });
+          }
+          return applyWorkspaceWriteSandboxPolicy(resolved, {
+            driverKind: instance.driverKind,
+            gitCommonDir: gitInfo.commonDir,
+            remoteNames: gitInfo.remoteNames,
+          });
+        }
         const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
         const unsafeOptionIds = findUnsafeReadOnlyModelOptionIds(input.modelSelection.options);
         if (

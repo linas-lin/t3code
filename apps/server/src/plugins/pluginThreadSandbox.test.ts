@@ -12,6 +12,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import { describe, expect } from "vite-plus/test";
 
@@ -19,17 +20,23 @@ import * as ServerConfig from "../config.ts";
 import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { antigravityPermissionDisposition } from "../provider/acp/AntigravityAcpSupport.ts";
 import {
   applyReadOnlySandboxPolicy,
+  applyWorkspaceWriteSandboxPolicy,
+  buildWorkspaceWriteSanitizedEnvironment,
   computeHostRunnerCapabilities,
+  computeProviderSandboxModes,
   findUnsafeReadOnlyModelOptionIds,
   hasUnsafeReadOnlyModelOptions,
   layerRuntimePolicyWithPluginSandbox,
+  parseGitConfigRemoteNames,
   parsePluginHostSandboxMode,
   PluginThreadSandboxStore,
   READ_ONLY_SANDBOX_POLICY,
   stripUnsafeReadOnlyModelOptions,
   supportsReadOnlySandboxDriver,
+  supportsWorkspaceWriteSandboxDriver,
 } from "./pluginThreadSandbox.ts";
 
 function makeProvider(
@@ -214,8 +221,11 @@ describe("pluginThreadSandbox", () => {
 
     expect(computeHostRunnerCapabilities([codex])).toEqual({
       readOnlySandbox: true,
-      sandboxModes: ["read_only"],
+      sandboxModes: ["read_only", "workspace_write"],
     });
+    expect(computeProviderSandboxModes(codex)).toEqual(["read_only", "workspace_write"]);
+    expect(computeProviderSandboxModes(cursor)).toEqual([]);
+    expect(computeProviderSandboxModes(unavailableCodex)).toEqual([]);
     expect(computeHostRunnerCapabilities([cursor])).toEqual({
       readOnlySandbox: false,
       sandboxModes: [],
@@ -227,6 +237,158 @@ describe("pluginThreadSandbox", () => {
     expect(computeHostRunnerCapabilities([codex], { sandboxStoreAvailable: false })).toEqual({
       readOnlySandbox: false,
       sandboxModes: [],
+    });
+
+    for (const driver of ["claudeAgent", "codex", "antigravity"]) {
+      expect(supportsWorkspaceWriteSandboxDriver(driver)).toBe(true);
+    }
+    for (const driver of [
+      "cursor",
+      "opencode",
+      "githubCopilot",
+      "fx",
+      "kiro",
+      "acpRegistry",
+      "pi",
+      "muse",
+    ]) {
+      expect(supportsWorkspaceWriteSandboxDriver(driver)).toBe(false);
+    }
+  });
+
+  it("builds workspace_write sanitized environment and driver-appropriate policies", () => {
+    expect(
+      parseGitConfigRemoteNames(
+        `[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = git@github.com:a/b.git\n[remote "upstream"]\n\turl = https://github.com/c/d.git\n`,
+      ),
+    ).toEqual(["origin", "upstream"]);
+
+    const sanitized = buildWorkspaceWriteSanitizedEnvironment(
+      {
+        GH_TOKEN: Redacted.make("ghp_secret"),
+        GITHUB_TOKEN: Redacted.make("ghs_secret"),
+        CUSTOM_FLAG: Redacted.make("keep-me"),
+        GIT_CONFIG_COUNT: Redacted.make("1"),
+        GIT_CONFIG_KEY_0: Redacted.make("user.name"),
+        GIT_CONFIG_VALUE_0: Redacted.make("Bot"),
+      },
+      ["origin", "upstream"],
+    );
+    expect(Redacted.value(sanitized.GH_TOKEN!)).toBe("");
+    expect(Redacted.value(sanitized.GITHUB_TOKEN!)).toBe("");
+    expect(Redacted.value(sanitized.GITLAB_TOKEN!)).toBe("");
+    expect(Redacted.value(sanitized.GL_TOKEN!)).toBe("");
+    expect(Redacted.value(sanitized.GIT_TERMINAL_PROMPT!)).toBe("0");
+    expect(Redacted.value(sanitized.CUSTOM_FLAG!)).toBe("keep-me");
+    expect(Redacted.value(sanitized.GIT_CONFIG_KEY_0!)).toBe("user.name");
+    // 1 existing + 9 pushInsteadOf prefixes + 1 push.gpgSign + 2 remotes * 2 entries = 15
+    expect(Redacted.value(sanitized.GIT_CONFIG_COUNT!)).toBe("15");
+    expect(Redacted.value(sanitized.GIT_CONFIG_KEY_1!)).toBe(
+      "url.blocked://sandbox-no-push/.pushInsteadOf",
+    );
+    expect(Redacted.value(sanitized.GIT_CONFIG_VALUE_1!)).toBe("");
+    expect(Redacted.value(sanitized.GIT_CONFIG_KEY_10!)).toBe("push.gpgSign");
+    expect(Redacted.value(sanitized.GIT_CONFIG_VALUE_10!)).toBe("true");
+    expect(Redacted.value(sanitized.GIT_CONFIG_KEY_11!)).toBe("remote.origin.pushurl");
+    expect(Redacted.value(sanitized.GIT_CONFIG_VALUE_11!)).toBe("");
+    expect(Redacted.value(sanitized.GIT_CONFIG_KEY_12!)).toBe("remote.origin.pushurl");
+    expect(Redacted.value(sanitized.GIT_CONFIG_VALUE_12!)).toBe("blocked://sandbox-no-push/origin");
+
+    const basePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+      cwd: "/tmp/worktree-1",
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      environment: { GH_TOKEN: Redacted.make("secret-token") },
+    });
+
+    const codexPolicy = applyWorkspaceWriteSandboxPolicy(basePolicy, {
+      driverKind: "codex",
+      gitCommonDir: "/tmp/main-repo/.git",
+      remoteNames: ["origin"],
+    });
+    expect(codexPolicy.runtimeMode).toBe("auto");
+    expect(codexPolicy.approvalPolicy).toBe("never");
+    expect(codexPolicy.sandboxPolicy).toEqual({
+      type: "workspaceWrite",
+      networkAccess: true,
+      writableRoots: ["/tmp/main-repo/.git"],
+    });
+    expect(Redacted.value(codexPolicy.environment!.GH_TOKEN!)).toBe("");
+
+    const agyPolicy = applyWorkspaceWriteSandboxPolicy(basePolicy, {
+      driverKind: "antigravity",
+      gitCommonDir: "/tmp/main-repo/.git",
+      remoteNames: ["origin"],
+    });
+    expect(agyPolicy.runtimeMode).toBe("approval-required");
+    expect(agyPolicy.approvalPolicy).toBe("never");
+    expect(agyPolicy.sandboxPolicy).toEqual({
+      type: "workspaceWrite",
+      networkAccess: true,
+      writableRoots: ["/tmp/main-repo/.git"],
+    });
+    expect(Redacted.value(agyPolicy.environment!.GH_TOKEN!)).toBe("");
+
+    // Antigravity ACP gate allows shell commands & t3-code MCP, denies external MCP & out-of-worktree edits.
+    expect(
+      antigravityPermissionDisposition(agyPolicy, {
+        sessionId: "s-ws",
+        toolCall: {
+          toolCallId: "tc-cmd",
+          kind: "execute",
+          title: "Run `git fetch upstream`",
+          rawInput: { CommandLine: "git fetch upstream" },
+        },
+        options: [],
+      }),
+    ).toBe("allow");
+    expect(
+      antigravityPermissionDisposition(agyPolicy, {
+        sessionId: "s-ws",
+        toolCall: {
+          toolCallId: "tc-t3mcp",
+          kind: "other",
+          title: "MCP Tool personal_report_write?",
+          rawInput: { ServerName: "t3-code", ToolName: "personal_report_write" },
+        },
+        options: [],
+      }),
+    ).toBe("allow");
+    expect(
+      antigravityPermissionDisposition(agyPolicy, {
+        sessionId: "s-ws",
+        toolCall: {
+          toolCallId: "tc-extmcp",
+          kind: "other",
+          title: "MCP Tool editJiraIssue?",
+          rawInput: { ServerName: "atlassian", ToolName: "editJiraIssue" },
+        },
+        options: [],
+      }),
+    ).toBe("deny");
+    expect(
+      antigravityPermissionDisposition(agyPolicy, {
+        sessionId: "s-ws",
+        toolCall: {
+          toolCallId: "tc-escape",
+          kind: "edit",
+          rawInput: { path: "/etc/hosts" },
+        },
+        options: [],
+      }),
+    ).toBe("deny");
+
+    const claudePolicy = applyWorkspaceWriteSandboxPolicy(basePolicy, {
+      driverKind: "claudeAgent",
+      gitCommonDir: "/tmp/main-repo/.git",
+      remoteNames: ["origin"],
+    });
+    expect(claudePolicy.runtimeMode).toBe("full-access");
+    expect(claudePolicy.approvalPolicy).toBe("never");
+    expect(claudePolicy.sandboxPolicy).toEqual({
+      type: "workspaceWrite",
+      networkAccess: true,
+      writableRoots: ["/tmp/main-repo/.git"],
     });
   });
 
@@ -311,9 +473,11 @@ describe("pluginThreadSandbox", () => {
         const config = yield* ServerConfig.ServerConfig;
         const store = yield* PluginThreadSandboxStore;
         expect(yield* store.isReadOnly(threadId)).toBe(false);
+        expect(yield* store.isRestrictedSandbox(threadId)).toBe(false);
         yield* store.set(threadId, "read_only");
         expect(yield* store.get(threadId)).toBe("read_only");
         expect(yield* store.isReadOnly(threadId)).toBe(true);
+        expect(yield* store.isRestrictedSandbox(threadId)).toBe(true);
         return config.stateDir;
       }).pipe(Effect.provide(Layer.merge(configLayer, storeLayer)));
 
@@ -459,5 +623,151 @@ describe("pluginThreadSandbox", () => {
           expect(Exit.isFailure(unsafeModeExit)).toBe(true);
         }).pipe(Effect.provide(wiredPolicyLayer));
       }),
+  );
+
+  it.live(
+    "enforces workspace_write sandbox with worktree guard, git common dir, push blocking, and driver allowlist",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const pathApi = yield* Path.Path;
+        const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "plugin-ws-write-" });
+        const mainGitDir = pathApi.join(tempRoot, "main", ".git");
+        const worktreeGitAdmin = pathApi.join(mainGitDir, "worktrees", "prep-1");
+        const worktreeDir = pathApi.join(tempRoot, "prep-1");
+        yield* fs.makeDirectory(worktreeGitAdmin, { recursive: true });
+        yield* fs.makeDirectory(worktreeDir, { recursive: true });
+        yield* fs.writeFileString(
+          pathApi.join(worktreeDir, ".git"),
+          `gitdir: ${worktreeGitAdmin}\n`,
+        );
+        yield* fs.writeFileString(pathApi.join(worktreeGitAdmin, "commondir"), "../..\n");
+        yield* fs.writeFileString(
+          pathApi.join(mainGitDir, "config"),
+          `[remote "origin"]\n\turl = git@github.com:org/repo.git\n`,
+        );
+
+        const wsThread = makeThread({
+          id: ThreadId.make("thread-ws"),
+          worktreePath: worktreeDir,
+        });
+        const wsMainCheckoutThread = makeThread({
+          id: ThreadId.make("thread-ws-main"),
+          worktreePath: pathApi.join(tempRoot, "main"),
+        });
+        const wsNoWorktreeThread = makeThread({
+          id: ThreadId.make("thread-ws-no-wt"),
+          worktreePath: null,
+        });
+
+        const baseRuntimePolicy = Layer.succeed(
+          RuntimePolicy.RuntimePolicyV2,
+          RuntimePolicy.RuntimePolicyV2.of({
+            resolve: ({ thread }) =>
+              Effect.succeed(
+                ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+                  cwd: thread.worktreePath ?? "/tmp/main-checkout",
+                  runtimeMode: thread.runtimeMode,
+                  interactionMode: thread.interactionMode,
+                  environment: { GH_TOKEN: Redacted.make("ghp_should_strip") },
+                }),
+              ),
+          }),
+        );
+
+        const instances = new Map<string, { driverKind: string }>([
+          ["codex", { driverKind: "codex" }],
+          ["antigravity", { driverKind: "antigravity" }],
+          ["cursor", { driverKind: "cursor" }],
+        ]);
+        const mockProviderInstances = Layer.succeed(
+          ProviderInstanceRegistry.ProviderInstanceRegistry,
+          {
+            getInstance: (id) => Effect.succeed(instances.get(id) as never),
+            listInstances: Effect.succeed([]),
+            listUnavailable: Effect.succeed([]),
+            streamChanges: Stream.empty,
+            subscribeChanges: Effect.never,
+          },
+        );
+        const settingsLayer = ServerSettings.layerTest({});
+        const sandboxLayer = PluginThreadSandboxStore.layerMemory(
+          new Map([
+            [wsThread.id, "workspace_write"],
+            [wsMainCheckoutThread.id, "workspace_write"],
+            [wsNoWorktreeThread.id, "workspace_write"],
+          ]),
+        );
+        const wiredPolicyLayer = layerRuntimePolicyWithPluginSandbox.pipe(
+          Layer.provide(baseRuntimePolicy),
+          Layer.provide(mockProviderInstances),
+          Layer.provide(settingsLayer),
+          Layer.provideMerge(sandboxLayer),
+          Layer.provide(NodeServices.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const policy = yield* RuntimePolicy.RuntimePolicyV2;
+
+          // Codex gets OS workspaceWrite including common .git dir + stripped GH_TOKEN + push block.
+          const codexResolved = yield* policy.resolve({
+            thread: wsThread,
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          });
+          expect(codexResolved.runtimeMode).toBe("auto");
+          expect(codexResolved.approvalPolicy).toBe("never");
+          expect(codexResolved.sandboxPolicy).toEqual({
+            type: "workspaceWrite",
+            networkAccess: true,
+            writableRoots: [mainGitDir],
+          });
+          expect(Redacted.value(codexResolved.environment!.GH_TOKEN!)).toBe("");
+          expect(Redacted.value(codexResolved.environment!.GIT_CONFIG_COUNT!)).toBe("12");
+
+          // Antigravity gets default-mode workspaceWrite with stripped GH_TOKEN + push block.
+          const agyResolved = yield* policy.resolve({
+            thread: wsThread,
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("antigravity"),
+              model: "gemini-4-neon",
+            },
+          });
+          expect(agyResolved.runtimeMode).toBe("approval-required");
+          expect(agyResolved.approvalPolicy).toBe("never");
+          expect(agyResolved.sandboxPolicy).toEqual({
+            type: "workspaceWrite",
+            networkAccess: true,
+            writableRoots: [mainGitDir],
+          });
+          expect(Redacted.value(agyResolved.environment!.GH_TOKEN!)).toBe("");
+
+          // Main checkout (where .git is a directory, not a linked worktree) fails closed.
+          const mainCheckoutExit = yield* Effect.exit(
+            policy.resolve({
+              thread: wsMainCheckoutThread,
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+            }),
+          );
+          expect(Exit.isFailure(mainCheckoutExit)).toBe(true);
+
+          // Unsupported driver (cursor) fails closed.
+          const cursorExit = yield* Effect.exit(
+            policy.resolve({
+              thread: wsThread,
+              modelSelection: { instanceId: ProviderInstanceId.make("cursor"), model: "auto" },
+            }),
+          );
+          expect(Exit.isFailure(cursorExit)).toBe(true);
+
+          // Missing worktreePath fails closed even on supported driver.
+          const noWtExit = yield* Effect.exit(
+            policy.resolve({
+              thread: wsNoWorktreeThread,
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+            }),
+          );
+          expect(Exit.isFailure(noWtExit)).toBe(true);
+        }).pipe(Effect.provide(wiredPolicyLayer));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

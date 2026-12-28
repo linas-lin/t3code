@@ -637,6 +637,7 @@ describe("pluginHostCallbackHttp", () => {
                 driverKind: "codex",
                 name: "Codex",
                 available: true,
+                sandboxModes: ["read_only", "workspace_write"],
                 models: [{ slug: "gpt-6-astra", name: "GPT-6 Astra", isDefault: true }],
               },
               {
@@ -644,12 +645,13 @@ describe("pluginHostCallbackHttp", () => {
                 driverKind: "claudeAgent",
                 name: "Claude",
                 available: false,
+                sandboxModes: [],
                 models: [{ slug: "claude-opus-5-5", name: "Claude Opus 5.5" }],
               },
             ],
             capabilities: {
               readOnlySandbox: true,
-              sandboxModes: ["read_only"],
+              sandboxModes: ["read_only", "workspace_write"],
             },
           });
 
@@ -2970,6 +2972,11 @@ describe("pluginHostCallbackHttp", () => {
           const sharedSandboxStore = PluginThreadSandboxStore.of({
             get: (threadId) => Effect.sync(() => persistedMap.get(threadId)),
             isReadOnly: (threadId) => Effect.sync(() => persistedMap.get(threadId) === "read_only"),
+            isRestrictedSandbox: (threadId) =>
+              Effect.sync(() => {
+                const mode = persistedMap.get(threadId);
+                return mode === "read_only" || mode === "workspace_write";
+              }),
             set: (threadId, mode) =>
               Effect.sync(() => {
                 persistedMap.set(threadId, mode);
@@ -3006,20 +3013,71 @@ describe("pluginHostCallbackHttp", () => {
             expect(invalidRes.status).toBe(400);
             expect(await invalidRes.json()).toMatchObject({ code: "invalid_sandbox_mode" });
 
-            // Unimplemented sandboxMode -> 400 sandbox_mode_unsupported
+            // Unimplemented sandboxMode (full_access) -> 400 sandbox_mode_unsupported
             const unimplRes = await handler(
               new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
                 method: "POST",
                 headers,
                 body: JSON.stringify({
                   projectId: "proj-1",
-                  prompt: "Workspace write mode",
-                  sandboxMode: "workspace_write",
+                  prompt: "Full access mode",
+                  sandboxMode: "full_access",
                 }),
               }),
             );
             expect(unimplRes.status).toBe(400);
             expect(await unimplRes.json()).toMatchObject({ code: "sandbox_mode_unsupported" });
+
+            // workspace_write without isolated worktree strategy -> 400 invalid_request
+            const wsRootRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Workspace write on root checkout",
+                  sandboxMode: "workspace_write",
+                }),
+              }),
+            );
+            expect(wsRootRes.status).toBe(400);
+            expect(await wsRootRes.json()).toMatchObject({ code: "invalid_request" });
+
+            // workspace_write with existing_worktree pointing to project main checkout -> 400 invalid_request
+            const wsMainRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Workspace write disguised as existing_worktree",
+                  sandboxMode: "workspace_write",
+                  workspaceStrategy: { type: "existing_worktree", worktreePath: "/tmp/proj-1" },
+                  modelSelection: { provider: "codex", model: "gpt-6-astra" },
+                }),
+              }),
+            );
+            expect(wsMainRes.status).toBe(400);
+            expect(await wsMainRes.json()).toMatchObject({ code: "invalid_request" });
+
+            // workspace_write on unsupported provider -> 400 workspace_write_sandbox_unsupported
+            const wsBadProviderRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Cursor workspace write",
+                  sandboxMode: "workspace_write",
+                  workspaceStrategy: { type: "worktree", branch: "prep/test" },
+                  modelSelection: { provider: "cursor", model: "auto" },
+                }),
+              }),
+            );
+            expect(wsBadProviderRes.status).toBe(400);
+            expect(await wsBadProviderRes.json()).toMatchObject({
+              code: "workspace_write_sandbox_unsupported",
+            });
 
             // Unsupported provider for read_only -> 400 read_only_sandbox_unsupported
             const badProviderRes = await handler(
@@ -3124,6 +3182,43 @@ describe("pluginHostCallbackHttp", () => {
             );
             expect(okFollowUp.status).toBe(200);
             expect(harness.state.sentInputs).toHaveLength(1);
+
+            // Valid workspace_write launch with isolated worktree -> 200 and persisted in store
+            const wsOkRes = await handler(
+              new Request("http://127.0.0.1:3773/api/plugins/_host/threads", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  projectId: "proj-1",
+                  prompt: "Codex workspace write",
+                  sandboxMode: "workspace_write",
+                  workspaceStrategy: { type: "worktree", branch: "prep/test-ws" },
+                  modelSelection: { provider: "codex", model: "gpt-6-astra" },
+                }),
+              }),
+            );
+            expect(wsOkRes.status).toBe(200);
+            const wsOkBody = (await wsOkRes.json()) as { threadId: string };
+            expect(persistedMap.get(ThreadId.make(wsOkBody.threadId))).toBe("workspace_write");
+
+            // Switching workspace_write thread follow-up to unsupported provider -> 400
+            const wsBadFollowupRes = await handler(
+              new Request(
+                `http://127.0.0.1:3773/api/plugins/_host/threads/${wsOkBody.threadId}/messages`,
+                {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({
+                    prompt: "Follow-up on cursor",
+                    modelSelection: { provider: "cursor", model: "auto" },
+                  }),
+                },
+              ),
+            );
+            expect(wsBadFollowupRes.status).toBe(400);
+            expect(await wsBadFollowupRes.json()).toMatchObject({
+              code: "workspace_write_sandbox_unsupported",
+            });
 
             // Launch failure removes persisted read_only entry cleanly
             harness.state.failLaunch = true;

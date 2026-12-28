@@ -487,7 +487,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     const readOnlySandbox =
       limited.thread !== undefined && Option.isSome(pluginThreadSandbox)
-        ? yield* pluginThreadSandbox.value.isReadOnly(limited.thread.threadId)
+        ? yield* pluginThreadSandbox.value.isRestrictedSandbox(limited.thread.threadId)
         : false;
     return {
       ...limited,
@@ -1958,7 +1958,7 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
               content: [
                 {
                   type: "text",
-                  text: `MCP tool "${name}" is blocked because this thread runs in a read-only sandbox.`,
+                  text: `MCP tool "${name}" is blocked because this thread runs in a restricted plugin sandbox.`,
                 },
               ],
             }),

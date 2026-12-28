@@ -3072,6 +3072,7 @@ export function makeClaudeQueryOptions(input: {
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
+  readonly strictMcpConfig?: boolean;
   readonly permissionMode?: PermissionMode;
   readonly canUseTool?: CanUseTool;
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
@@ -3233,6 +3234,7 @@ export function makeClaudeQueryOptions(input: {
       : {}),
     ...(environment === undefined ? {} : { env: environment }),
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
+    ...(input.strictMcpConfig === true ? { strictMcpConfig: true } : {}),
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
@@ -3386,20 +3388,29 @@ export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1_000;
 export function claudeMcpQueryOverrides(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly readOnlySandbox: boolean;
+  readonly strictMcpConfig?: boolean;
   readonly allowedTools?: ReadonlyArray<string>;
 }): {
   readonly allowedTools?: ReadonlyArray<string>;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   readonly sdkSettings?: ClaudeSdkSettings;
+  readonly strictMcpConfig?: boolean;
 } {
   const session = input.mcpSession;
   if (session === undefined) {
-    return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
+    return {
+      ...(input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools }),
+      ...(input.strictMcpConfig === true ? { strictMcpConfig: true } : {}),
+    };
   }
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
-  const pluginReadOnlyMcpTools = input.readOnlySandbox
+  const readOnlySnapshot = input.readOnlySandbox ? getReadOnlyPolicySnapshot() : null;
+  const pluginReadOnlyMcpTools = readOnlySnapshot
     ? Array.from(
-        getReadOnlyPolicySnapshot().pluginReadOnlyMcpTools,
+        new Set([
+          ...readOnlySnapshot.pluginReadOnlyMcpTools,
+          ...readOnlySnapshot.pluginSandboxSafeMcpTools,
+        ]),
         (toolName) => `mcp__${CLAUDE_T3_MCP_SERVER}__${toolName}`,
       )
     : [];
@@ -3421,6 +3432,7 @@ export function claudeMcpQueryOverrides(input: {
         timeout: CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
       },
     },
+    ...(input.strictMcpConfig === true ? { strictMcpConfig: true } : {}),
     ...claudeToolSwitchSettings(tools),
   };
 }
@@ -4719,6 +4731,7 @@ export function claudeEffectiveQueryPolicyKey(
     readonly allowedTools?: ReadonlyArray<string>;
     readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
     readonly sdkSettings?: ClaudeSdkSettings;
+    readonly strictMcpConfig?: boolean;
     /** Identifies the workspace variables: a process keeps the ones it started with. */
     readonly environmentKey?: string;
   },
@@ -4735,6 +4748,7 @@ export function claudeEffectiveQueryPolicyKey(
         : { allowedTools: mcpOverrides.allowedTools }),
     }),
     mcpServers: mcpOverrides.mcpServers,
+    ...(mcpOverrides.strictMcpConfig === true ? { strictMcpConfig: true } : {}),
     // Skill switches load at process start, so a change reopens the query.
     sdkSettings: mcpOverrides.sdkSettings,
   });
@@ -16768,10 +16782,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 return pendingWake !== undefined && (yield* pendingWake) ? { continue: false } : {};
               }),
             );
+          const sandboxKind = sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy);
           const mcpOverrides = claudeMcpQueryOverrides({
             mcpSession,
-            readOnlySandbox:
-              sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy) === "readOnly",
+            readOnlySandbox: sandboxKind === "readOnly",
+            strictMcpConfig:
+              turnInput.runtimePolicy.approvalPolicy === "never" &&
+              (sandboxKind === "readOnly" || sandboxKind === "workspaceWrite"),
             ...(queryPolicy.allowedTools === undefined
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
@@ -17096,6 +17113,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(mcpOverrides.mcpServers === undefined
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),
+            ...(mcpOverrides.strictMcpConfig === true ? { strictMcpConfig: true } : {}),
             browserToolsAvailable: mcpSession?.capabilities?.has("preview") === true,
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
             ...(mcpSession?.installedPluginsSummary === undefined

@@ -20,24 +20,38 @@ export function registerReservedBuiltInMcpTools(names: Iterable<string>): void {
       added = true;
     }
   }
-  if (!added || currentSnapshot.pluginReadOnlyMcpTools.size === 0) {
+  if (
+    !added ||
+    (currentSnapshot.pluginReadOnlyMcpTools.size === 0 &&
+      currentSnapshot.pluginSandboxSafeMcpTools.size === 0)
+  ) {
     return;
   }
-  const hasOverlap = Array.from(currentSnapshot.pluginReadOnlyMcpTools).some((tool) =>
-    runtimeReservedBuiltInT3ToolNames.has(tool),
-  );
+  const hasOverlap =
+    Array.from(currentSnapshot.pluginReadOnlyMcpTools).some((tool) =>
+      runtimeReservedBuiltInT3ToolNames.has(tool),
+    ) ||
+    Array.from(currentSnapshot.pluginSandboxSafeMcpTools).some((tool) =>
+      runtimeReservedBuiltInT3ToolNames.has(tool),
+    );
   if (!hasOverlap) {
     return;
   }
-  const filteredTools = new Set(
+  const filteredReadOnly = new Set(
     Array.from(currentSnapshot.pluginReadOnlyMcpTools).filter(
+      (tool) => !isReservedBuiltInT3ToolName(tool),
+    ),
+  );
+  const filteredSandboxSafe = new Set(
+    Array.from(currentSnapshot.pluginSandboxSafeMcpTools).filter(
       (tool) => !isReservedBuiltInT3ToolName(tool),
     ),
   );
   snapshotVersionSeq += 1;
   currentSnapshot = {
     version: snapshotVersionSeq,
-    pluginReadOnlyMcpTools: filteredTools,
+    pluginReadOnlyMcpTools: filteredReadOnly,
+    pluginSandboxSafeMcpTools: filteredSandboxSafe,
   };
 }
 
@@ -54,11 +68,13 @@ export interface ReadOnlyPolicySourceRecord {
 export interface ReadOnlyPolicySnapshot {
   readonly version: number;
   readonly pluginReadOnlyMcpTools: ReadonlySet<string>;
+  readonly pluginSandboxSafeMcpTools: ReadonlySet<string>;
 }
 
 export const EMPTY_READ_ONLY_POLICY_SNAPSHOT: ReadOnlyPolicySnapshot = {
   version: 0,
   pluginReadOnlyMcpTools: new Set(),
+  pluginSandboxSafeMcpTools: new Set(),
 };
 
 let snapshotVersionSeq = 0;
@@ -70,6 +86,7 @@ export function compileReadOnlyPolicySnapshot(
   snapshotVersionSeq += 1;
   const version = snapshotVersionSeq;
   const pluginReadOnlyMcpTools = new Set<string>();
+  const pluginSandboxSafeMcpTools = new Set<string>();
   const claimedMcpToolNames = new Set<string>();
 
   for (const record of records) {
@@ -86,8 +103,11 @@ export function compileReadOnlyPolicySnapshot(
           continue;
         }
         claimedMcpToolNames.add(tool.name);
-        if (tool.readOnly === true && tool.destructive !== true) {
+        if (tool.destructive === true) continue;
+        if (tool.readOnly === true) {
           pluginReadOnlyMcpTools.add(tool.name);
+        } else if (tool.sandboxSafe === true) {
+          pluginSandboxSafeMcpTools.add(tool.name);
         }
       }
     }
@@ -96,6 +116,7 @@ export function compileReadOnlyPolicySnapshot(
   return {
     version,
     pluginReadOnlyMcpTools,
+    pluginSandboxSafeMcpTools,
   };
 }
 

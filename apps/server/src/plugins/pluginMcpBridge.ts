@@ -316,9 +316,16 @@ export function getPluginToolSearchMetadata(
   return state?.activeToolMetadata.get(toolName);
 }
 
+function isPluginToolDeclSandboxAllowed(
+  tool: Pick<CtPluginMcpToolDeclaration, "readOnly" | "destructive" | "sandboxSafe"> | undefined,
+): boolean {
+  return (tool?.readOnly === true || tool?.sandboxSafe === true) && tool?.destructive !== true;
+}
+
 /**
- * Reports whether `toolName` is an active plugin MCP tool explicitly declared `readOnly: true`
- * and non-destructive. Returns `false` for built-in tools and mutating/unannotated plugin tools.
+ * Reports whether `toolName` is an active plugin MCP tool allowed in restricted plugin sandboxes
+ * (`readOnly: true` or `sandboxSafe: true`, and never `destructive: true`). Returns `false` for
+ * built-in tools and mutating/unannotated plugin tools.
  */
 export function isPluginToolReadOnly(
   server: McpServer.McpServer["Service"],
@@ -470,13 +477,13 @@ const invokePluginMcpTool = Effect.fn("PluginMcpBridge.invoke")(function* (
   const invocationOption = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
   if (Option.isSome(invocationOption) && invocationOption.value.thread?.readOnlySandbox === true) {
     const toolDecl = owner.mcp.tools.find((tool) => tool.name === toolName);
-    if (toolDecl?.readOnly !== true || toolDecl?.destructive === true) {
+    if (!isPluginToolDeclSandboxAllowed(toolDecl)) {
       return new McpSchema.CallToolResult({
         isError: true,
         content: [
           {
             type: "text",
-            text: `MCP tool "${toolName}" is blocked because this thread runs in a read-only sandbox.`,
+            text: `MCP tool "${toolName}" is blocked because this thread runs in a restricted plugin sandbox.`,
           },
         ],
       });
@@ -703,7 +710,7 @@ export const attach = Effect.gen(function* () {
               pluginId: plugin.pluginId,
               pluginName,
               hint,
-              readOnly: decl.readOnly === true && decl.destructive !== true,
+              readOnly: isPluginToolDeclSandboxAllowed(decl),
               ...(decl.keywords !== undefined ? { keywords: decl.keywords } : {}),
             });
           }
@@ -795,8 +802,7 @@ export const layerVisibility = McpServer.visibility(
       return enabled.some((plugin) =>
         plugin.mcp.tools.some(
           (tool) =>
-            tool.name === target &&
-            (!readOnlySandbox || (tool.readOnly === true && tool.destructive !== true)),
+            tool.name === target && (!readOnlySandbox || isPluginToolDeclSandboxAllowed(tool)),
         ),
       );
     });

@@ -145,6 +145,7 @@ export interface CtPluginMcpToolDeclaration {
   readonly keywords?: ReadonlyArray<string> | undefined;
   readonly readOnly?: boolean | undefined;
   readonly destructive?: boolean | undefined;
+  readonly sandboxSafe?: boolean | undefined;
 }
 
 export interface CtPluginMcpConfig {
@@ -1560,6 +1561,12 @@ function parsePluginMcpConfig(
         error: `Manifest field 'mcp.tools[${i}].destructive' must be a boolean.`,
       };
     }
+    if (item.sandboxSafe !== undefined && typeof item.sandboxSafe !== "boolean") {
+      return {
+        ok: false,
+        error: `Manifest field 'mcp.tools[${i}].sandboxSafe' must be a boolean.`,
+      };
+    }
 
     let keywords: ReadonlyArray<string> | undefined;
     if (item.keywords !== undefined) {
@@ -1610,6 +1617,7 @@ function parsePluginMcpConfig(
       ...(keywords !== undefined ? { keywords } : {}),
       ...(item.readOnly !== undefined ? { readOnly: item.readOnly } : {}),
       ...(item.destructive !== undefined ? { destructive: item.destructive } : {}),
+      ...(item.sandboxSafe !== undefined ? { sandboxSafe: item.sandboxSafe } : {}),
     });
   }
 

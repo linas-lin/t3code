@@ -6,10 +6,14 @@ import {
   isSafeReadOnlyAcpRequest,
   isSafeReadOnlyClaudeTool,
   isSafeReadOnlyMcpTool,
+  isToolAllowedInReadOnlySandbox,
 } from "./readOnlyPermissionPolicy.ts";
 import {
   compileReadOnlyPolicySnapshot,
   EMPTY_READ_ONLY_POLICY_SNAPSHOT,
+  getReadOnlyPolicySnapshot,
+  registerReservedBuiltInMcpTools,
+  setReadOnlyPolicySnapshot,
   type ReadOnlyPolicySnapshot,
 } from "./readOnlyPolicyRegistry.ts";
 
@@ -70,6 +74,22 @@ function buildDemoPolicySnapshot(): ReadOnlyPolicySnapshot {
           description: "Post message",
           inputSchema: { type: "object" },
           readOnly: false,
+        },
+        {
+          name: "bridge_local_report",
+          description: "Write local report artifact only",
+          inputSchema: { type: "object" },
+          readOnly: false,
+          destructive: false,
+          sandboxSafe: true,
+        },
+        {
+          name: "bridge_destructive_sandbox_safe",
+          description: "Contradictory destructive + sandboxSafe",
+          inputSchema: { type: "object" },
+          readOnly: false,
+          destructive: true,
+          sandboxSafe: true,
         },
         {
           name: "bridge_danger_read",
@@ -191,6 +211,37 @@ describe("dynamic plugin readOnly MCP tools on t3-code", () => {
           snapshot,
         }),
       ).toBe(true);
+      // sandboxSafe tools are NOT auto-allowed in interactive sessions without an enforced sandbox,
+      // but ARE allowed in enforced headless sandboxes and sandbox MCP tool filtering.
+      expect(isSafeReadOnlyMcpTool("t3-code", "bridge_local_report", { snapshot })).toBe(false);
+      expect(
+        isSafeReadOnlyMcpTool("t3-code", "bridge_local_report", {
+          snapshot,
+          includeSandboxSafe: true,
+        }),
+      ).toBe(true);
+      expect(isToolAllowedInReadOnlySandbox("bridge_local_report", { snapshot })).toBe(true);
+      expect(isToolAllowedInReadOnlySandbox("bridge_destructive_sandbox_safe", { snapshot })).toBe(
+        false,
+      );
+      expect(
+        isSafeReadOnlyAcpRequest(
+          {
+            runtimeMode: "approval-required",
+            cwd: "/unrelated/project",
+            approvalPolicy: "never",
+            sandboxPolicy: { type: "readOnly" },
+          },
+          makeMcpRequest("Run mcp_t3-code_bridge_local_report?"),
+          { snapshot },
+        ),
+      ).toBe(true);
+      expect(
+        isSafeReadOnlyMcpTool("t3-code", "bridge_destructive_sandbox_safe", {
+          snapshot,
+          includeSandboxSafe: true,
+        }),
+      ).toBe(false);
       expect(
         isSafeReadOnlyAcpRequest(
           policy,
@@ -400,6 +451,23 @@ describe("dynamic plugin readOnly MCP tools on t3-code", () => {
         }),
         `tool_call -> ${toolName}`,
       ).toBe(false);
+    }
+  });
+
+  it("strips late-registered reserved built-in tool names from pluginSandboxSafeMcpTools even when pluginReadOnlyMcpTools is empty", () => {
+    const prev = getReadOnlyPolicySnapshot();
+    try {
+      setReadOnlyPolicySnapshot({
+        version: prev.version + 1,
+        pluginReadOnlyMcpTools: new Set(),
+        pluginSandboxSafeMcpTools: new Set(["late_reserved_builtin_tool", "bridge_local_report"]),
+      });
+      registerReservedBuiltInMcpTools(["late_reserved_builtin_tool"]);
+      const updated = getReadOnlyPolicySnapshot();
+      expect(updated.pluginSandboxSafeMcpTools.has("late_reserved_builtin_tool")).toBe(false);
+      expect(updated.pluginSandboxSafeMcpTools.has("bridge_local_report")).toBe(true);
+    } finally {
+      setReadOnlyPolicySnapshot(prev);
     }
   });
 });

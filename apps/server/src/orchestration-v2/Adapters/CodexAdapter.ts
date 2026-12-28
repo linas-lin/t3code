@@ -2058,13 +2058,16 @@ function codexThreadRuntimeParams(input: {
           }),
       ...mcpServerConfig,
       // A partial entry for a server Codex has no definition of fails the thread, so only the
-      // names its config defines are switched off. Under headless read_only sandbox, also disable
-      // all non-t3-code servers from the user's Codex config so external mutating MCPs stay blocked.
+      // names its config defines are switched off. Under headless read_only / workspace_write
+      // sandboxes, also disable all non-t3-code servers from the user's Codex config so external
+      // mutating MCPs stay blocked.
       ...Object.fromEntries(
         (input.runtimePolicy?.approvalPolicy === "never" &&
         typeof input.runtimePolicy?.sandboxPolicy === "object" &&
         input.runtimePolicy.sandboxPolicy !== null &&
-        (input.runtimePolicy.sandboxPolicy as { readonly type?: unknown }).type === "readOnly"
+        ((input.runtimePolicy.sandboxPolicy as { readonly type?: unknown }).type === "readOnly" ||
+          (input.runtimePolicy.sandboxPolicy as { readonly type?: unknown }).type ===
+            "workspaceWrite")
           ? (input.mcpServerNames?.all ?? [])
           : (tools.disabledAgentMcpServers ?? []).filter((name) =>
               (input.mcpServerNames?.all ?? []).includes(name),
