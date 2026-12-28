@@ -248,13 +248,13 @@ function renderPage(): ReactNode {
   );
 }
 
-function renderSettings(pluginId: string): ReactNode {
+function renderSettings(pluginId: string, targetNonce: number | null = null): ReactNode {
   const plugin = usePluginStore.getState().plugins.find((item) => item.id === pluginId)!;
   return expandNode(
     <PluginSettingsView
       plugin={plugin}
       search={undefined}
-      targetNonce={null}
+      targetNonce={targetNonce}
       closeButton={null}
       onManagePlugins={() => {}}
     />,
@@ -559,6 +559,12 @@ describe("PluginsSettingsPage layout preferences and slot labels", () => {
     // A failed check can send the user back to the setting that fixes it.
     (component(tree)!.props.onSectionChange as (section: string) => void)("config");
     expect(component(renderSettings("sectioned"))?.props.section).toBe("config");
+
+    // Clicking the already open plugin in the nav drops the link target but keeps the chosen tab;
+    // only a new link moves it.
+    click(renderSettings("sectioned", 1), settingsTab("diagnostics"));
+    expect(component(renderSettings("sectioned", null))?.props.section).toBe("diagnostics");
+    expect(component(renderSettings("sectioned", 2))?.props.section).toBe("config");
 
     hookRuntime.resetAll();
     tree = renderSettings("plain");

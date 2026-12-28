@@ -1,6 +1,6 @@
 import { T, useGT } from "gt-react";
 import { DownloadIcon, FolderOpenIcon } from "lucide-react";
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { readLocalApi } from "~/localApi";
 import { Button } from "../ui/button";
@@ -83,6 +83,25 @@ function PluginInstallForms({
   const [localSelectedSubpaths, setLocalSelectedSubpaths] = useState<Set<string>>(() => new Set());
 
   const inspectSeqRef = useRef({ git: 0, local: 0 });
+  const closedRef = useRef(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closing the dialog abandons pending previews; a started install finishes and reports by toast
+  useEffect(() => {
+    const seq = inspectSeqRef.current;
+    closedRef.current = false;
+    return () => {
+      closedRef.current = true;
+      seq.git += 1;
+      seq.local += 1;
+    };
+  }, []);
+
+  const reportFailure = (error: unknown) =>
+    toastManager.add({
+      type: "error",
+      title: gt`Failed to install plugin`,
+      description: error instanceof Error ? error.message : String(error),
+    });
 
   const handleInstallGit = async () => {
     const trimmedUrl = gitUrl.trim();
@@ -91,6 +110,7 @@ function PluginInstallForms({
       return;
     }
     const seq = ++inspectSeqRef.current.git;
+    let installStarted = false;
     setGitInstalling(true);
     setGitError(null);
     try {
@@ -115,6 +135,7 @@ function PluginInstallForms({
 
       setGitCollection(null);
       setGitSelectedSubpaths(new Set());
+      installStarted = true;
       const installed = await installPlugins({
         source: "git",
         url: trimmedUrl,
@@ -125,14 +146,15 @@ function PluginInstallForms({
       if (inspectSeqRef.current.git === seq) {
         setGitUrl("");
         setGitRef("");
+        onInstalled();
       }
-      onInstalled();
       toastManager.add({
         type: "success",
         title: gt`Installed plugin ${{ name: first?.manifest?.name ?? first?.id ?? "" }}`,
       });
     } catch (error) {
       if (inspectSeqRef.current.git !== seq) {
+        if (installStarted) reportFailure(error);
         return;
       }
       setGitError(error instanceof Error ? error.message : String(error));
@@ -176,9 +198,9 @@ function PluginInstallForms({
         setGitSelectedSubpaths(new Set());
         setGitUrl("");
         setGitRef("");
+        onInstalled();
       }
       await refreshPlugins();
-      onInstalled();
       toastManager.add({
         type: "success",
         title:
@@ -189,6 +211,8 @@ function PluginInstallForms({
     } catch (error) {
       if (inspectSeqRef.current.git === seq) {
         setGitError(error instanceof Error ? error.message : String(error));
+      } else {
+        reportFailure(error);
       }
     } finally {
       if (inspectSeqRef.current.git === seq) {
@@ -204,6 +228,7 @@ function PluginInstallForms({
       return;
     }
     const seq = ++inspectSeqRef.current.local;
+    let installStarted = false;
     setLocalInstalling(true);
     setLocalError(null);
     try {
@@ -225,6 +250,7 @@ function PluginInstallForms({
 
       setLocalCollection(null);
       setLocalSelectedSubpaths(new Set());
+      installStarted = true;
       const linked = await installPlugins({
         source: "local",
         path: trimmedPath,
@@ -233,14 +259,15 @@ function PluginInstallForms({
       const first = linked[0];
       if (inspectSeqRef.current.local === seq) {
         setLocalPath("");
+        onInstalled();
       }
-      onInstalled();
       toastManager.add({
         type: "success",
         title: gt`Linked local plugin ${{ name: first?.manifest?.name ?? first?.id ?? "" }}`,
       });
     } catch (error) {
       if (inspectSeqRef.current.local !== seq) {
+        if (installStarted) reportFailure(error);
         return;
       }
       setLocalError(error instanceof Error ? error.message : String(error));
@@ -268,7 +295,7 @@ function PluginInstallForms({
     } finally {
       setLocalPickingFolder(false);
     }
-    if (!picked) {
+    if (!picked || closedRef.current) {
       return;
     }
     const trimmedPicked = picked.trim();
@@ -312,9 +339,9 @@ function PluginInstallForms({
         setLocalCollection(null);
         setLocalSelectedSubpaths(new Set());
         setLocalPath("");
+        onInstalled();
       }
       await refreshPlugins();
-      onInstalled();
       toastManager.add({
         type: "success",
         title:
@@ -325,6 +352,8 @@ function PluginInstallForms({
     } catch (error) {
       if (inspectSeqRef.current.local === seq) {
         setLocalError(error instanceof Error ? error.message : String(error));
+      } else {
+        reportFailure(error);
       }
     } finally {
       if (inspectSeqRef.current.local === seq) {

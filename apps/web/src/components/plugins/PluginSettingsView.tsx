@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { AlertTriangleIcon, FolderGit2Icon, RefreshCwIcon } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
 import { primaryServerKeybindingsAtom } from "~/state/server";
@@ -88,7 +88,7 @@ export function PluginSettingsView({
 }: {
   readonly plugin: PluginRecordView;
   readonly search: Readonly<Record<string, string>> | undefined;
-  /** Changes when something links here again, which brings the linked tab back to the front. */
+  /** Set while a link leads here; a new value brings the linked tab to the front, `null` keeps the choice. */
   readonly targetNonce: number | null;
   readonly closeButton: ReactNode;
   readonly onManagePlugins: () => void;
@@ -106,6 +106,7 @@ export function PluginSettingsView({
   const resetPluginLayoutPreferences = usePluginStore(
     (state) => state.resetPluginLayoutPreferences,
   );
+  const tabsId = useId();
   const [selection, setSelection] = useState<{
     readonly tab: PluginSettingsTab;
     readonly nonce: number | null;
@@ -123,13 +124,31 @@ export function PluginSettingsView({
     hasLayoutOptions: layoutCapabilities.hasLayoutOptions,
   });
   const requestedTab =
-    selection?.nonce === targetNonce
+    selection && (targetNonce === null || selection.nonce === targetNonce)
       ? selection.tab
       : search?.section === "diagnostics"
         ? "diagnostics"
         : "config";
   const activeTab = tabs.includes(requestedTab) ? requestedTab : tabs[0];
   const selectTab = (tab: PluginSettingsTab) => setSelection({ tab, nonce: targetNonce });
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const index = activeTab ? tabs.indexOf(activeTab) : -1;
+    const next =
+      event.key === "ArrowRight"
+        ? tabs[(index + 1) % tabs.length]
+        : event.key === "ArrowLeft"
+          ? tabs[(index - 1 + tabs.length) % tabs.length]
+          : event.key === "Home"
+            ? tabs[0]
+            : event.key === "End"
+              ? tabs.at(-1)
+              : undefined;
+    if (!next) return;
+    event.preventDefault();
+    selectTab(next);
+    event.currentTarget.querySelector<HTMLElement>(`[data-plugin-settings-tab="${next}"]`)?.focus();
+  };
 
   const binding = plugin.workspaceBinding ?? null;
   const showBindingCard =
@@ -188,11 +207,15 @@ export function PluginSettingsView({
         <div
           role="tablist"
           aria-label={gt`Settings sections`}
+          onKeyDown={handleTabKeyDown}
           className="flex shrink-0 gap-5 border-b border-border/70 px-5"
         >
           {tabs.map((tab) => (
             <button
               key={tab}
+              id={`${tabsId}-${tab}`}
+              aria-controls={`${tabsId}-panel`}
+              tabIndex={tab === activeTab ? 0 : -1}
               type="button"
               role="tab"
               aria-selected={tab === activeTab}
@@ -214,6 +237,13 @@ export function PluginSettingsView({
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-background scrollbar-gutter-both p-5">
         <div
           data-slot="ct-plugins-settings-plugin"
+          {...(tabs.length > 1
+            ? {
+                role: "tabpanel",
+                id: `${tabsId}-panel`,
+                "aria-labelledby": `${tabsId}-${activeTab}`,
+              }
+            : {})}
           data-target-plugin-id={plugin.id}
           className="mx-auto max-w-5xl space-y-5"
         >

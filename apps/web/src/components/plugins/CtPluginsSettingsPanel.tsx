@@ -228,7 +228,7 @@ export function CtPluginsSettingsPanel({
             {gt`Plugin settings`}
           </div>
           {configurablePlugins.length === 0 ? (
-            <p className="px-2 py-1 text-xs text-muted-foreground">{gt`No enabled plugins.`}</p>
+            <p className="px-2 py-1 text-xs text-muted-foreground">{gt`Nothing to set up`}</p>
           ) : (
             configurablePlugins.map((plugin) => {
               const runtime = runtimeById[plugin.id];
