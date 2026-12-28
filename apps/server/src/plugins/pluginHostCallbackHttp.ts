@@ -58,6 +58,7 @@ import {
   buildThreadMessagesRecordFilter,
   buildThreadSummaryExtensions,
   parseThreadDetailQuery,
+  sortMessagesByCursorOrder,
 } from "./ctThreadFeedExtensions.ts";
 import {
   classifyThreadOrigin,
@@ -2336,9 +2337,10 @@ export const layer = Layer.unwrap(
               500,
             );
           }
-          serializedMessages = recordsResult.success.messages.map(serializeThreadMessage);
+          const cursorOrderedMessages = sortMessagesByCursorOrder(recordsResult.success.messages);
+          serializedMessages = cursorOrderedMessages.map(serializeThreadMessage);
           if (detailQuery.afterMessageId === undefined) {
-            fullMessagesForOrigin = recordsResult.success.messages;
+            fullMessagesForOrigin = cursorOrderedMessages;
           }
           if (
             detailQuery.afterMessageId !== undefined &&

@@ -1,7 +1,14 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
-import { EventId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EventId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import { CT_BACKGROUND_THREAD_TAG } from "@t3tools/contracts/ctBackgroundThread";
 import type {
   OrchestrationV2ConversationMessage,
@@ -32,6 +39,7 @@ import {
   buildThreadSummaryExtensions,
   MAX_THREAD_DETAIL_MESSAGES_LIMIT,
   parseThreadDetailQuery,
+  sortMessagesByCursorOrder,
 } from "./ctThreadFeedExtensions.ts";
 import { PluginError } from "./pluginContract.ts";
 import * as PluginHostCallbackHttp from "./pluginHostCallbackHttp.ts";
@@ -604,6 +612,363 @@ describe("ctThreadFeedExtensions HTTP + SQLite ProjectionStore integration", () 
               ),
             );
             expect(invalidLimitRes.status).toBe(400);
+          });
+        }),
+      ).pipe(Effect.provide(projectionLayer));
+    },
+  );
+
+  it.live(
+    "preserves (created_at, message_id) cursor order on GET /threads/:threadId even when ProjectionStore pushes unitemized notification messages to the end",
+    () => {
+      const databaseLayer = SqlitePersistence.layerMemory;
+      const projectionLayer = ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(databaseLayer),
+      );
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+          const threadId = ThreadId.make("t-cursor-order-sql");
+          const run1 = RunId.make("run-1");
+
+          yield* projectionStore.apply({
+            id: EventId.make("evt:cursor-order:create"),
+            type: "thread.created",
+            threadId,
+            occurredAt: NOW_ISO,
+            payload: {
+              createdBy: "user",
+              creationSource: "web",
+              id: threadId,
+              projectId: PROJECT_ID,
+              title: "Cursor Order Thread",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-5.1-codex",
+              },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: "main",
+              worktreePath: null,
+              activeProviderThreadId: null,
+              lineage: {
+                parentThreadId: null,
+                relationshipToParent: null,
+                rootThreadId: threadId,
+              },
+              forkedFrom: null,
+              tags: [],
+              createdAt: NOW_ISO,
+              updatedAt: NOW_ISO,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+          });
+
+          const t1 = DateTime.makeUnsafe("2026-12-25T15:30:31.071Z");
+          const tNotif = DateTime.makeUnsafe("2026-12-25T15:33:57.148Z");
+          const tLatest = DateTime.makeUnsafe("2026-12-25T15:35:22.487Z");
+
+          const userId = MessageId.make("m-user");
+          const notifId = MessageId.make("message:thread:t-cursor-order-sql:ordinal:66:notif");
+          const assistantId = MessageId.make("message:provider:antigravity:step-528");
+          const sameMsUpperId = MessageId.make("m-Z");
+          const sameMsLowerId = MessageId.make("m-a");
+          const tSameMs = DateTime.makeUnsafe("2026-12-25T15:36:00.000Z");
+
+          for (const [idx, item] of (
+            [
+              { id: userId, role: "user", text: "Run review", ts: t1 },
+              {
+                id: notifId,
+                role: "user",
+                text: "Delegated task completed",
+                ts: tNotif,
+              },
+              { id: assistantId, role: "assistant", text: "Final reply", ts: tLatest },
+              // Mixed-case same-ms IDs verify SQLite BINARY order ("m-Z" < "m-a") matches
+              // sortMessagesByCursorOrder (whereas localeCompare would invert them).
+              { id: sameMsLowerId, role: "assistant", text: "Same ms lower", ts: tSameMs },
+              { id: sameMsUpperId, role: "assistant", text: "Same ms upper", ts: tSameMs },
+            ] as const
+          ).entries()) {
+            yield* projectionStore.apply({
+              id: EventId.make(`evt:cursor-order:msg:${idx}`),
+              type: "message.updated",
+              threadId,
+              occurredAt: item.ts,
+              payload: {
+                id: item.id,
+                threadId,
+                runId: run1,
+                nodeId: null,
+                role: item.role,
+                text: item.text,
+                attachments: [],
+                streaming: false,
+                createdBy: item.role === "user" ? "user" : "agent",
+                creationSource: "web",
+                createdAt: item.ts,
+                updatedAt: item.ts,
+              },
+            });
+          }
+
+          // Seed turn items ONLY for user_message & assistant_message (mirrors real delegatedCompletion
+          // notifications whose turn item has type='notification' and is omitted from messageOrdinals).
+          yield* projectionStore.apply({
+            id: EventId.make("evt:cursor-order:ti:1"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: t1,
+            payload: {
+              id: TurnItemId.make("ti-user"),
+              threadId,
+              runId: run1,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "completed",
+              title: null,
+              startedAt: t1,
+              completedAt: t1,
+              updatedAt: t1,
+              type: "user_message",
+              createdBy: "user",
+              creationSource: "web",
+              messageId: userId,
+              inputIntent: "turn_start",
+              text: "Run review",
+              attachments: [],
+            },
+          });
+          yield* projectionStore.apply({
+            id: EventId.make("evt:cursor-order:ti:2"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: tLatest,
+            payload: {
+              id: TurnItemId.make("ti-assistant"),
+              threadId,
+              runId: run1,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2,
+              status: "completed",
+              title: null,
+              startedAt: tLatest,
+              completedAt: tLatest,
+              updatedAt: tLatest,
+              type: "assistant_message",
+              messageId: assistantId,
+              text: "Final reply",
+              streaming: false,
+            },
+          });
+
+          // Confirm raw ProjectionStore reproduces the tail-push of the unitemized notification.
+          const rawRecords = yield* projectionStore.getThreadRecords(threadId, ["messages"]);
+          expect(rawRecords.messages.map((m) => m.id)).toEqual([
+            userId,
+            assistantId,
+            notifId,
+            sameMsLowerId,
+            sameMsUpperId,
+          ]);
+
+          // Confirm pure helper sorts by (createdAt, id) ascending with binary id tie-break.
+          expect(
+            sortMessagesByCursorOrder([
+              { id: MessageId.make("m-b"), createdAt: t1 },
+              { id: MessageId.make("m-a"), createdAt: t1 },
+            ]).map((m) => m.id),
+          ).toEqual([MessageId.make("m-a"), MessageId.make("m-b")]);
+
+          const shell = makeShell(threadId, {
+            title: "Cursor Order Thread",
+            status: "completed",
+            activeRunId: null,
+            updatedAt: tLatest,
+          });
+
+          const mockPluginService: PluginService.PluginServiceShape = {
+            list: () => Effect.succeed([]),
+            inspect: () => Effect.die("unused"),
+            install: () => Effect.die("unused"),
+            installMany: () => Effect.die("unused"),
+            setEnabled: () => Effect.die("unused"),
+            update: () => Effect.die("unused"),
+            reload: () => Effect.die("unused"),
+            uninstall: () => Effect.die("unused"),
+            readAsset: () => Effect.die("unused"),
+            ensureBackendReady: () => Effect.die("unused"),
+            resolveCapabilityBackend: () => Effect.succeed(null),
+            detectWorkspace: () => Effect.die("unused"),
+            bindWorkspace: () => Effect.die("unused"),
+            unbindWorkspace: () => Effect.die("unused"),
+            previewWorkspaceClone: () => Effect.die("unused"),
+            cloneWorkspace: () => Effect.die("unused"),
+            listEnabledMcpPlugins: () => Effect.succeed([]),
+            callPluginMcpTool: () => Effect.die("unused"),
+            hasEnabledTurnContextPlugins: () => Effect.succeed(false),
+            collectTurnContexts: () => Effect.succeed([]),
+            subscribe: () => () => {},
+            verifyHostCallback: (pluginId, token) =>
+              pluginId === "ct-personal" && token === "secret-tok"
+                ? Effect.void
+                : Effect.fail(
+                    new PluginError({
+                      code: "forbidden",
+                      message: "Unauthorized",
+                      status: 401,
+                    }),
+                  ),
+          };
+
+          const appLayer = PluginHostCallbackHttp.layer.pipe(
+            Layer.provide(Layer.succeed(PluginService.PluginService, mockPluginService)),
+            Layer.provide(
+              Layer.succeed(ProjectService.ProjectService, {
+                snapshot: Effect.succeed({
+                  snapshotSequence: 1,
+                  projects: [PROJECT],
+                  updatedAt: NOW_ISO_STRING,
+                }),
+                getById: (id: ProjectId) =>
+                  Effect.succeed(id === PROJECT_ID ? Option.some(PROJECT) : Option.none()),
+              } as unknown as (typeof ProjectService.ProjectService)["Service"]),
+            ),
+            Layer.provide(
+              Layer.succeed(ProviderRegistry.ProviderRegistry, {
+                getProviders: Effect.succeed([]),
+              } as unknown as (typeof ProviderRegistry.ProviderRegistry)["Service"]),
+            ),
+            Layer.provide(
+              Layer.succeed(
+                ThreadLaunchService.ThreadLaunchService,
+                {} as unknown as (typeof ThreadLaunchService.ThreadLaunchService)["Service"],
+              ),
+            ),
+            Layer.provide(
+              Layer.succeed(ThreadManagementService.ThreadManagementService, {
+                getThreadShell: (tid: ThreadId) => Effect.succeed(tid === threadId ? shell : null),
+                getShellSnapshot: () =>
+                  Effect.succeed({
+                    schemaVersion: 1,
+                    snapshotSequence: 1,
+                    threads: [shell],
+                    archivedThreads: [],
+                  }),
+                getThreadRecords: (
+                  tid: ThreadId,
+                  fields: ReadonlyArray<ProjectionStore.ProjectionRecordField>,
+                  filter?: ProjectionStore.ProjectionRecordFilter,
+                ) => projectionStore.getThreadRecords(tid, fields, filter),
+              } as unknown as ThreadManagementService.ThreadManagementServiceShape),
+            ),
+            Layer.provide(
+              Layer.succeed(ServerSettings.ServerSettingsService, {
+                getSettings: Effect.succeed({
+                  defaultModelSelection: null,
+                  projectSettingsOverrides: {},
+                  projectSettingsFolded: true,
+                }),
+              } as unknown as (typeof ServerSettings.ServerSettingsService)["Service"]),
+            ),
+            Layer.provide(PluginThreadSandboxStore.layerMemory()),
+            Layer.provide(
+              ServerConfig.layerTest(process.cwd(), { prefix: "ct-thread-feed-cursor-" }).pipe(
+                Layer.provide(NodeServices.layer),
+              ),
+            ),
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          );
+
+          const { handler } = yield* Effect.acquireRelease(
+            Effect.sync(() => HttpRouter.toWebHandler(appLayer, { disableLogger: true })),
+            ({ dispose }) => Effect.promise(() => dispose()),
+          );
+
+          const headers = {
+            "x-ct-plugin-id": "ct-personal",
+            "x-ct-plugin-token": "secret-tok",
+          };
+
+          yield* Effect.promise(async () => {
+            // 1. Full read returns strict (created_at, message_id) cursor order:
+            //    notifId sits before assistantId, and mixed-case same-ms IDs use codepoint order ("m-Z" < "m-a").
+            const fullRes = await handler(
+              new Request(
+                `http://127.0.0.1:3773/api/plugins/_host/threads/${threadId}?include=messages`,
+                { headers },
+              ),
+            );
+            expect(fullRes.status).toBe(200);
+            const fullBody = (await fullRes.json()) as { messages: Array<{ id: string }> };
+            expect(fullBody.messages.map((m) => m.id)).toEqual([
+              userId,
+              notifId,
+              assistantId,
+              sameMsUpperId,
+              sameMsLowerId,
+            ]);
+
+            // 2. Paginated incremental reads (afterMessageId + limit=2) crossing the unitemized notification
+            //    and mixed-case tie-break neither skip nor duplicate messages.
+            const page1Res = await handler(
+              new Request(
+                `http://127.0.0.1:3773/api/plugins/_host/threads/${threadId}?include=messages&afterMessageId=${encodeURIComponent(userId)}&limit=2`,
+                { headers },
+              ),
+            );
+            expect(page1Res.status).toBe(200);
+            const page1Body = (await page1Res.json()) as {
+              afterMessageIdMatched: boolean;
+              messages: Array<{ id: string }>;
+            };
+            expect(page1Body.afterMessageIdMatched).toBe(true);
+            expect(page1Body.messages.map((m) => m.id)).toEqual([notifId, assistantId]);
+
+            const page2Res = await handler(
+              new Request(
+                `http://127.0.0.1:3773/api/plugins/_host/threads/${threadId}?include=messages&afterMessageId=${encodeURIComponent(page1Body.messages[1]!.id)}&limit=2`,
+                { headers },
+              ),
+            );
+            expect(page2Res.status).toBe(200);
+            const page2Body = (await page2Res.json()) as {
+              afterMessageIdMatched: boolean;
+              messages: Array<{ id: string }>;
+            };
+            expect(page2Body.afterMessageIdMatched).toBe(true);
+            expect(page2Body.messages.map((m) => m.id)).toEqual([sameMsUpperId, sameMsLowerId]);
+
+            // 3. Using the returned tail (sameMsLowerId) as next cursor returns 0 messages.
+            const tailCursor = page2Body.messages[page2Body.messages.length - 1]!.id;
+            const nextRes = await handler(
+              new Request(
+                `http://127.0.0.1:3773/api/plugins/_host/threads/${threadId}?include=messages&afterMessageId=${encodeURIComponent(tailCursor)}`,
+                { headers },
+              ),
+            );
+            expect(nextRes.status).toBe(200);
+            const nextBody = (await nextRes.json()) as {
+              afterMessageIdMatched: boolean;
+              messages: Array<{ id: string }>;
+            };
+            expect(nextBody.afterMessageIdMatched).toBe(true);
+            expect(nextBody.messages).toEqual([]);
           });
         }),
       ).pipe(Effect.provide(projectionLayer));

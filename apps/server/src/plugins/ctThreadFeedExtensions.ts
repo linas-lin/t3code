@@ -185,3 +185,22 @@ export function buildThreadMessageExtensions(
     ? { runId: message.runId }
     : {};
 }
+
+/**
+ * Restores strict `(created_at ASC, message_id ASC)` cursor order matching
+ * `ctProjectionMessageCursor.ts`, preventing `ProjectionStore.sortMessagesByTurnItemOrder`
+ * from pushing notification / delegated-completion messages (which have no `user_message` or
+ * `assistant_message` turn item) to the end behind newer replies.
+ */
+export function sortMessagesByCursorOrder<
+  T extends Pick<OrchestrationV2ConversationMessage, "id" | "createdAt">,
+>(messages: ReadonlyArray<T>): Array<T> {
+  return messages.toSorted((left, right) => {
+    const leftCreatedAt = DateTime.toEpochMillis(left.createdAt);
+    const rightCreatedAt = DateTime.toEpochMillis(right.createdAt);
+    if (leftCreatedAt !== rightCreatedAt) {
+      return leftCreatedAt - rightCreatedAt;
+    }
+    return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+  });
+}

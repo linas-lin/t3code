@@ -2273,6 +2273,8 @@ describe("pluginHostCallbackHttp", () => {
               text: "World",
               createdBy: "agent",
               streaming: false,
+              createdAt: DateTime.makeUnsafe("2026-11-27T00:00:01.000Z"),
+              updatedAt: DateTime.makeUnsafe("2026-11-27T00:00:01.000Z"),
             }),
           ]);
 
