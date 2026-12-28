@@ -50,6 +50,7 @@ import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { PluginAuthSessionSection } from "./PluginAuthSessionSection";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
+import { PluginHint } from "./PluginHint";
 import { shortcutLabelForPluginToggle } from "./pluginKeybindings";
 import { reloadAllPluginsWithToast } from "./pluginReloadAll";
 import { PluginIcon } from "./pluginRuntime";
@@ -1526,25 +1527,15 @@ export function PluginManagementSections({
       >
         <SettingsRow
           id="plugins-install-git"
-          title={gt`Install from Git repository`}
-          description={
-            <T>
-              Clone a plugin or plugin collection repository (ct-plugin.json or
-              ct-plugin-repo.json).
-            </T>
+          title={
+            <span className="inline-flex items-center gap-1">
+              {gt`Install from Git repository`}
+              <PluginHint>
+                {gt`Works with a single plugin or a collection. Plugins run on this computer with the permissions they declare, so only install sources you trust.`}
+              </PluginHint>
+            </span>
           }
-          status={
-            gitError ? (
-              <span className="text-destructive">{gitError}</span>
-            ) : (
-              <span>
-                <T>
-                  Plugins run with local permissions declared in ct-plugin.json. Build scripts only
-                  run when checked below.
-                </T>
-              </span>
-            )
-          }
+          status={gitError ? <span className="text-destructive">{gitError}</span> : undefined}
         >
           <div className="mt-2.5 flex flex-col gap-2.5 pb-2">
             <div className="flex flex-col gap-2 sm:flex-row">
@@ -1596,7 +1587,7 @@ export function PluginManagementSections({
                 onCheckedChange={(checked) => setGitRunBuild(Boolean(checked))}
               />
               <span>
-                <T>Run plugin build command after cloning if UI bundle is missing</T>
+                <T>Run its build command if needed</T>
               </span>
             </label>
             {gitCollection ? (
@@ -1631,24 +1622,15 @@ export function PluginManagementSections({
 
         <SettingsRow
           id="plugins-install-local"
-          title={gt`Link local directory (Dev Link)`}
-          description={
-            <T>
-              Mount a local plugin or plugin collection folder for development without copying
-              files.
-            </T>
+          title={
+            <span className="inline-flex items-center gap-1">
+              {gt`Link local directory (Dev Link)`}
+              <PluginHint>
+                {gt`Uses the folder in place without copying it. Uninstalling never deletes your source files.`}
+              </PluginHint>
+            </span>
           }
-          status={
-            localError ? (
-              <span className="text-destructive">{localError}</span>
-            ) : (
-              <span>
-                <T>
-                  Uninstalling a linked folder only unregisters it and never deletes source files.
-                </T>
-              </span>
-            )
-          }
+          status={localError ? <span className="text-destructive">{localError}</span> : undefined}
         >
           <div className="mt-2.5 flex flex-col gap-2.5 pb-2">
             {canPickNativeFolder ? (
@@ -1719,7 +1701,7 @@ export function PluginManagementSections({
                 onCheckedChange={(checked) => setLocalRunBuild(Boolean(checked))}
               />
               <span>
-                <T>Run plugin build command if UI bundle is missing</T>
+                <T>Run its build command if needed</T>
               </span>
             </label>
             {localCollection ? (

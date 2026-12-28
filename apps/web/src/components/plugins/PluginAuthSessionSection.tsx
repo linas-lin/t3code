@@ -14,6 +14,7 @@ import {
   isPluginHttpError,
   setPluginAuthSessionPersistence,
 } from "./pluginClient";
+import { PluginHint } from "./PluginHint";
 import type { PluginAuthSessionSettings } from "./pluginTypes";
 
 function formatSavedTime(savedAt: number | null): string | null {
@@ -167,13 +168,13 @@ export function PluginAuthSessionSection() {
     >
       <SettingsRow
         id="plugins-auth-session-persist"
-        title={gt`Keep sign-in session across restarts`}
-        description={
-          <T>
-            Encrypt and save session cookies (such as Azure SSO) from the shared plugin auth browser
-            so you do not need to re-enter your password after reinstalling or restarting. Disabled
-            by default.
-          </T>
+        title={
+          <span className="inline-flex items-center gap-1">
+            {gt`Keep sign-in session across restarts`}
+            <PluginHint>
+              {gt`Saves sign-in cookies (such as Azure SSO) encrypted on this computer. When off, they are cleared on restart.`}
+            </PluginHint>
+          </span>
         }
         status={
           errorMessage ? (
@@ -208,16 +209,9 @@ export function PluginAuthSessionSection() {
             </span>
           ) : settings?.enabled ? (
             <span>
-              <T>Enabled. Your next sign-in will be encrypted and stored for future restarts.</T>
+              <T>Takes effect after your next sign-in.</T>
             </span>
-          ) : (
-            <span>
-              <T>
-                Session cookies stay in memory only and are cleared when the app or container
-                restarts.
-              </T>
-            </span>
-          )
+          ) : undefined
         }
       >
         <div className="flex items-center justify-end gap-2">
@@ -234,12 +228,13 @@ export function PluginAuthSessionSection() {
 
       <SettingsRow
         id="plugins-auth-session-clear"
-        title={gt`Clear shared auth session`}
-        description={
-          <T>
-            Sign out and remove all cookies and saved encrypted snapshots from the shared plugin
-            auth browser.
-          </T>
+        title={
+          <span className="inline-flex items-center gap-1">
+            {gt`Clear shared auth session`}
+            <PluginHint>
+              {gt`Signs every plugin out of the shared browser and deletes saved cookies.`}
+            </PluginHint>
+          </span>
         }
       >
         <div className="flex items-center justify-end">

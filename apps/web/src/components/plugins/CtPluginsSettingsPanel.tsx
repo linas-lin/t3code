@@ -27,6 +27,7 @@ import { Separator } from "../ui/separator";
 import { Switch } from "../ui/switch";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
+import { PluginHint } from "./PluginHint";
 import {
   PluginLayoutPreferencesSection,
   PluginManagementSections,
@@ -180,12 +181,10 @@ export function CtPluginsSettingsPanel({
           effectiveSection.pluginId);
 
   const headerDescription =
-    effectiveSection.kind === "general"
-      ? gt`Configure default landing plugin, tab order, visibility, and notification aggregation.`
-      : effectiveSection.kind === "manage"
-        ? gt`Install, link, update, reload, or remove CT Code plugins.`
-        : (selectedPluginRuntime?.registration?.settings?.description ??
-          selectedPlugin?.manifest?.description);
+    effectiveSection.kind === "plugin"
+      ? (selectedPluginRuntime?.registration?.settings?.description ??
+        selectedPlugin?.manifest?.description)
+      : null;
 
   return (
     <div
@@ -278,11 +277,9 @@ export function CtPluginsSettingsPanel({
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/70 px-5 py-3">
-          <div className="min-w-0 space-y-0.5">
+          <div className="flex min-w-0 items-center gap-1">
             <h2 className="truncate text-sm font-semibold text-foreground">{headerTitle}</h2>
-            {headerDescription ? (
-              <p className="truncate text-xs text-muted-foreground">{headerDescription}</p>
-            ) : null}
+            {headerDescription ? <PluginHint>{headerDescription}</PluginHint> : null}
           </div>
           {canClose ? (
             <Button
@@ -302,18 +299,11 @@ export function CtPluginsSettingsPanel({
             <div data-slot="ct-plugins-settings-general" className="mx-auto max-w-5xl space-y-6">
               <section className="space-y-3 rounded-xl border border-border/70 bg-card/50 p-4">
                 <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-2.5">
-                    <HomeIcon
-                      className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                      aria-hidden
-                    />
-                    <div className="space-y-0.5">
-                      <h3 className="text-sm font-medium text-foreground">
-                        {gt`Default landing page`}
-                      </h3>
-                      <p className="text-xs text-muted-foreground">
-                        {gt`Choose which plugin opens when clicking CT Plugins in the sidebar.`}
-                      </p>
+                  <div className="flex items-center gap-2.5">
+                    <HomeIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                    <div className="flex items-center gap-1">
+                      <h3 className="text-sm font-medium text-foreground">{gt`Default landing page`}</h3>
+                      <PluginHint>{gt`The plugin that opens when you click CT Plugins in the sidebar.`}</PluginHint>
                     </div>
                   </div>
                   <Button
@@ -397,18 +387,11 @@ export function CtPluginsSettingsPanel({
               </section>
 
               <section className="space-y-3 rounded-xl border border-border/70 bg-card/50 p-4">
-                <div className="flex items-start gap-2.5">
-                  <LayoutGridIcon
-                    className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                    aria-hidden
-                  />
-                  <div className="space-y-0.5">
-                    <h3 className="text-sm font-medium text-foreground">
-                      {gt`Tab order & visibility`}
-                    </h3>
-                    <p className="text-xs text-muted-foreground">
-                      {gt`Reorder workspace tabs or hide plugins from the tab bar. Hidden tabs are omitted from the More menu, but remain enabled and reachable from Search.`}
-                    </p>
+                <div className="flex items-center gap-2.5">
+                  <LayoutGridIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                  <div className="flex items-center gap-1">
+                    <h3 className="text-sm font-medium text-foreground">{gt`Tab order & visibility`}</h3>
+                    <PluginHint>{gt`Hidden plugins stay enabled and can still be opened from Search.`}</PluginHint>
                   </div>
                 </div>
 
@@ -434,9 +417,6 @@ export function CtPluginsSettingsPanel({
                             <span className="truncate text-xs font-medium text-foreground">
                               {meta.label}
                             </span>
-                            <span className="font-mono text-3xs text-muted-foreground">
-                              {plugin.id}
-                            </span>
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
                             <div className="flex items-center gap-0.5">
@@ -461,9 +441,6 @@ export function CtPluginsSettingsPanel({
                                 <ArrowDownIcon className="size-3" aria-hidden />
                               </Button>
                             </div>
-                            <span className="text-3xs text-muted-foreground">
-                              {isVisible ? gt`Shown` : gt`Hidden`}
-                            </span>
                             <Switch
                               size="sm"
                               checked={isVisible}
@@ -480,15 +457,11 @@ export function CtPluginsSettingsPanel({
               </section>
 
               <section className="space-y-3 rounded-xl border border-border/70 bg-card/50 p-4">
-                <div className="flex items-start gap-2.5">
-                  <BellIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
-                  <div className="space-y-0.5">
-                    <h3 className="text-sm font-medium text-foreground">
-                      {gt`Notification aggregation`}
-                    </h3>
-                    <p className="text-xs text-muted-foreground">
-                      {gt`Choose which plugins contribute to the total badge count on CT Plugins in the sidebar.`}
-                    </p>
+                <div className="flex items-center gap-2.5">
+                  <BellIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                  <div className="flex items-center gap-1">
+                    <h3 className="text-sm font-medium text-foreground">{gt`Notification aggregation`}</h3>
+                    <PluginHint>{gt`Plugins turned on here count toward the CT Plugins badge in the sidebar.`}</PluginHint>
                   </div>
                 </div>
 
