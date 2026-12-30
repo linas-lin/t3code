@@ -13,6 +13,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import { antigravitySharesProcess } from "./AntigravityConfig.ts";
 import {
   applyAntigravityAcpModelSelection,
   antigravityAuthMethodId,
@@ -732,4 +733,25 @@ describe("readAntigravityProfileMcpNames", () => {
       expect(yield* collectDelays).toEqual(delays);
     }),
   );
+
+  it("disables shared agy process for restricted sandbox policies", () => {
+    const base = {
+      platform: "darwin" as const,
+      authMethod: "oauth-personal" as const,
+      version: "1.6.1",
+      environment: {},
+      mcpServers: [],
+    };
+    expect(antigravitySharesProcess(base)).toBe(true);
+    expect(antigravitySharesProcess({ ...base, sandboxPolicy: { type: "dangerFullAccess" } })).toBe(
+      true,
+    );
+    expect(antigravitySharesProcess({ ...base, sandboxPolicy: { type: "readOnly" } })).toBe(false);
+    expect(
+      antigravitySharesProcess({
+        ...base,
+        sandboxPolicy: { type: "workspaceWrite", writableRoots: ["/workspace"] },
+      }),
+    ).toBe(false);
+  });
 });

@@ -367,6 +367,51 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it.effect("omits official Assets.car and CFBundleIconName for CT macOS builds", () =>
+    Effect.gen(function* () {
+      const standard = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.1.18",
+        false,
+        false,
+        undefined,
+        undefined,
+        false,
+        "arm64",
+        [],
+        "standard",
+      );
+      const ct = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.1.18",
+        false,
+        false,
+        undefined,
+        undefined,
+        false,
+        "arm64",
+        [],
+        "ct",
+      );
+
+      const standardMac = standard.mac as {
+        extraResources?: ReadonlyArray<{ from: string; to: string }>;
+        extendInfo?: Record<string, unknown>;
+      };
+      const ctMac = ct.mac as {
+        extraResources?: ReadonlyArray<{ from: string; to: string }>;
+        extendInfo?: Record<string, unknown>;
+      };
+
+      assert.equal(standardMac.extraResources?.[0]?.to, "Assets.car");
+      assert.equal(standardMac.extendInfo?.CFBundleIconName, "app-icon");
+      assert.isUndefined(ctMac.extraResources);
+      assert.isUndefined(ctMac.extendInfo?.CFBundleIconName);
+    }),
+  );
+
   it.effect("packages every platform with Node inspector flags off and run-as-Node left on", () =>
     Effect.gen(function* () {
       const fuses = (platform: "mac" | "linux" | "win", target: string, signed: boolean) =>
